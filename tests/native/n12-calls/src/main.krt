@@ -1,0 +1,39 @@
+//! Calls in the places a naive backend forgets they can happen: inside an argument, inside a
+//! comparison, on the right of a compound assignment, and as the whole of an `if` condition.
+
+fn square(n: i64) -> i64 {
+    n * n
+}
+
+fn clamp(n: i64, lo: i64) -> i64 {
+    if n < lo { lo } else { n }
+}
+
+fn mix(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a > b {
+        clamp(a - b, 0) + clamp(c - d, 0)
+    } else {
+        clamp(b - a, 0) + clamp(d - c, 0)
+    }
+}
+
+fn main() {
+    println!("{}", square(square(3)));
+    println!("{}", mix(square(2), 3, square(4), 5));
+    let mut acc = 0;
+    acc += square(6);
+    acc -= square(2);
+    println!("{}", acc);
+    if square(4) > 15 {
+        println!("sixteen is bigger than fifteen");
+    }
+    let mut i = 0;
+    while square(i) < 50
+        invariant { i >= 0 }
+        decreases { 100 - i }
+    {
+        i += 1;
+    }
+    println!("{}", i);
+    println!("{}", mix(mix(1, 2, 3, 4), mix(4, 3, 2, 1), 0, 0));
+}

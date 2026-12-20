@@ -16,7 +16,12 @@ and stops, so the output can be reviewed instead of trusted.
 ```
 karat build [path] [--emit c] [--out FILE] [--cc PATH] [--native] [--run] [-- args…]
 karat build --emit-runtime [FILE]
+karat native [path] [--out FILE] [--run]
 ```
+
+`karat native` is the *other* backend: no C, no `cc` — it emits x86-64 and writes the PE itself
+(§ 8.9). It shares the parser, so the two backends read one AST and disagree only where the
+subset ends, by name.
 
 `--emit-runtime` writes the fixed C runtime — the text every emitted translation unit starts
 with — to `FILE` (default `<crate>/target/c/krt_runtime.h`) and exits without compiling
@@ -819,8 +824,97 @@ gaps above stayed visible, and how `rand` and the array store stopped being gaps
 (`bootstrap/selfhost.ps1`, § 7.3) is the same idea one level up: the compiler this section
 describes compiles a compiler, and the two agree byte for byte.
 
-## 9. Every core, and the device when there is one
+### 8.9 The direct backend: bytes, not C
 
+`karat native` exists because of a question the `c` backend cannot answer: *what does Karat
+compile to, when the thing doing the compiling is Karat?* `karat build` answers it one level
+removed — the real code generator is `gcc`, and the honest description of `cgen.rs` is "a
+front end that emits a program in a language whose back end someone else wrote and someone
+else proved". That is a good way to ship a compiler. It is a poor way to know what a compiler
+is, and it is no way at all to self-host, because self-hosting through C means shipping a C
+compiler with the compiler.
+
+So: AST → x86-64 → PE32+, with `tools/karat/src/native.rs` as the whole of it — the encoder,
+the code generator, the image writer, and a runtime made of instructions rather than of C
+functions. No `cc`, no assembler, no linker, no object files, no libc. The image calls three
+kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
+
+**Measured** (this machine, `--release`, 13 fixtures in `tests/native`):
+
+| | |
+|---|---|
+| images | 2,560 B … 5,120 B; 47,616 B for all thirteen |
+| of that, code | 963 B (`hello`) … 2,643 B (`n12-calls`) |
+| encode + write | 0.1 … 0.2 ms per crate; parse 0.2 … 0.5 ms |
+| runtime | ~700 B of emitted machine code, shared by every program |
+
+For scale: the same `hello` through `karat build` and `cc` is 93,804 B of C and a 343,159 B
+executable. The direct backend is two orders of magnitude smaller because it carries no libc,
+no unwind tables, no debug sections — and, correspondingly, has none of them.
+
+**What it lowers** — the third column is the answer, and it is a column, not a claim:
+
+| construct | `karat run` | `karat native` |
+|---|---|---|
+| `i64` `+ - * / %`, `& \| ^ << >>`, unary `-`, `!` | yes | yes, with `& 63` on the shift count and arithmetic `>>` |
+| comparisons, `&&`, `\|\|` (short-circuit) | yes | yes |
+| `let`, assignment, `+= -= *= /= %= &= \|= ^=` | yes | yes |
+| `if`/`else` (statement and value), `return` | yes | yes |
+| `while` (+ `invariant`/`decreases`), `loop`, `for` over `a..b` and `a..=b`, `break`, `continue` | yes | yes; the two proof clauses are parsed and ignored, exactly as `karat run` ignores them |
+| functions, recursion, up to 4 parameters | yes | yes; 5 or more is refused by name |
+| `print!`/`println!`/`eprintln!` with `{}`, literal or `const` format string, `{{`/`}}` | yes | yes |
+| integer overflow, division by zero, `MIN / -1` | trap, exit 1 | same text, same status |
+| `f64`, `str` values, arrays, structs, methods, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) |
+| `ui`, `asm!` | yes | refused by name |
+| `rand`, `cores`, `par_run`, `gpu_run` | yes | refused by name (a runtime library, not a construct) |
+
+Two decisions inside that table are worth stating rather than leaving to be discovered:
+
+1. **The exit status is `karat run`'s, not C's.** `fn main() -> i64 { 7 }` exits 0 from both
+   `karat run` and `karat native`; `karat build` keeps C's `int main` rule and exits 7. The
+   direct backend follows the interpreter because the two engines a reader can compare are the
+   interpreter and the machine code (`tests/native.ps1` compares exactly those). That the C
+   path differs is an older divergence, recorded here rather than fixed in passing; `n07-exit`
+   is the fixture that will notice when it is fixed.
+2. **A trap is a message and an exit status, not a signal.** ``error: runtime: integer overflow
+   in `+` `` is `WriteFile`'d to stderr and followed by `ExitProcess(1)`, because that is what
+   `karat run` does. The wording is copied from `interp.rs` on purpose: a backend with its own
+   dialect of error messages is a second language.
+
+**Four things about PE that cost a day, in case they cost someone else an hour.** Every one of
+them presented identically — `CreateProcess` answered 193, *"not a valid application for this
+OS platform"* — and only `objdump -p` plus bisection told them apart:
+
+| symptom | cause |
+|---|---|
+| 193, imports unresolvable at load | the import thunk had bit 63 set. By name a thunk is a bare RVA; bit 63 means "import by ordinal", so the loader went looking for `kernel32.dll`'s ordinal 0x218E |
+| 193 | `IMAGE_FILE_RELOCS_STRIPPED` written into `DllCharacteristics` instead of the COFF `Characteristics` — a reserved bit there, and the loader refuses the image |
+| 193 | a `.bss` section with `VirtualSize == 0` (nothing lives there: every local and temporary is in the frame). Deleted, not resized — an empty section is a lie about the image |
+| 193 | the IAT inside a read-only `.rdata`. The loader *writes* resolved addresses into the IAT, so the section holding it must be `MEM_READ\|MEM_WRITE`. `karat native` puts strings, import tables and IAT in one writable `.rdata` and says so here |
+
+There is no `.reloc`, so the image must load at its preferred base (`0x140000000`); every
+reference in the code is `rip`-relative and every pointer in the data is written by the loader,
+so there is nothing to relocate. That is a real constraint, not an oversight: a relocation
+table that nothing tests is worse than a fixed base that always works.
+
+**What self-hosting would still need.** This section is a backend, not a bootstrap. To compile
+`native.rs` itself — a compiler with string formatting, hash maps, vectors, structs, enums and
+error types — the direct backend would need owned `str` and a heap, `Vec`-like growth, struct
+field layout with alignment, enums with payloads, methods, generics or monomorphisation of the
+map, and a `Result`-shaped error path. Each is a section of its own; none of them is in the
+subset above. The honest statement is: **Karat now compiles itself through C (§ 7.3, byte-for-byte
+fixpoint), and it compiles a program-shaped subset to machine code directly — those are two
+different claims, and only the first one is self-hosting.**
+
+**The gate** is `tests/native.ps1`: for every crate under `tests/native` it builds with
+`karat native`, runs the binary, runs `karat run`, and compares **three** things — interpreter
+stdout/stderr/status, machine-code stdout/stderr/status, and the reviewed expectation in
+`tests/native/expected/<name>.{out,err,exit}`. All three, because any two can agree by sharing
+a mistake: the interpreter and the backend are separate code, and the expectation is what stops
+a shared misreading of the language from passing both. It is the eighth gate; it prints one row
+per fixture with the image size, which is also how the table above was measured.
+
+## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:
 
@@ -915,4 +1009,6 @@ the fallback-trap helper was undeclared in the device program. Either one made `
 fail, and a failed build is a *fallback*, so the program printed the right answer, on the CPU,
 while reporting the GPU's name. `KARAT_OCL_LOG=1` exists because of that hour: the fastest wrong
 answer this backend can give is a correct answer from the wrong engine.
+
+
 

@@ -1,0 +1,52 @@
+//! The three loops, `break`, `continue`, and `if` as a value.
+//!
+//! `while` carries its `invariant`/`decreases` here because the crate is `safety` mode and
+//! the checker wants them; the direct backend ignores both, as `karat run` does at run time.
+//! That difference is deliberate and documented: a proof obligation is not a runtime check.
+
+fn main() {
+    let mut i = 0;
+    let mut sum = 0;
+    while i < 10
+        invariant { i >= 0 }
+        decreases { 10 - i }
+    {
+        i += 1;
+        if i % 2 == 0 {
+            continue;
+        }
+        sum += i;
+    }
+    println!("{}", sum);
+
+    let mut n = 1;
+    loop {
+        n *= 2;
+        if n > 100 {
+            break;
+        }
+    }
+    println!("{}", n);
+
+    let mut acc = 0;
+    for k in 1..=5 {
+        acc += k * k;
+    }
+    println!("{}", acc);
+
+    for k in 0..3 {
+        println!("{}", k);
+    }
+
+    let parity = if sum % 2 == 0 { 1 } else { 0 };
+    println!("{}", parity);
+
+    let mut down = 3;
+    while down > 0
+        invariant { down >= 0 }
+        decreases { down }
+    {
+        println!("{}", down);
+        down -= 1;
+    }
+}

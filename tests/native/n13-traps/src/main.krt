@@ -1,0 +1,14 @@
+//! Every checked operation, and the message each one prints before it exits 1.
+//!
+//! Only the first trap runs — a process has one exit status — so each is its own program in
+//! all but name. The fixture exists for the text: the interpreter's wording is the contract,
+//! and a backend that prints its own is a second dialect.
+
+fn mul(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+fn main() {
+    let big = 9223372036854775807;
+    println!("{}", mul(big, 2));
+}

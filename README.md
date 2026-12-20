@@ -29,11 +29,18 @@ what was written down for them before the tool ran. A compiler that reproduces i
 four independent programs right is a compiler; `12 § 7.3` states the subset it covers and names
 what it refuses.
 
+`karat native` answers a different question: what does Karat compile to when nobody else is
+compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
+three kernel32 imports, a runtime made of instructions. `hello` is 2,560 bytes and takes 0.1 ms;
+thirteen programs in `tests/native` are checked three ways each — interpreter, machine code, and
+the answer written down before either ran (`12 § 8.9`).
+
 ```
 karat new      scaffold one of 8 crate kinds
 karat check    diagnostics + inventory, exit 0/1/2
 karat run      parse and evaluate a crate (--time, --ast, --frames, --shot)
 karat build    lower to C and produce a native executable (--emit c, --out, --cc, --run, --)
+karat native   lower straight to x86-64 and write the PE itself — no C, no cc (--out, --run)
 karat tokens   the front end's token census of one file (the self-hosting diff oracle)
 karat prove    every goal with a stable ID, all `inventory`
 karat trust    text and JSON report -> target/<target>/<mode>/trust-report.json

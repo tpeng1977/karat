@@ -65,9 +65,11 @@ binary to the machine that built it and is therefore not the default.
 The gates are scripts, not subcommands, because they must be runnable without the tool being
 built by a particular version of itself: `tests/run.ps1` (the 6 negative fixtures fire with the
 expected codes at the expected lines), `bootstrap/diff.ps1` (the Karat-written lexer and the
-Rust front end agree on all 10 `.krt` files) and `tests/proofs.ps1` (the overflow checks that
+Rust front end agree on all 10 `.krt` files), `tests/proofs.ps1` (the overflow checks that
 `12 § 8` *deleted* are re-tested by `gcc -ftrapv`, by 60 generated programs and by 35 named
-shapes). `AGENTS.md` is the one place that says all four must be green.
+shapes) and `tests/native.ps1` (the direct backend's machine code, the interpreter and the
+written-down expectation agree on all 13 crates under `tests/native`, `12 § 8.9`). `AGENTS.md`
+is the one place that says all eight must be green.
 
 `check`, `prove` and `trust` take a crate directory or a tree; without a path they use `.`.
 A path counts as a crate when it holds `Karat.toml`; a directory is walked, skipping

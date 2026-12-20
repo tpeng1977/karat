@@ -1,0 +1,65 @@
+//! A whole program: a sieve-of-division in a nested loop, printed row by row.
+//!
+//! This is the fixture that would notice a wrong branch displacement or a clobbered register
+//! long before a hand-written one-liner would: 200 numbers go through six functions and
+//! 1,600 iterations, and one byte of the layout being off changes the output.
+
+fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    let mut d = 2;
+    while d * d <= n
+        invariant { d >= 2 }
+        decreases { n - d }
+    {
+        if n % d == 0 {
+            return false;
+        }
+        d += 1;
+    }
+    true
+}
+
+fn digit_sum(n: i64) -> i64 {
+    let mut x = n;
+    let mut s = 0;
+    while x > 0
+        invariant { x >= 0 }
+        decreases { x }
+    {
+        s += x % 10;
+        x /= 10;
+    }
+    s
+}
+
+fn main() {
+    let mut primes = 0;
+    let mut emirps = 0;
+    for n in 2..200 {
+        if is_prime(n) {
+            primes += 1;
+            if digit_sum(n) % 2 == 0 {
+                emirps += 1;
+            }
+        }
+    }
+    println!("primes below 200: {}", primes);
+    println!("of those, even digit sum: {}", emirps);
+    let mut widest = 0;
+    for n in 2..200 {
+        if is_prime(n) && n % 10 == 7 {
+            widest = n;
+        }
+    }
+    println!("last prime ending in 7: {}", widest);
+    println!("sum check: {}", fib_check(10));
+}
+
+fn fib_check(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    fib_check(n - 1) + fib_check(n - 2)
+}

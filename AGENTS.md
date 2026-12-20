@@ -73,18 +73,23 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,416 lines)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (799 lines)
   tests/               four programs whose output is checked in beside them as `.expected`
-bootstrap/selfhost.ps1 the sixth gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
+bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)
 bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
 bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
 bootstrap/census.ps1   the statement diff: 260 functions, 3,234 statements, 0 mismatches
 tests/                 negative-path fixtures: crates that must fail, with expected codes and lines
+tests/native.ps1       the eighth gate: for every crate under tests/native, interpreter == machine
+                       code == reviewed expectation, on stdout, stderr and exit status
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
   src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,491 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
+  src/native.rs        the direct backend: AST -> x86-64 -> PE32+, with a runtime made of
+                       instructions; no C, no cc, no assembler, no imports but three kernel32
+                       calls (docs/12 § 8.9)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
@@ -139,6 +144,10 @@ pwsh ../../bootstrap/selfhost.ps1      # stage1.c == stage2.c byte for byte, 4/4
 pwsh ../../bootstrap/selfhost.ps1 -Keep
 cargo run --release -- build --emit-runtime ../../bootstrap/karatc/krt_runtime.h
 
+# the direct backend (docs/12 § 8.9): bytes, no C — and the three-way gate
+cargo run --release -- native ../../tests/native/n10-primes --run
+pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 13 fixtures
+
 # audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
 pwsh ../../tests/proofs.ps1 -Fuzz 60
 $env:KARAT_RG_TRACE=1; cargo run --release -- build ../../examples/cli-demo --emit c
@@ -159,7 +168,7 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All seven gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All eight gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
 front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` and
@@ -170,7 +179,10 @@ byte for byte and whose test programs print what was written down before it ran;
 `tests/proofs.ps1` must report 0
 failures, because it is the only check that the overflow checks `docs/12 § 8` *deleted* were not
 doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion independent of ours, and
-compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. A
+compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
+ways — interpreter, machine code, written-down expectation — because it is the only check that the
+*direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
+as the engine a reader can step through. A
 non-zero exit with new diagnostics, or a fixture whose codes moved, is a regression unless
 you are changing that diagnostic on purpose, in which case the crate, the expectation and
 the doc line change in the same commit.
@@ -344,6 +356,9 @@ Blocked by: … or "nothing but a decision".
 Do not silence the goal, do not invent a fact you did not read, and do not "temporarily"
 remove a contract to get a green gate — that turns a blocked milestone into a false claim,
 which is the one failure this project cannot recover from.
+
+
+
 
 
 

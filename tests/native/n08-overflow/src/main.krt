@@ -1,0 +1,9 @@
+//! The first runtime check: `i64` addition wraps in C and traps here.
+//!
+//! The message is the interpreter's, word for word, and so is the exit status: 1.
+
+fn main() {
+    let big = 9223372036854775807;
+    println!("{}", big + 1);
+    println!("never reached");
+}

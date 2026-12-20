@@ -918,6 +918,33 @@ work is exactly the kind of claim this log exists to keep honest.
 
 ---
 
+## Pass 34 — the direct backend, and four bugs that all looked like one error
+
+The owner asked for the version of `karat build` that does not need a C compiler: emit the
+machine code, write the executable, run it. `12 § 8.9` is the contract; this pass is what the
+review of it found, in the order it found them.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R34-01 | `native.rs`, entry | the exit status was taken from `fn main`'s value, on the reasoning that C does it | **fixed**: `karat run` exits 0 on success whatever `main` returns, and the direct backend now asks the same question of the same declaration (`n07-exit`). `karat build` still keeps C's rule; the divergence is written down rather than papered over |
+| R34-02 | `native.rs`, `Stmt::For` | `a..b` and `a..=b` used each other's condition codes, so `0..3` printed 0,1,2,3 | **fixed**: the flags are the opposite way round from the spelling, and the comment now says so. Caught by a fixture that prints the loop variable, not by one that only checks it ran |
+| R34-03 | `native.rs`, compound assignment | `x += e` loaded `x` into `rcx` *before* evaluating `e`, and `a * b` loads its left operand through `rcx` as well | **fixed**: evaluate first, load second. `t += k * k` was computing `k + k*k` — plausible-looking numbers, wrong language. `n10-primes` caught it |
+| R34-04 | `native.rs`, `rt_i64` | the digit buffer lived in a frame the runtime `leave`d before tail-calling `rt_write`, so the writer pushed its own frame over the digits | **fixed**: `call`, then `leave`/`ret`. Nothing printed at all, which is the good version of this bug |
+| R34-05 | `native.rs`, PE header | four separate faults, one symptom — `CreateProcess` 193, "not a valid application for this OS platform": bit 63 set on a by-name import thunk; `RELOCS_STRIPPED` in `DllCharacteristics`; a `.bss` with `VirtualSize == 0`; the IAT in a read-only section | **fixed**: all four, and `12 § 8.9` lists them together because "the loader said no" is what a reader will see, and the cause is never distinguishable from the message |
+| R34-06 | `native.rs`, `ty_of` | the type pass had its own copy of "which operators exist" and it was narrower than the code generator's, so `<<` was refused by a function that had already learned how to emit it | **fixed**: one list per decision point, and the bit operations are in both. A whitelist and an emitter that disagree is a bug that only shows up as a refusal |
+| R34-07 | `tests/native.ps1` | nothing compared the two engines on the same program | **added**: the eighth gate — interpreter, machine code and a reviewed expectation, on stdout, stderr and exit status, for all thirteen fixtures |
+
+The design decision this pass would defend in review: **no `.reloc`, so the image loads at its
+preferred base.** The alternative is a relocation table that nothing in this repository would
+test — and an untested table is a promise, which is the one thing `AGENTS.md` will not accept.
+
+What it does not do is self-host. Karat compiles itself through C byte for byte (`12 § 7.3`);
+this backend compiles a subset of Karat to machine code. The two claims are different and
+`12 § 8.9` says exactly which one is which, and lists what a `native.rs` compiled by `native.rs`
+would need: owned strings and a heap, vectors, struct layouts, enums with payloads, methods.
+
+---
+
 ## What the twenty-one passes did not fix
 
 Honesty about a review requires saying what it did not reach:

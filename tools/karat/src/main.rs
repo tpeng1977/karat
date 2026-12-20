@@ -7,6 +7,7 @@ mod cgen;
 mod interp;
 mod lex;
 mod manifest;
+mod native;
 mod parse;
 mod png;
 mod report;
@@ -31,6 +32,7 @@ karat — systems language toolchain (v0.3: front end, inventory, trust report, 
   karat shape <file.krt>
   karat target list
   karat build [path] [--emit c] [--out FILE] [--cc PATH] [--run]
+  karat native [path] [--out FILE] [--run]
   karat --version
 ";
 
@@ -77,6 +79,7 @@ fn main() -> ExitCode {
                 cmd_build(&paths, &flags)
             }
         }
+        "native" => cmd_native(&paths, &flags),
         "tokens" => cmd_tokens(&paths),
         "shape" => cmd_shape(&paths),
         "census" => cmd_census(&paths),
@@ -897,6 +900,121 @@ const TARGETS: &[(&str, &str, &str, &str)] = &[
 
 /// `karat tokens <file>` — the front end's own token census, printed as the line a
 /// Karat-written lexer also prints, so the two can be diffed (`12 § 7`).
+/// `karat native` — the direct backend (`docs/12 § 8.9`). Karat AST to x86-64 to a PE image:
+/// no C in between, nothing on `PATH` to find, and the only thing asked of the OS is three
+/// kernel32 imports. The subset it accepts is `docs/12 § 8.8`'s third column, and everything
+/// outside it is refused by name rather than miscompiled.
+fn cmd_native(paths: &[String], flags: &Flags) -> ExitCode {
+    let crates = discover(paths);
+    if crates.is_empty() {
+        eprintln!("error: no crate found (no Karat.toml under the given paths)");
+        return ExitCode::from(4);
+    }
+    if crates.len() > 1 {
+        eprintln!("error: `native` takes one crate, found {}; pass a single path", crates.len());
+        return ExitCode::from(4);
+    }
+    let dir = &crates[0];
+    let m = match manifest::load(dir) {
+        Ok(m) => m,
+        Err(ds) => {
+            for d in &ds {
+                print_diag(d);
+            }
+            return ExitCode::from(1);
+        }
+    };
+    let sources = source_closure(dir);
+    if sources.is_empty() {
+        eprintln!("error[E-0101]: {} has no src/main.krt", slash(dir));
+        return ExitCode::from(1);
+    }
+    let name = match m.package.get("name") {
+        Some(manifest::Val::Str(s)) => s.clone(),
+        _ => dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "main".into()),
+    };
+
+    let t0 = std::time::Instant::now();
+    let mut prog = parse::Program::default();
+    for src in &sources {
+        let text = match std::fs::read_to_string(src) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("error: cannot read {}: {e}", slash(src));
+                return ExitCode::from(1);
+            }
+        };
+        if text.contains("use ui") || text.contains("ui::") {
+            eprintln!("error[E-0001]: direct backend: this crate draws with `ui`, which needs the window host");
+            eprintln!("  help: `karat run {}` runs it a frame at a time (docs/12 § 4)", slash(dir));
+            return ExitCode::from(3);
+        }
+        match parse::parse_program(&text) {
+            Ok(p) => prog.merge(p),
+            Err(e) => {
+                println!("error: {}:{}: {}", slash(src), e.line, e.msg);
+                println!("help: the direct backend parses the same subset as `run`; use `karat check` for this crate");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let parse_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // The exit status is `karat run`'s, not C's: 0 on success. `fn main() -> i64` returns a
+    // value in both engines and neither puts it in the process exit status today — see
+    // `docs/12 § 8.9` for why this backend follows the interpreter here.
+    let t1 = std::time::Instant::now();
+    let (bytes, stats) = match native::emit(&prog) {
+        Ok(x) => x,
+        Err(msg) => {
+            eprintln!("error[E-0001]: direct backend: {msg}");
+            eprintln!(
+                "  help: `karat build {}` lowers the same crate through C; docs/12 § 8.8 is the column-by-column list",
+                slash(dir)
+            );
+            return ExitCode::from(3);
+        }
+    };
+    let emit_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    let outdir = dir.join("target").join("exe");
+    if let Err(e) = std::fs::create_dir_all(&outdir) {
+        eprintln!("error: cannot create {}: {e}", slash(&outdir));
+        return ExitCode::from(1);
+    }
+    let exe = match &flags.out {
+        Some(o) => PathBuf::from(o),
+        None => outdir.join(format!("{name}.exe")),
+    };
+    if let Err(e) = std::fs::write(&exe, &bytes) {
+        eprintln!("error: cannot write {}: {e}", slash(&exe));
+        return ExitCode::from(1);
+    }
+    println!(
+        "built {} — {} ({} B) · {} fns, {} B of x86-64, {} strings · no C, no cc",
+        name,
+        slash(&exe),
+        bytes.len(),
+        stats.fns,
+        stats.code,
+        stats.strings
+    );
+    println!(
+        "direct: parsed in {parse_ms:.1} ms, encoded and linked in {emit_ms:.1} ms (docs/12 § 8.9)"
+    );
+    if flags.run_after {
+        return match std::process::Command::new(&exe).args(&flags.rest).status() {
+            Ok(s) if s.success() => ExitCode::SUCCESS,
+            Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+            Err(e) => {
+                eprintln!("error: cannot run {}: {e}", slash(&exe));
+                ExitCode::from(1)
+            }
+        };
+    }
+    ExitCode::SUCCESS
+}
+
 fn cmd_tokens(paths: &[String]) -> ExitCode {
     let Some(path) = paths.first() else {
         eprintln!("error: `karat tokens <file.krt>` needs one file");
@@ -1210,3 +1328,5 @@ pub fn scale(n: usize, a: f32, x: &Device<f32>, y: &mut Device<f32>)
     }
 }
 "#;
+
+

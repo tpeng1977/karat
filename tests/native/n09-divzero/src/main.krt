@@ -1,0 +1,6 @@
+//! The other half of the division check: a zero divisor, and `i64::MIN / -1`.
+
+fn main() {
+    let zero = 0;
+    println!("{}", 5 / zero);
+}

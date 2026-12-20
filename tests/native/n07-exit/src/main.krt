@@ -1,0 +1,9 @@
+//! `fn main() -> i64`: the value is the exit status, exactly as in C.
+//!
+//! `karat run` and the direct backend ask the same question of the same declaration, so both
+//! answer 7 here — one through `ExitProcess`, one through its own exit code.
+
+fn main() -> i64 {
+    println!("exiting with 7");
+    7
+}

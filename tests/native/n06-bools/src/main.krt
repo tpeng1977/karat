@@ -1,0 +1,20 @@
+//! Comparison, `!`, and the two short-circuit operators.
+
+fn main() {
+    println!("{}", 1 < 2);
+    println!("{}", 2 <= 2);
+    println!("{}", 3 > 4);
+    println!("{}", 3 >= 3);
+    println!("{}", 1 == 1);
+    println!("{}", 1 != 1);
+    println!("{}", !(1 == 2));
+    println!("{}", true && false);
+    println!("{}", true || false);
+    println!("{}", (1 < 2) && (2 < 3));
+    let x = 5;
+    if x > 0 && x < 10 {
+        println!("inside");
+    } else {
+        println!("outside");
+    }
+}

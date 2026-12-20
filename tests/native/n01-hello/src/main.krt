@@ -1,0 +1,4 @@
+// The first program the direct backend compiles: one string, one newline.
+fn main() {
+    println!("hello");
+}

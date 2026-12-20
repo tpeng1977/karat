@@ -1,0 +1,24 @@
+//! Arithmetic and the bit operations, all in `i64`.
+//!
+//! The interesting rows are the ones the two engines could disagree about: truncating
+//! division, the sign of `%`, a left shift past the top bit, an arithmetic `>>`.
+
+fn main() {
+    let a = 17;
+    let b = 5;
+    println!("{}", a + b);
+    println!("{}", a - b);
+    println!("{}", a * b);
+    println!("{}", a / b);
+    println!("{}", a % b);
+    println!("{}", 0 - a);
+    println!("{}", 2 + 3 * 4);
+    println!("{}", (2 + 3) * 4);
+    println!("{}", 1 << 10);
+    println!("{}", 0 - 1024 >> 3);
+    println!("{}", 60 & 15);
+    println!("{}", 48 | 12);
+    println!("{}", 60 ^ 15);
+    println!("{}", 0 - 7 / 2);
+    println!("{}", 0 - 7 % 2);
+}

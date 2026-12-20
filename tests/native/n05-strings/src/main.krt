@@ -1,0 +1,17 @@
+//! Strings that never move: literals, a `const`, the brace escapes, and `stderr`.
+//!
+//! A `str` in the direct backend is a `(pointer, length)` pair baked into `.rdata` and passed
+//! to `WriteFile`. Nothing allocates, so nothing can fail, and `{}` is the only format item —
+//! a width or a precision is refused by name rather than rendered wrong.
+
+const BANNER = "karat direct backend";
+
+fn main() {
+    println!("{}", BANNER);
+    println!("a literal, and a number: {}", 42);
+    println!("braces stay braces: {{}}");
+    print!("no newline");
+    println!("...and then one");
+    eprintln!("this one goes to stderr");
+    println!("tail");
+}

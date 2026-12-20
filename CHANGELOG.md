@@ -5,7 +5,49 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.11 (this repository state)
+## v0.12 (this repository state)
+
+**The direct backend: AST → x86-64 → PE32+, with no C and no `cc` in between**
+
+- **`tools/karat/src/native.rs` (1,656 lines) is a whole backend and nothing else.** An x86-64
+  encoder written as small emitting functions (`mov`, `alu`, `imul`, `idiv`/`div`, `setcc`,
+  `jcc`, `shl`/`sar` with `cl`, `call`, `lea`), a code generator that keeps every local and
+  temporary in the frame (so `rsp % 16` never moves and `call` needs no alignment bookkeeping),
+  a two-pass displacement patch, a PE32+ writer (DOS stub, COFF, optional header, two sections,
+  import directory, IAT) and a runtime made of instructions rather than of C functions. Three
+  kernel32 imports — `GetStdHandle`, `WriteFile`, `ExitProcess` — and no libc, no CRT, no
+  unwind tables.
+- **`karat native <crate> [--out FILE] [--run]`.** `hello` is 2,560 bytes and takes 0.1 ms to
+  encode and write; the largest fixture here is 5,120 bytes. For scale, the same program through
+  `karat build` is 93,804 bytes of C and a 343,159-byte executable.
+- **`tests/native.ps1` is the eighth gate, and it compares three things**: for each of the 13
+  crates under `tests/native`, the interpreter's stdout/stderr/status, the machine code's
+  stdout/stderr/status, and a reviewed expectation in `tests/native/expected/`. Any two can
+  agree by sharing a mistake; three cannot pass a shared misreading of the language.
+- **The subset is a column, not a claim** (`12 § 8.9`): `i64` arithmetic with the trap texts
+  copied from the interpreter, the bit operations and shifts with `& 63`/arithmetic `>>`,
+  comparisons, short-circuit `&&`/`||`, `if` as a statement and as a value, `while`/`loop`/`for`
+  over both range forms, `break`/`continue`/`return`, functions up to four parameters (four
+  registers, and a fifth is refused by name), recursion, and `print!`/`println!`/`eprintln!`
+  with `{}` over literals, numbers, booleans and `const` strings. Everything else — `f64`,
+  `str` values, arrays, structs, methods, closures, `match`, `format!`, `ui` — is refused with
+  `E-0001` and a `help:` line that names the section.
+- **Four PE bugs that all presented as the same 193**, and the fixture that finds each class of
+  regression: an import thunk with bit 63 set (that bit means "by ordinal"), `RELOCS_STRIPPED`
+  written into `DllCharacteristics` instead of the COFF `Characteristics`, a `.bss` section with
+  `VirtualSize == 0`, and the IAT inside a read-only `.rdata`. The image has no `.reloc`, so it
+  loads at its preferred base by design; `12 § 8.9` says why that is the honest choice at this
+  size.
+- **Semantics that keep one truth.** The exit status is `karat run`'s (0 on success, even when
+  `fn main` returns a value — `karat build` keeps C's rule, and `n07-exit` is the fixture that
+  will notice when that changes); a trap prints the interpreter's exact wording and exits 1.
+- **Not self-hosting, and not claimed to be.** Karat compiles itself through C byte-for-byte
+  (`v0.11`, `12 § 7.3`); this backend compiles a subset of Karat to machine code directly. To
+  compile `native.rs` with it would take owned strings and a heap, vectors, structs with field
+  layout, enums with payloads, methods, and a `Result` error path. `12 § 8.9` lists them as
+  sections, not as TODOs.
+
+## v0.11
 
 **Stage 3 of self-hosting: `karatc`, a Karat compiler written in Karat, and the fixpoint gate**
 
