@@ -33,6 +33,10 @@ about the language; the language's own stability rules are `04 § 2` (editions) 
   why — the fixpoint gate could not catch it, because both stages were equally wrong.
 - **`karat build --emit-runtime [FILE]`** writes the fixed C runtime the emitted units include, so
   the Rust backend and the Karat compiler share one runtime text and the gate can hash it.
+- **License: MIT No Attribution (MIT-0).** `LICENSE` is the whole text, copyright `tpeng1977`;
+  README gains a `## License` section, CONTRIBUTING says what a contribution is offered under, and
+  `tools/karat/Cargo.toml` gains `license = "MIT-0"`. Three review entries that had been waiting
+  on an owner decision (R19-11, R20-20, R21-03) close with it (`07` Pass 33).
 - **What `karatc` does not compile, by name:** `match`, closures, traits, generics, `enum`, `impl
   Trait for Type` and the `ui` module. Those are refused with a line number, not approximated
   (`12 § 7.3`, `§ 8.8`).

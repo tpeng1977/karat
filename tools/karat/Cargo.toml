@@ -3,6 +3,7 @@ name = "karat"
 version = "0.3.0"
 edition = "2021"
 description = "Karat: front end, trust-report generator and an evaluator (`karat run`). No dependencies, so it can be vendored into an air-gapped build."
+license = "MIT-0"
 
 [[bin]]
 name = "karat"

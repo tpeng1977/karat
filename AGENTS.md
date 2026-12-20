@@ -45,7 +45,7 @@ docs/03-targets.md     platform models, OS/self-hosted, network, GUI, GPU, ABI, 
 docs/04-tooling.md     the `karat` CLI, manifest, lockfile, registry, reproducibility
 docs/05-evidence.md    a captured transcript of the tool against this repository
 docs/06-glossary.md    every term, defined once
-docs/07-review-log.md  review passes over these documents: 21 x 20 comments, plus 22 (runtime), 23 (backend), 24 (self-hosting), 25 (prove-not-check), 26 (the proof audit), 27 (the hardware), 28 (index bounds)
+docs/07-review-log.md  review passes over these documents: 21 x 20 comments, plus 22 (runtime), 23 (backend), 24 (self-hosting), 25 (prove-not-check), 26 (the proof audit), 27 (the hardware), 28 (index bounds), 29 (compiler-vs-interpreter), 30 (the item grammar), 31 (the statement grammar), 32 (stage 3 and the fixpoint), 33 (the licence)
 docs/08-diagnostics.md diagnostic anatomy, the --json contract, code registry and retirement
 docs/09-stdlib.md      the five library crates, their trust levels, and what is not in them
 docs/10-development.md fmt / test / doc / lsp / audit, editions, and the self-hosting plan
@@ -285,7 +285,7 @@ the two is wrong — say which in your change.
 
 ## Reviewing these documents
 
-`docs/07-review-log.md` is the record of thirty-one review passes (twenty-one at twenty
+`docs/07-review-log.md` is the record of thirty-three review passes (twenty-one at twenty
 comments, then one per delivery). It is
 not a museum: if you disagree with a `kept` item, reopen it there with a new entry rather
 than silently changing the text. When you change a document, the log gets a line, and any

@@ -178,3 +178,15 @@ are still checked slices with no bodies.
 
 Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, and
 `AGENTS.md` for the rules that keep the claims from drifting.
+
+## License
+
+MIT No Attribution (MIT-0). `LICENSE` is the whole text: use it, fork it, ship it, sell it,
+no attribution required and no warranty given. There is no contributor licence agreement and
+no copyright assignment — a contribution is offered under the same terms.
+
+Why MIT-0 rather than MIT: this repository's argument is that a compiler should be checkable
+without trusting its authors, and a licence that demands a copyright notice in every copy is
+one more thing a user has to get right before they can check anything. Attribution here is
+earned by the receipts (`karat trust`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1`), not by a
+line in a `NOTICE` file.

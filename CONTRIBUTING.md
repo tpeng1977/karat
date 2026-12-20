@@ -52,3 +52,8 @@ The template is in `AGENTS.md § When you are stuck`. Short version: the command
 exit code, what you expected from which section of which document, and whether the tool or
 the document is wrong. "Both, and here is which one first" is an acceptable answer — it has
 been the right one several times.
+
+## License of a contribution
+
+By opening a pull request you offer the change under MIT-0, the licence in `LICENSE`. No
+sign-off, no contributor agreement, no copyright assignment: the same terms you received.
