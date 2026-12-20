@@ -40,9 +40,10 @@ $expected = @{
     'empty'   = ''
     'strings' = "hello from karatn`nno newline here`nand a tab:`there`na quote: `", a backslash: \, a nul next: `0 end.`n"
     'expr'    = "42`n67`n-7`n0`n-10`n14`n"
+    'control' = "55`n5050`n18`nnegative`nzero`npositive`n012!`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control')) {
     $src = Join-Path $crate "examples\$name.krt"
     $exe = Join-Path $work "$name.exe"
     $out = Join-Path $work "$name.out"
@@ -69,15 +70,15 @@ foreach ($name in @('empty', 'strings', 'expr')) {
 
 # 4. Refusal. The compiler says which check refused it and writes no image.
 $badSrc = Join-Path $work 'bad.krt'
-Set-Content -Path $badSrc -Value "fn main() { while 1 { } }" -NoNewline -Encoding utf8
+Set-Content -Path $badSrc -Value "fn main() { x = 1; }" -NoNewline -Encoding utf8
 $badExe = Join-Path $work 'bad.exe'
 $badErr = Join-Path $work 'bad.err'
 $p = Start-Process $karatn -ArgumentList $badSrc -RedirectStandardOutput $badExe -RedirectStandardError $badErr -PassThru -NoNewWindow
 $p.WaitForExit()
 $said = (Get-Content $badErr -Raw).Trim()
 $empty = (Get-Item $badExe).Length -eq 0
-Say ($said -like 'karatn: cannot parse*' -and $empty) ("refused ``while``, wrote no image: `"$said`"")
+Say ($said -like 'karatn: cannot parse*' -and $empty) ("refused an undeclared name, wrote no image: `"$said`"")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 6/6'
+Write-Host 'karatn: 7/7'

@@ -1,0 +1,55 @@
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn sum_to(k: i64) -> i64 {
+    let mut total = 0;
+    let mut i = 1;
+    while i <= k {
+        total = total + i;
+        i = i + 1;
+    }
+    total
+}
+
+fn classify(x: i64) {
+    if x < 0 {
+        println!("negative");
+    } else {
+        if x == 0 {
+            println!("zero");
+        } else {
+            println!("positive");
+        }
+    }
+}
+
+fn main() {
+    println!("{}", fib(10));
+    println!("{}", sum_to(100));
+    let mut n = 0;
+    let mut seen = 0;
+    loop {
+        n = n + 1;
+        if n == 3 {
+            continue;
+        }
+        if n > 6 {
+            break;
+        }
+        seen = seen + n;
+    }
+    println!("{}", seen);
+    classify(0 - 5);
+    classify(0);
+    classify(9);
+    let mut i = 0;
+    while i < 3 {
+        print!("{}", i);
+        i = i + 1;
+    }
+    println!("!");
+}

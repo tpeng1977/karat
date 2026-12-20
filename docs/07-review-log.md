@@ -1045,3 +1045,15 @@ Karat, and the Rust backend stops gaining features at this point.
 
 Not done, and said so in the changelog: no branches, no loops, no calls from user code, no
 arrays, no `str` values — so `karatn` cannot compile `karatn` yet.
+### Pass 38 — a compiler that can branch, and two bugs that only ran
+
+| id | where | what | disposition |
+|---|---|---|---|
+| R38-01 | `bootstrap/karatn` | The accepted grammar is printed at the top of `main.krt`; the parser is the only authority and the comment can be diffed against it. | kept |
+| R38-02 | `12 § 8.10` | Frame slots were `[rbp+off]` — above the frame, in the caller. v0.15 passed anyway. Now `[rbp-(128+8*i)]`, and the sign is in one function (`mov_store`/`mov_load`), not at every call site. | fixed |
+| R38-03 | `bootstrap/karatn` | `GetStdHandle` runs before parameter slots are written, so `rcx` arrives as a handle. Parameters are stored first; the comment in `parse_fn` says why the order is not free. | fixed |
+| R38-04 | `12 § 8.10` | Four argument registers and no stack arguments is a limit of this seed compiler, stated in the grammar comment and in the changelog, not a property of Karat. | kept |
+| R38-05 | `bootstrap/karatn` | `||` and `&&` do not short-circuit yet: both sides are evaluated and the results or-ed/and-ed as truth values. Recorded here so that a future reader does not mistake it for a decision about the language. | moved |
+
+What this pass does not do: arrays, `str` values, and the compiler's own builtins. Without them
+`karatn` still cannot compile `karatn`, and that is the next delivery.

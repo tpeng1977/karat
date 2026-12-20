@@ -5,6 +5,56 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
+## v0.16 — karatn gains branches, loops, functions and calls
+
+The Karat-written compiler now compiles programs that are programs: `fn` with parameters and a
+return value, `if`/`else`, `while`, `loop`, `break`, `continue`, `return`, calls (including
+recursive ones), and the comparison, logical and equality operators. The grammar at the top of
+`bootstrap/karatn/src/main.krt` is the specification; it is printed there so it can be diffed
+against the parser rather than believed.
+
+```text
+program := ("fn" name "(" params ")" ["->" type] block)*
+params  := [name [":" type] ("," name [":" type])*]
+stmt    := "let" "mut"? name "=" expr ";"
+         | name "=" expr ";"
+         | "if" expr block ("else" (block | "if" ...))?
+         | "while" expr ["invariant" block] ["decreases" block] block
+         | "loop" block | "break" ";" | "continue" ";" | "return" [expr] ";"
+         | ("print" | "println") "!" "(" ... ")" ";"
+         | expr [";"]
+expr    := or ; or := and ("||" and)* ; and := cmp ("&&" cmp)*
+cmp     := sum (("<"|"<="|">"|">="|"=="|"!=") sum)*
+sum     := term (("+"|"-") term)* ; term := unary (("*"|"/") unary)*
+unary   := "!" unary | "-" unary | prim
+prim    := number | name | name "(" [expr ("," expr)*] ")" | "(" expr ")"
+```
+
+- **Calling convention.** Arguments go in `rcx`, `rdx`, `r8`, `r9` — four, no stack arguments —
+  and the answer comes back in `rax`. Each function gets a fixed 1024-byte frame, so recursion
+  costs 1 KB per level. `invariant`/`decreases` clauses are parsed and skipped: they are proof
+  obligations, not run-time work.
+- **`expr_call` evaluates arguments into spill slots first**, then loads the four registers, so a
+  call inside an argument cannot clobber an earlier one.
+- **`while` is `mark(continue); test; jz(break); body; jmp(continue); mark(break)`**, and a loop
+  stack in the state array holds the two labels a `break` or `continue` needs at this depth.
+
+Two bugs this delivery found, both of the kind only running finds:
+
+1. **Frame slots were addressed with a positive displacement.** `mov [rbp+off]` reads *above* the
+   frame, into the caller's; v0.15's examples passed anyway, which is exactly why the sign was
+   never questioned. Every slot is now `[rbp-(128+8*i)]`, negative by construction.
+2. **`GetStdHandle` overwrote the first parameter.** The prologue stored `rcx` into slot 0 *after*
+   calling it, so `fib(n)` computed with the console handle as `n` and recursed until the stack
+   faulted. Parameters are now stored before anything is called.
+
+`bootstrap/karatn.ps1` is 7/7: `empty`, `strings`, `expr`, and `control` — recursive `fib(10)` =
+55, `sum_to(100)` = 5050, a `loop` with `continue`/`break` summing 18, three classifications, and
+a `while` printing `012!` — all byte for byte, plus a refusal that writes no image.
+
+Still missing before `karatn` can compile `karatn`: `[i64]` values and indexing, `str` values
+beyond literals, and the builtins the compiler itself uses (`len`, `byte_at`, `substr`,
+`read_file`, `zeros`, `arg`, `write_byte`, `eprintln!`).
 ## v0.15 — karatn learns expressions
 
 `bootstrap/karatn` is the compiler written in Karat that emits x86-64 and a PE32+ image with no C
