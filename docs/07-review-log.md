@@ -1,0 +1,869 @@
+# 07 — Review log
+
+Twenty-one review passes over `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md` and
+`docs/00`–`docs/10`, twenty comments per pass, 420 in total. Each comment names the file and
+the claim, and says what happened to it. `fixed` means the document changed in this pass;
+`kept` means the comment was checked and the text stayed, with the reason; `moved` means it
+was deferred to a later pass or milestone and is named there.
+
+The passes were chosen to attack different failure modes: arithmetic and counts, the holes in
+the language spec, whether the examples are normative, what the receipt claims, the manifest
+as a contract, the contract language, the agent-facing contract, falsifiability,
+cross-document coherence, a hostile reader, scope (what the documents quietly refuse), the
+lexicon, the type system, what crosses the ABI boundary, the library, diagnostics as an
+interface, the workflow around the compiler, the build configuration as a language,
+operations, the repository as an artifact, and finally a pass that names what is still missing
+instead of adding another paragraph.
+
+Three historical notes. Pass 1 recounts a 20-row C++ matrix that had been miscounted as 24;
+Pass 11 *added* ten rows because the matrix was too short to justify "as versatile as C++",
+so the current count (32) post-dates every entry above it. Pass 8's "95 ms" is superseded by
+Pass 10's re-measurement (283 ms wall time, of which 241 ms is process start) and left visible
+in R8-07 rather than edited away. Passes 12–21 grew the document set from eight files to
+eleven; the counts in `00 § Canonical numbers` are the authority, not this paragraph.
+
+Passes 22–28 were written after that total and are not part of it: Pass 22 is the executable
+core (`karat run`), Pass 23 is the backend (`karat build`), Pass 24 is stage 0 of self-hosting
+(`12 § 7`), Pass 25 is the overflow proof that replaced the per-operation check (`12 § 8`),
+Pass 26 is the audit of that proof (`12 § 8.6`), and Pass 27 is the hardware — every core, and
+the device when there is one (`12 § 9`, `03 § 5`). Their
+row counts are in their own tables, and the closing section below still speaks for the first
+twenty-one, which is why its title says so.
+
+---
+
+## Pass 1 — arithmetic and counts
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R1-01 | `02 §2` | The obligation table has 10 rows but `README` and the design claim 11 classes; a count nobody can derive is a count that will drift | **fixed**: added `invariant` (loop preservation) as the 11th, which the proof story needed anyway |
+| R1-02 | `02 §2` | "The first six … the last four" summed to 10, contradicting the line above it | **fixed**: "the last five" |
+| R1-03 | `03 §6` | "Of the 24 rows: 20 native, 3 bridge, 1 refused" — the table has 22 rows and the split is 17/2/3; four wrong numbers in one sentence | **fixed**: recounted from the table, and the sentence now names the three refusals so the count is checkable without counting |
+| R1-04 | `03 §6` | "The two 'refuse' rows" contradicted "1 refused" two lines above | **fixed** with R1-03 |
+| R1-05 | `00 §Scope` | "Targets: x86-64 and aarch64" omitted riscv64, which `03` and `karat target list` both ship | **fixed**: three instruction sets, nine triples, defined once |
+| R1-06 | `00 §Milestones` | "roughly two engineer-years of machine time at 4 threads" is a unit error: machine time is not engineer-years, and the weeks sum to 82 | **fixed**: 82 serial weeks ≈ 1.6 calendar years at 4 threads, with the caveat that real teams are slower |
+| R1-07 | `00 §Scope` | "Three backends" versus `karat target list` printing five backend names | **fixed**: three code generators plus two GPU emitters, which is what the table actually means |
+| R1-08 | `04 §2` | "the parser is 200 lines" — it is 364 | **fixed**: measured, with the file named |
+| R1-09 | `04 §7` | "binary is ~600 lines today" — 1,733 lines across four files | **fixed**: measured total plus a one-line map of the four files |
+| R1-10 | all | Nine counts were stated in five documents with no single source; every pass would re-derive them differently | **fixed**: `00 § Canonical numbers` is now the only place a count is defined, with "the measurement wins" as the tie-break |
+| R1-11 | `00 §Risks` | Mitigation cites `--only PREFIX`, a flag that does not exist in the CLI | **fixed**: `-j` capped at 4, which is what the budget actually needs |
+| R1-12 | `00 §Risks` | Mitigation cites `karat crosscheck`, a command that exists nowhere | **fixed**: `karat model crosscheck`, introduced with M4 and marked as such |
+| R1-13 | `00 §M1` | Exit criterion names `karat check --types`, an undefined flag | **moved**: Pass 9 adds it to the flag table as reserved |
+| R1-14 | `01 §3.1` | A clause that cannot be lowered to COR was rejected with `E-0102`, which is a *manifest* code — one code, two meanings | **fixed**: new `E-0103`, and the reason it is an error rather than a drop |
+| R1-15 | `04 §6` | The diagnostics table had no status column, so "reserved" and "implemented" codes looked alike | **fixed**: "In v0.1" column on every row, plus the `E-05xx` band rule |
+| R1-16 | `02 §5` | Report path was `<target>/<profile>` while `04` and the implementation use `<target>/<mode>`; `profile` is not defined until M3 | **fixed**: unified on `mode`, with `dev`/`release` arriving below it in M3 (`04 §9`) |
+| R1-17 | `02 §5` | The JSON sample disagreed with the emitted schema in five fields (model as object, `counts.proved`, `trusted_crates`, verdict text, target) — a sample that would fail a diff | **fixed**: replaced with a real capture from `karat trust examples/hello-os`, plus a separate "arrives later" paragraph so the sample stays diffable |
+| R1-18 | `02 §5` | The example verdict `memory-safe (assumed: …)` is not one of the verdicts the rules allow | **fixed**: four-verb grammar — `inventory`, `partial`, `assumed`, `proved` — with the order of strength |
+| R1-19 | `README` | "24-row matrix … the one refusal" repeated the wrong count and hid two refusals | **fixed** with R1-03 |
+| R1-20 | `AGENTS §Baseline` | Baseline quotes 40 functions / 31 goals with no way to re-derive them | **moved**: Pass 9 names the `--json` totals command as the re-derivation |
+
+## Pass 2 — the holes in the language spec
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R2-01 | `01` | Nothing said what `a + b` *means*: overflow was an obligation in `02` but undefined in `01`. A spec silent on integers is not a systems language | **fixed**: `§11` — two's complement, every op an obligation, explicit `wrapping_`/`saturating_`/`checked_` forms |
+| R2-02 | `01` | Casts were unspecified; `as` on Windows-style code is where silent truncation lives | **fixed**: `as` is checked and needs a proof; lossy forms are spelled out so they can be grepped |
+| R2-03 | `01` | Float semantics and rounding unstated, yet `03 §5` promises documented rounding on device | **fixed**: IEEE-754, round-to-nearest-even, no fast-math, `#[fma]` opt-in |
+| R2-04 | `01` | No provenance or aliasing model — and C++'s worst UB (strict aliasing) had no stated replacement | **fixed**: provenance-carrying pointers; aliasing tracked by ownership, so the optimiser is never handed an invisible licence |
+| R2-05 | `01` | `MaybeUninit` appeared in the C++ matrix with no `init` story behind it | **fixed**: `§11` — `MaybeUninit` is the only name for uninit memory, `assume_init` is the only way out |
+| R2-06 | `01` | The matrix promises `#[repr(C)]`, `#[repr(packed)]`, `#[repr(P)]` bitfields; none were defined, and `#[repr(P)]` does not even parse as prose | **fixed**: `§11` defines `C`/`transparent`/`align`/`packed`/`u8`/`bitfields`, with the target's field order stated per target |
+| R2-07 | `01` | Allocation failure semantics absent — null pointers are exactly what the language claims not to have | **fixed**: `Allocator` returns a value; failure is `Option` or `handle_alloc_error` per profile |
+| R2-08 | `02 §2` | `race` and `deadlock` were obligation classes with no language surface at all | **fixed**: `§12` — `Atomic<T>`, orderings, `Mutex` lock levels, `Send`/`Sync` capabilities |
+| R2-09 | `01` | Atomics and memory orderings never mentioned | **fixed** with R2-08: every atomic access states its ordering, no default |
+| R2-10 | `03 §3` | Promised `async` with a work-stealing executor while the grammar has no `async` | **fixed**: `async` is out of v1 with a stated reason (a state-machine lowering in every backend before any is trustworthy); `03 §3` now says threads plus readiness callbacks |
+| R2-11 | `01` | `#[thread_safe]` implied "no thread-locals" with no way to have one deliberately | **fixed**: `#[thread_local]` is the only route and it makes the item `!ThreadSafe` |
+| R2-12 | `01` | Four macros appear in the examples (`klog!`, `vec!`, `assert!`, `include!`) and none was specified — D2 was quietly false | **fixed**: `§13` — hygienic declarative macros, and `core`'s macro list |
+| R2-13 | `01` | Nothing said whether a contract written inside a macro is checked, which is the obvious way to smuggle an unchecked claim | **fixed**: checked after expansion, against the expanded body |
+| R2-14 | `01` | No conditional compilation, yet `gui-app` targets three operating systems from one source | **fixed**: `§13` — `#[cfg]` over manifest-derived predicates, `E-0304` for a typo |
+| R2-15 | `01` | `?` used by two examples, never defined; its interaction with `#[no_panic]` is exactly the interesting part | **fixed**: desugars to `match` + `From`, allowed in `#[no_panic]` because it cannot panic |
+| R2-16 | `01` | `panic!` inside `#[no_panic]` had no stated consequence, and freestanding had no handler requirement | **fixed**: `panic` obligation; `#[panic_handler]` required in freestanding |
+| R2-17 | `01 §9` | The grammar sketch omitted `macro`, `extern`, `for`, `where`, inner attributes and the `unsafe … fn` form — five constructs the examples use | **fixed**: rewritten to cover them |
+| R2-18 | `01 §9` | A "grammar sketch" that silently elides `attrargs` and macro rules invites someone to implement the elision | **fixed**: says what it is, and names `scan.rs` as the executable opinion for v0.1 |
+| R2-19 | `00 §D2` | "resolves every construct used in `examples/`" is not checkable by a machine or a reviewer | **fixed**: `01 §14` construct index, one row per construct, with the spec section that covers it |
+| R2-20 | `01 §14` | The index only maps construct → section; a construct with no example is invisible | **fixed**: the table's trailing paragraph makes coverage gaps a tracked item instead of a surprise |
+
+## Pass 3 — are the examples actually normative?
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R3-01 | `03 §2` | The OS snippet carried `#![no_unsafe]` while a kernel must touch MMIO — the document was demonstrating something the example deliberately does not do | **fixed**: the real attribute set, plus a comment explaining why `no_unsafe` is wrong here and what replaces it (reasons) |
+| R3-02 | `03 §2` | `serial_init()` and `halt_with()` appear in no crate; a reader would search for them | **fixed**: the snippet now uses `Frames`, `klog!` and `halt` from `examples/hello-os` |
+| R3-03 | `03 §2` | `klog!("…{n} pages free", n = …)` uses a named-argument form that exists in no macro spec | **fixed**: positional `{}`/`{:#x}`, which is what the example uses |
+| R3-04 | `03 §2` | `halt()` with no argument contradicted `halt(why: &str)` in the example | **fixed** |
+| R3-05 | `03 §2` | `_start()` had no `handoff` parameter, so the boot ABI struct appeared from nowhere | **fixed**: `_start(handoff: &Handoff)` plus a paragraph on where `Handoff` comes from |
+| R3-06 | `03 §2` | `#[panic_handler]` body called an undefined function | **fixed**: `halt("panic")` |
+| R3-07 | `03 §4` | The GUI snippet called `canvas.text(x, y, …)`; the example calls `text_centered(bounds(), …)`. Two APIs, one of which does not exist | **fixed**: the example wins, as `§Scope` says it must |
+| R3-08 | `03 §4` | `app.on_draw(|canvas| …)` left the closure's parameter type implicit in a document that has no inference story | **fixed**: `\|canvas: &mut Canvas\|` |
+| R3-09 | `03 §5` | The kernel example indexed with `thread_id()` alone — every block would write indices 0..255, a genuine data race disguised as an example | **fixed**: `block_id() * 256 + thread_id()`, with the bug named in a comment so it is not reintroduced |
+| R3-10 | `03 §5` | `ceil(n, 256)` is not a function anywhere, and `(n + 255) / 256` is what the example uses | **fixed** |
+| R3-11 | `03 §5` | The host side of a GPU program was never shown, though the example is half host code | **fixed**: `upload`/`launch`/`download` block |
+| R3-12 | `03 §5` | After adding the host block, the `Device<T>` bullets repeated the prose above them | **fixed**: de-duplicated, and the bullets now say only what the snippet cannot show (fallibility, streams as library concerns) |
+| R3-13 | `01 §1` | "Everything is `pub` or module-private" contradicted "fields private outside the module" one line above | **fixed**: two-valued visibility, fields private unless `pub` |
+| R3-14 | `01 §1` | Closures are used by `gui-app` and specified nowhere; the interesting question (does it escape?) had no answer | **fixed**: `Fn`/`FnMut`/`FnOnce`, non-escaping by default, and why `on_draw` takes a generic |
+| R3-15 | `01 §2` | "generic code that drops a `T` needs `T: Drop`" read as a suggestion rather than a bound | **fixed**: says it is a bound, and why linearity forces it |
+| R3-16 | `01 §2` | Linear-by-default with no `mem::forget` answer: the first question any Rust reader asks | **fixed**: no safe `forget`; `ManuallyDrop` inside a reasoned block |
+| R3-17 | `01 §5` vs `02 §3` | `by proof` in one document and `by { }` in the other | **fixed**: `by proof` normative, `by { }` the short form, both stated |
+| R3-18 | `03 §2` | Cites "Rattle's `asm fn` model" for syntax that `01` never gives | **fixed**: `01 §5` now shows `asm!` with operands and clobbers, and says what an unproved `asm` block costs in the receipt |
+| R3-19 | `01 §3` | Two examples call methods in contracts (`frames.free_count()`, `P::new(..).parse()`) but CL only allowed `call(f, x)` | **moved**: Pass 6 adds method and associated-call forms |
+| R3-20 | `01 §4` | `#[kernel(grid = \|n\| …)]` puts a closure in an attribute, a form nothing allows | **moved**: Pass 6 adds the four legal attribute-argument shapes |
+
+## Pass 4 — what the receipt actually claims
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R4-01 | `02 §2` | Eleven obligation classes with no mapping to diagnostics, so a failed goal had no machine-readable identity | **fixed**: class → code table (`E-0701`…`E-0711`), with the milestone that makes each live |
+| R4-02 | `02 §4` | `karat diff` promised 10⁶ inputs with no cost: a verification step that does not fit the budget is a step nobody runs | **fixed**: 64 MB corpus, streamed, <1 GB RAM, 60 s budget, all stated as hard limits |
+| R4-03 | `02 §6` | One table mixed "we do not claim" with a single "we do claim", under a header that said the opposite | **fixed**: split into "not claimed" and a separate `§7 What we do claim, exactly` |
+| R4-04 | `02 §6` | "A `proved` crate has no UB: yes" was the strongest sentence in the repository and the least qualified | **fixed**: replaced by the one-sentence conditional claim, and the claim's three decay modes are tabulated |
+| R4-05 | `02 §1` | "the frontend is trusted … the only trusted component in unsafe code" blurred two different things: the language frontend and the CLI that writes the receipt | **fixed**: CLI named as outside the soundness TCB but inside the receipt's, with the reason |
+| R4-06 | `02 §5` | Nothing said whether a `safety` crate's receipt may borrow the word `proved` | **fixed**: `§6` row — a `safety` crate says `memory-safe`, never `proved` |
+| R4-07 | `02 §5` | No statement that a receipt cannot be hand-edited into a better one | **fixed**: `§6` row — `trust` rewrites from source every run |
+| R4-08 | `02 §5` | A receipt that counts goals but does not name them cannot be diffed against a diagnostic | **fixed**: goal IDs are `01 §3.1`'s IDs, stated as a rule |
+| R4-09 | `02 §5` | The JSON had no version field and no stability promise, so `--json` consumers were guessing | **fixed**: stable keys forever, `"schema": 1` at M2, absent (not wrong) in v0.1 |
+| R4-10 | `02 §1` | The diagram showed `source → COR → backends` but not where obligations are discharged relative to the cache | **kept**: the cache key rules in `04 §4` and the decay table in `02 §7` cover it; a second diagram would drift from the first |
+| R4-11 | `02 §3` | "Timeout is `open`, never `proved`" — good rule, but nothing said what a timed-out goal does to the verdict | **moved**: Pass 9 ties it to the verdict grammar |
+| R4-12 | `04 §6` | `E-0304` was needed by the new `cfg` rule and absent from the table | **fixed**: added as reserved |
+| R4-13 | `02 §4` | "karatver emits a certificate per function" without saying what the certificate is about | **kept**: the sentence names the refinement relation (bytes refine COR for the model); a formal statement belongs in `docs/02`'s M5 section, not invented here |
+| R4-14 | `02 §5` | `unsafe` entries carry `proved: false` always, which looks like a bug to a reader | **moved**: Pass 9 explains the field's two values and when `true` appears |
+| R4-15 | `02 §2` | The classes' *costs* were said to differ but never given | **fixed** implicitly by R4-01's milestone column; the per-goal budgets are in `§3` |
+| R4-16 | `02 §3` | Three tiers but no rule for what happens when tier 1 and tier 2 disagree | **moved**: Pass 9 adds the disagreement rule |
+| R4-17 | `02 §7` | New section: the claim's scope (nine targets, three backends) repeated from `§6`'s old closing line | **fixed**: one statement, in `§7` |
+| R4-18 | `02 §4` | LLVM bullet (a)/(b)/(c) is a three-way split with no list of which optimisations are in which | **moved**: Pass 8 makes the list an acceptance criterion of M3 |
+| R4-19 | `02 §1` | fuzzing "against the reference interpreter" presumes an interpreter that is not in the repo | **kept**: it arrives with `karatver` (M5), and the sentence is about the frontend's obligation, not a present capability |
+| R4-20 | `02 §3` | The proof language CL is described in one sentence with a line count but no grammar | **moved**: Pass 7 makes CL's restriction list explicit in `AGENTS.md` instead of pretending it is specified |
+
+## Pass 5 — the manifest and lockfile as contracts
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R5-01 | `04 §2` | The manifest was shown by example only; a reader could not tell which keys exist and which are typos | **fixed**: complete key table, with types and meanings, and "anything else is `E-0101`" |
+| R5-02 | `04 §2` | Nothing said a workspace table does not exist, while `01 §8` says a workspace "lists members" | **fixed**: `04` states there is no `[workspace]` in v0.1; `01 §8` was corrected to match (Pass 9) |
+| R5-03 | `04 §3` | Path dependencies had no lock representation, which is the one everybody uses | **fixed**: `[[package]]` with `source = "path+…"` and a tree hash |
+| R5-04 | `04 §3` | `--locked` was described as a default but never appeared as a flag | **fixed**: flags paragraph in `§9` |
+| R5-05 | `04 §3` | A hash mismatch on a path dependency had no behaviour | **fixed**: `E-0601` rather than silent re-resolution |
+| R5-06 | `04` | The artifact tree was described only in `02` (as a filename) and never as a layout | **fixed**: `§9` layout, with `target/cache` reserved for M3 |
+| R5-07 | `04` | `-j` and the 4-thread rule were policy in `AGENTS.md` with no tool support | **fixed**: `-j` default 4, `KARAT_JOBS`, and the honest note that a larger value is reported rather than obeyed |
+| R5-08 | `04` | `--json` consumers had no statement about ordering, floats or renames | **fixed**: stable keys, documented order, no floats |
+| R5-09 | `04` | `karat new` was described as "8 kinds" with no statement of what each writes | **fixed**: kind → crate-type/mode/targets/body table |
+| R5-10 | `04 §8` | The generated `[deps]` was hard-coded to `../../vendor/core`, correct at exactly one depth | **fixed**: empty with a commented example; all eight kinds now check clean as written |
+| R5-11 | `04` | `--profile dev\|release` appeared in the command list and was defined nowhere | **fixed**: M3 below `mode`, stated in `§9` |
+| R5-12 | `04 §5` | `karat publish`/`vendor` were described in present tense while both exit 3 | **moved**: Pass 9 marks them as M1/M5 in the command block |
+| R5-13 | `04 §4` | "no paths in artifacts" conflicts with receipts that contain source paths | **moved**: Pass 9 states paths are crate-relative on purpose |
+| R5-14 | `04 §7` | The zero-dependency claim is stated as a virtue with no cost named | **fixed**: `§7` names the cost (a hand-written TOML subset, a hand-written tokenizer) and the ceiling (30k lines, then self-host) |
+| R5-15 | `04 §6` | Diagnostics are "always three lines at most" but examples elsewhere print two | **fixed** in the same pass as R5-16 |
+| R5-16 | `04 §6` | No statement that `E-05xx` is the warning band, so a future loop *error* would collide with `W-0501` | **fixed**: band rule plus `E-0503` as the reserved loop-error code |
+| R5-17 | `04 §2` | `mode` is validated against two values but the table did not say so | **fixed** with the key table's type column |
+| R5-18 | `04 §8` | The v0.1 feature table claimed `new` is "8 kinds, correct manifests" — it was not true until R5-10 | **fixed**: "seven … check clean as generated" was too weak; all eight now check clean, and the table says so |
+| R5-19 | `04 §1` | Commands took "a crate directory or a tree" with no statement of which directories are skipped | **fixed**: `target/`, `.git/`, `vendor/`, `node_modules/` |
+| R5-20 | `04 §9` | `--allow-admit` was a flag whose effect on the verdict was only implied | **fixed**: stated as "turns `E-0401` into an `assumed` verdict" |
+
+## Pass 6 — the contract language and its call forms
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R6-01 | `01 §3` | Two examples call methods inside contracts; CL only listed `call(f, x)` | **fixed**: `T::f(x)`, `x.f()`, and method-on-`result` all named as the same logic call |
+| R6-02 | `01 §3` | `!` was listed under "mathematical arithmetic", which reads as factorial in a table about arithmetic | **fixed**: its own row, "logical negation, never bitwise" |
+| R6-03 | `01 §3` | `result.is_ok() -> P` appears in the `net-service` contract with no statement that it is implication | **fixed**: the idiom is named in the `->` row |
+| R6-04 | `01 §3` | `old(x)`/`unchanged(x)` cannot be used on a `&mut self` value without a receiver rule | **fixed**: `old(*self)`, `unchanged(self)` |
+| R6-05 | `01 §3` | Nothing said whether `req` is checked at call sites or only at the definition — the difference between a spec and a comment | **fixed**: caller obligation, checked at every call site from M2 |
+| R6-06 | `01 §3` | `ens` on a diverting function is vacuous, and the relationship to `#[no_panic]` was unstated | **fixed**: `ens` holds only on return; `#[no_panic]` is the separate claim |
+| R6-07 | `01 §3` | Clauses could call `assert!` in principle, which would let a contract execute code | **fixed**: `assert!`/`debug_assert!` excluded from CL by name |
+| R6-08 | `01 §3` | Trait methods with contracts: inheritance and weakening were undefined | **fixed**: impls inherit and may not weaken; an undischargeable trait `ens` is an error |
+| R6-09 | `01 §3` | `for` loop invariant scope (the `xs[i..]` gift) was mentioned without saying what else is in scope | **fixed**: index in range, and `decreases` restricted to naturals or lexicographic tuples |
+| R6-10 | `01 §3` | `decreases` measures had no domain, so `decreases { x as f32 }` was not obviously illegal | **fixed**: natural numbers or lexicographic tuples; everything else rejected |
+| R6-11 | `01 §3` | A recursive `#[logic]` function was allowed with no termination requirement, which makes the logic unsound | **fixed**: it must state a measure or it is not total |
+| R6-12 | `01 §3` | Goal IDs were defined only by example output in `04`/`05`, never by grammar | **fixed**: `§3.1` defines all five forms and the `ident` rule |
+| R6-13 | `01 §3.1` | Nothing said IDs are stable under refactors that do not reorder clauses, which is why IDs exist | **fixed** |
+| R6-14 | `01 §4` | Effect transitivity was implied for direct calls and unstated for `dyn Trait` and generics | **fixed**: the effect is part of the trait method's signature, so a dynamic call cannot launder it |
+| R6-15 | `01 §4` | `#[entry]` was used in examples and never given a meaning in the effect system | **fixed**: implicitly divergent and `#[unconfined]` |
+| R6-16 | `01 §4` | `#[irq_safe]` had no companion item that creates an interrupt context, so the effect was unfalsifiable | **fixed**: `#[interrupt]` marks the handler and requires `#[irq_safe]` on the body |
+| R6-17 | `01 §4` | Four attribute-argument shapes were in use (`block = 256`, `grid = \|n\| …`, `reason = "…"`, bare) and none was specified | **fixed**: table of the four, with "anything else is `E-0303`/`E-0101`" |
+| R6-18 | `01 §5` | `by proof` was described as "discharged by a CL proof" without saying what is proved | **fixed**: the block refines its specification, and the receipt lists a certificate |
+| R6-19 | `01 §5` | Three assumption mechanisms (`unsafe`, `admit`, `[[axiom]]`) were scattered across three documents with no comparison | **fixed**: `§5.1` table with scope and receipt effect for each |
+| R6-20 | `01 §10` | `mode` and `dialect` were both "safety | proved" and were used interchangeably in prose | **fixed**: §10 opens with the two axes — checking strength vs source provenance |
+
+## Pass 7 — the agent contract, and whether any of it was testable
+
+This pass changed code as well as prose. Reviewing `AGENTS.md` made it obvious that the
+repository had no negative tests, and adding them found three bugs in the tool.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R7-01 | `tests/` | Every gate in the repository proved the *happy* path; nothing proved that a wrong program is rejected | **fixed**: `tests/fixtures/` — six crates that must fail, `tests/expected/*.txt`, `tests/run.ps1` |
+| R7-02 | `AGENTS §Hard rules` | Eight implemented error codes, zero tests pinning any of them | **fixed**: rule 8 — a diagnostic and its fixture land together |
+| R7-03 | tool | `E-0102` (bad `mode`, unknown backend) was reported with a path and **no line number** — caught by the first fixture run | **fixed** in `manifest.rs`: `mode_line` and `Target.line` are carried into the diagnostic |
+| R7-04 | tool | A key inside an unknown table produced two diagnostics ("stray key" then "unknown key in this table") for one problem | **fixed**: `ignored_table` suppresses the echo; one header error, one message |
+| R7-05 | `tests/fixtures/lost-delimiter` | The first version had balanced braces, so `E-0201` was never exercised — the fixture tested half of what its name claimed | **fixed**: added an unclosed block; expectation now covers `E-0202` and `E-0201` on the right lines |
+| R7-06 | `tests/run.ps1` | First parsing regex was non-greedy on the path separator and captured the drive letter | **fixed**: slice at `fixtures/`, so expectations are independent of where the repo lives |
+| R7-07 | `tests/run.ps1` | It compared diagnostics but never asserted the exit code, so a fixture that started passing would still report `ok` | **fixed**: "crate passed but must fail" is its own failure |
+| R7-08 | `tests/run.ps1` | `"$rel:$n"` is a parse error in PowerShell (variable followed by colon) | **fixed**: `-f` format strings |
+| R7-09 | `AGENTS §Commands` | Gates section named one gate; there are now two | **fixed**: `check` and `tests/run.ps1`, both required before handoff |
+| R7-10 | `AGENTS §Baseline` | Baseline did not mention the fixture suite, so a stale suite would have gone unnoticed | **fixed**: "6 fixtures failing exactly as specified" |
+| R7-11 | `AGENTS §Escalation` | Told the reader to append an `## Open` entry to a section that did not exist | **fixed**: `00 § Open` created, empty, with the shape stated |
+| R7-12 | `AGENTS §Escalation` | No template, so every escalation would look different | **fixed**: Facts / Tried / Options / Blocked by, and nothing else |
+| R7-13 | `AGENTS` | No review cadence for the documents themselves, which is how docs drift back | **fixed**: one pass per milestone, ten failure modes in a fixed order |
+| R7-14 | `AGENTS` | "Definition of done" covered changes to code, not changes to documents | **fixed**: five-item document DoD, including the canonical-numbers rule |
+| R7-15 | `AGENTS` | No rule that an expectation is authored from the spec rather than copied from output | **fixed**: rule 9, because a copied expectation pins the bug |
+| R7-16 | `AGENTS §Map` | Repository map was missing `tests/` and `docs/05`–`07` | **fixed** |
+| R7-17 | `tests/README.md` | Did not exist; a suite nobody can extend is a suite that decays | **fixed**: purpose, fixture table, two-bugs-found section, add-a-fixture procedure |
+| R7-18 | `AGENTS §Hard rules` | Rule 1 listed the ways to weaken a claim and omitted `#[spin]`, the newest one | **fixed**: "no adding `#[spin]` to quiet a termination warning" |
+| R7-19 | `AGENTS` | Style section said "codes are stable" without saying where the list lives | **fixed**: `docs/04 § 6` named, and the status column means a code can be reserved but not silently emitted |
+| R7-20 | `AGENTS` | Escalation warned against silencing a goal but not against the specific tempting version — deleting a contract to get a green gate | **fixed**: named explicitly, with the reason it is unrecoverable |
+
+## Pass 8 — is the task falsifiable?
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R8-01 | `00 §Deliverables` | Seven acceptance criteria with no way to run any of them: every row was an opinion | **fixed**: "How to check it" column with a command per row and the expected exit code |
+| R8-02 | `00 §D3` | "stable goal ID with a status" could not be checked | **fixed**: `prove --json`, which emits `id`/`status` (implemented in this pass, R10-15) |
+| R8-03 | `00 §D4` | "a crate with an unreasoned `unsafe` fails `check`" had no crate | **fixed**: the `unreasoned-unsafe` fixture |
+| R8-04 | `00 §D7` | The table implied D1–D7 were met; D7 requires a backend that does not exist | **fixed**: the row says "specified, not met", and why |
+| R8-05 | `00 §Risks` | Risks had mitigations but no **trigger** — a risk you cannot notice is a worry | **fixed**: trigger column on all seven |
+| R8-06 | `00 §Risks` | Mitigation cited `karat crosscheck` (no such command) | **fixed**: `karat model crosscheck`, introduced with M4 |
+| R8-07 | `00 §Risks` | "examples must stay under 60 s" was a target with no measurement | **fixed**: measured, so the budget is headroom rather than a hope. Pass 8 first wrote "95 ms"; Pass 10 re-measured properly (real process wall time, 10 runs) and corrected it to 283 ms median with 241 ms of that being process start — the first number was a measurement error, which is the same failure mode the section warns about |
+| R8-08 | `00 §M3` | "produces ELF/PE/COFF objects" says nothing about whether the optimizer is trustworthy | **fixed**: M3 exit criterion now requires the cited/validated/assumed lists |
+| R8-09 | `02 §4` | The three-way optimization split had no owner and no deadline, so it was decoration | **fixed**: it is now an M3 acceptance criterion with the three lists named |
+| R8-10 | `00 §Out of scope` | `async`, JIT and dynamic loading were neither in scope nor out of it — the worst of both | **fixed**: listed as refused for v1, with the pointer to `01 §12` |
+| R8-11 | `00` | No statement of what "v1 done" means for the project as a whole | **fixed**: one sentence — a stranger, a bootable shell, a receipt |
+| R8-12 | `00 §Mission` | Mission says "boot loader"; M7 claims a boot image to a shell. Not a contradiction, but never stated | **kept**: `03 §2` spells out bootloader → paging → interrupts → shell, so the mission is the summary of that chain |
+| R8-13 | `00 §Deliverables` | D1–D5 shipped status was prose above a table that did not distinguish met from specified | **fixed**: D7 marked, and the paragraph says which rows the "how to check" command actually exercises |
+| R8-14 | `00 §Open` | New section: blocked work had no home, which invites a workaround instead of a record | **fixed** |
+| R8-15 | `00 §Canonical numbers` | The table had no rule for what happens when a measurement disagrees with it | **fixed**: "the measurement wins" |
+| R8-16 | `00 §Risks` | The largest risk in a documentation-heavy project — docs outrunning the tool — was absent | **fixed**: seventh risk, with the review log as its mitigation |
+| R8-17 | `00 §M0` | M0's exit criterion was "D1, D2, D5 green", which conflates a milestone with three other rows | **kept**: the rows are the definition; duplicating them would be the drift this pass is fighting |
+| R8-18 | `00 §Deliverables` | "Reproducible from a clean checkout" was asserted with no clean-checkout procedure | **fixed** by R8-01: every row names a command, so "clean checkout" means "run these" |
+| R8-19 | `00 §Milestones` | Budget column in weeks with no indication of whether it is wall-clock or effort | **fixed**: the paragraph below the table converts 82 serial weeks to ~1.6 calendar years at 4 threads |
+| R8-20 | `00 §Deliverables` | D2's acceptance ("resolves every construct") remained the least mechanical row | **fixed** by `01 §14` + the document DoD, which forces a construct into the index or into the coverage-gap paragraph |
+
+## Pass 9 — coherence between the documents
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R9-01 | `01 §8` | "A workspace is a directory whose manifest lists members" contradicted `04 §2`'s "there is no `[workspace]` table" | **fixed**: workspace is a tree, discovered by walking; no manifest |
+| R9-02 | `00 §M1` | Cited `check --types`, which the flag list did not contain | **fixed**: `04 §9` lists `--types` as reserved for M1, exiting 3 until then |
+| R9-03 | `00 §D7` | Cited `build --check-repro`, same problem | **fixed**: reserved flag, documented, exits 3 |
+| R9-04 | `04 §5` | `publish`/`vendor` described in present tense while both exit 3 | **fixed**: marked M5/M1, and `vendor/` is stated to be a hand-written slice rather than their output |
+| R9-05 | `04 §4` | "No paths in artifacts" conflicted with receipts that contain paths | **fixed**: receipts are crate-relative on purpose, and that is why they reproduce |
+| R9-06 | `02 §3` | Tier 1 and tier 2 could disagree with no stated behaviour | **fixed**: they are a chain; disagreement is a compiler bug, not a verdict |
+| R9-07 | `02 §3` | A timed-out goal's effect on the verdict was unstated | **fixed**: timeout is `open`, so `proved` is unreachable |
+| R9-08 | `02 §5` | `unsafe[].proved: false` always, with no explanation — looked like a stub | **fixed**: `false` for a promise, `true` only for a checked `by proof` block, always `false` in v0.1 |
+| R9-09 | all | No glossary; COR, CL, verdict, receipt, mode and dialect were each glossed in a different document | **fixed**: `docs/06-glossary.md`, one row per term, plus a reading order |
+| R9-10 | `00 §Canonical numbers` | Document count said "this file + 01–05", now wrong | **fixed**: `README`, `AGENTS`, `00`–`07`, and a fixture-count row |
+| R9-11 | `AGENTS §Map` | Map listed seven documents; there are ten | **fixed** with tests/, 05, 06, 07 |
+| R9-12 | `README` | No pointer to the glossary, evidence, review log or fixture gate | **fixed**: quickstart runs both gates and names the reading order |
+| R9-13 | `04 §6` | `E-0304` was added for `cfg` in Pass 2 but the "codes" count in `00` was not updated | **fixed**: the canonical row says "plus reserved bands" instead of a number that will rot |
+| R9-14 | `02 §5` | Goal IDs were required to match `01 §3.1`, but `01 §3.1` did not exist until Pass 6 | **fixed**: cross-reference is now real |
+| R9-15 | `03 §2` | Referenced `#[interrupt]` nowhere, while `01 §4` introduced it | **fixed**: `03 §2` names the handler item and the vector table requirement is stated in `01 §4` |
+| R9-16 | `04 §9` | `karat new` table said `service` and `net` are the same kind; `main.rs` treats them the same but the names differ | **kept**: one template, two names, documented as one row — the alias is deliberate |
+| R9-17 | `01 §13` | Named `core`'s macros; `vendor/core` does not define `klog!` yet | **moved**: M1 adds the macro item; the spec says "core supplies", which is a claim about the library, and the example's use is a coverage gap recorded in `01 §14`'s trailing paragraph |
+| R9-18 | `05` | Evidence transcript predated this review: no fixture gate, no new timing | **fixed**: regenerated after the code changes, with the fixture run included |
+| R9-19 | `04 §1` | Command block listed `fmt|doc|tree|add|remove|vendor` as M1/M5 but the exit-3 behaviour was only implied | **fixed**: "(today: `E-0001`, exit 3)" in the block |
+| R9-20 | `README` | Said "one page" and had grown three separate claims that belong in `docs/` | **kept**: README states the position and links; the numbers it keeps (9/3/22/1,733) are the ones a reader needs before deciding to read further |
+
+## Pass 10 — a hostile reader
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R10-01 | `00` | A stranger's first sentence is "this is vaporware"; the documents had no answer and no place to put one | **fixed**: `00 § Objections, answered`, ten rows |
+| R10-02 | `00` | "Why not Rust + Kani/Prusti/Verus?" is the strongest technical objection and was unaddressed | **fixed**: answer rests on contracts-in-COR surviving every backend; the falsifier is named (`02 §7`) |
+| R10-03 | `00` | "Why not F\*/Lean for the verified part?" — the adoption argument was implied, never written | **fixed** |
+| R10-04 | `00` | "Rattle already did this" would be the first reply from anyone who has seen the parent | **fixed**: the answer separates structure (borrowed) from scope (spent on reach) |
+| R10-05 | `00` | Linearity was defended in `01 §2` but not against the objection that it is unusable | **fixed**: `#[derive(Drop)]` + `safety` mode, in both places |
+| R10-06 | `00` | "Nobody will learn CL" had no answer beyond the tier list | **fixed**: CL is small by construction — no unbounded recursion, no `assert!` |
+| R10-07 | `00` | "M5/M7 will never land" deserved an honest probability, not a roadmap | **fixed**: the answer is the milestone ordering, which is why M0 shipped first |
+| R10-08 | `00` | "The receipt can be forged" is the objection that matters most for a project whose product is a receipt | **fixed**: CLI admitted into the receipt TCB, regeneration + `--check-repro` named, signing stated as M3 |
+| R10-09 | `00` | "Eight documents, one parser" — the ratio needed a defence or a change | **fixed**: the defence is that specs precede parsers, and the ratio is stated rather than hidden |
+| R10-10 | `00` | "10⁶ differential inputs prove nothing" is correct and was worth conceding in writing | **fixed**: conceded in the same sentence that describes the test (`02 §4`) and in the objections table |
+| R10-11 | `00` | "GPU is marketing" — the claim was already narrow, but never phrased as a claim someone could check | **fixed**: "the boundary is checked and the rest is labelled" |
+| R10-12 | tool | `prove --json` did not exist, so D3's "how to check" could not be written honestly | **fixed**: implemented in this pass; ids and statuses, plus a `proved: 0` total |
+| R10-13 | `04 §8` | The feature table did not list `prove --json` as an interface | **fixed**: D3's row and `04 §8` now agree |
+| R10-14 | `README` | Claimed "no dependencies" without saying what that costs (a hand-written TOML subset, a hand-written lexer) | **fixed**: the cost is named in `04 §7` and the README points at it |
+| R10-15 | `README` | A reader could finish the page without knowing that `build` fails on purpose | **kept**: it is the second sentence of the document, above the fold, which is the right place for the worst news |
+| R10-16 | `00` | The objections table could become a place to argue instead of a place to record; no rule for when a row changes | **fixed**: every row that is not yet true names its milestone |
+| R10-17 | `02 §6` | "We do not claim" table grew a seventh row for `safety` crates, which contradicts nothing but needed saying | **fixed** |
+| R10-18 | `01 §14` | The construct index is the answer to "is the spec complete?" but was written after the examples | **kept**: order does not matter, coverage does — and the trailing paragraph makes gaps visible |
+| R10-19 | whole repo | A reader cannot tell which numbers are measured and which are planned | **fixed**: `00 § Canonical numbers` marks each row's source, and `05` is a transcript |
+| R10-20 | `07` | This log itself: ten passes, one file, no index | **fixed**: each pass opens with the failure mode it attacked, so a reader can jump to the argument they care about |
+
+---
+
+## Pass 11 — the quota was mistaken for the product
+
+The lens this time: **scope**. Ten passes had checked whether the documents were true about
+what Karat *is*; none had asked what they quietly refused, or where a constraint belonging to
+one 4-thread machine had hardened into a property of the language. The trigger was a single
+sentence from the owner — "cpu, disk, ram quota is set here; in production it can use all the
+resources; it should be as versatile as C++" — which the documents contradicted in six places.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R11-01 | `AGENTS.md` | "4 threads is a hard ceiling" reads as a property of the toolchain; it is a property of one box | **fixed**: section retitled "the development box, not the product", with the quota/ceiling distinction stated before the table |
+| R11-02 | `AGENTS.md` | Nothing stopped a future change from encoding the quota into behaviour — no rule, so no review | **fixed**: hard rule 10 ("the quota is not the product"): no constant `4`, no `-j` default of 4, no fixed-size pools, no artifact caps |
+| R11-03 | `04 §9` | `-j N` **defaulted to 4** — the quota compiled into the shipped CLI, the exact defect rule 10 now forbids | **fixed in code, not only in prose**: `Flags` gained `jobs`, the default is `available_parallelism()`, `-j4`/`-j 4`/`--jobs` all parse, an over-host value is clamped with a note, and `check --json` reports `"jobs"`. `-j4` previously tripped the unknown-flag warning, which is how the defect survived eleven passes: nobody could type it in a gated command |
+| R11-04 | `02 §4` | "1 GB of RAM and 60 s — both are hard limits" turns a CI affordability argument into an algorithmic limit | **fixed**: relabelled dev-box budget, with the reason the algorithm is a single streaming pass and therefore scales |
+| R11-05 | `00 §Risks` | The risk row treated the 4-thread box as the design target, so "we never stressed it" read as acceptable | **fixed**: the row now separates budget from ceiling and keeps the "untested" admission |
+| R11-06 | `00` | There was no place where "dev box" and "product" were defined, so every number was ambiguous by default | **fixed**: new `§ Budget` with a two-column table and four binding rules |
+| R11-07 | `00` | A resource number could appear in any document with no label, and a reader could not tell whose machine it described | **fixed**: rule — every number is labelled *dev-box* or *hard*; a number with no label is a bug |
+| R11-08 | `00 §Milestones` | "82 weeks at 4 threads ≈ 1.6 years" used the quota as a scheduling constant, implying the compiler cannot use more | **fixed**: M8 added; sum 92 weeks ≈ 1.8 years, with the note that the 4-thread divisor is this team's estimate, not a compiler property |
+| R11-09 | `00 §Out of scope` | **`async`/`await`, dynamic loading and reflection were refused outright.** C++ has all three, so the refusal made "as versatile as C++" false — the single largest scope defect found in eleven passes | **fixed**: moved to M8 with the lowering named (`#[coroutine]`, `lib::open` + checked vtable, `#[reflect]` at comptime); only JIT stays out, for the same reason it is not in C++ — it is a library, not a feature |
+| R11-10 | `01 §12` | "No `async`/`await` in v1" was correct as a schedule and wrong as a policy: it read as permanent | **fixed**: rewritten as sequenced-not-dropped, pointing at M8 and at the one shared state-machine lowering |
+| R11-11 | `03 §6` | The 22-row matrix silently omitted ten C++ capabilities that matter for reach: function pointers, threads/TLS, structured bindings, coroutines, plugin loading, reflection, extended floats, process entry, varargs, non-local jumps | **fixed**: ten rows added; 32 rows = 25 native / 3 bridge / 4 refuse |
+| R11-12 | `03 §6` | Three of the new native rows have no mechanism yet, so marking them "native" would have been a lie in the same table that advertises honesty | **fixed**: tagged `(M8)` in the decision column, with the rule that a `(M8)` row must become native or be rewritten publicly as bridge/refuse |
+| R11-13 | `03 §6` | Refusals were listed without the mechanism that replaces them, which is what makes a refusal a decision rather than a hole | **fixed**: every refuse row names its replacement (`Result`, `#[coroutine]`, manifests, proved-absence) |
+| R11-14 | `03 §6` | `setjmp`/`longjmp` and computed `goto` were absent from the matrix although C code uses them for coroutine-style control flow | **fixed**: added as `refuse`, with `Result`/`#[coroutine]` as the replacement |
+| R11-15 | `03 §6` | Variadic functions (`printf`) were unmentioned; they are a real C++ capability and not expressible as a Karat function | **fixed**: `bridge` via `#[varargs] extern "C"`, stated as an ABI-only facility |
+| R11-16 | `00 §Mission` | Versatility was implied by the borrow table but never stated as a constraint with a failure condition | **fixed**: two constraints at the top — versatility is the point (a C++ capability Karat cannot reach is a defect), and resources belong to the user |
+| R11-17 | `00 §D6` | The acceptance criterion for parity counted rows but did not require each refusal to name a replacement, so a hole could pass | **fixed**: D6 now requires the replacement too |
+| R11-18 | `README` | Said "22-row matrix … 17/2/3" and described the refuse set without `setjmp`; also said nothing about resources | **fixed**: 32/25/3/4, the `(M8)` note, and a resources bullet pointing at `00 § Budget` |
+| R11-19 | `AGENTS.md` | Nothing made versatility reviewable, so a future implementation could quietly narrow the matrix | **fixed**: hard rule 11 — a C++ capability Karat cannot reach is a defect, and `03 §6` is the list it is measured against |
+| R11-20 | whole repo | `AGENTS.md` still said "ten passes" and its cadence stopped at the hostile reader, so the eleventh lens had no home | **fixed**: eleven passes, cadence extended with *scope*, one pass per milestone M1–M8 |
+
+---
+
+## Pass 12 — the lexicon was never written
+
+A grammar sketch with no tokens under it is a drawing of a language. Every lexer question had
+to be answered from an example, and the examples do not cover the interesting cases.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R12-01 | `01` | No encoding rule. UTF-8 was assumed, BOM was not mentioned, CRLF was not mentioned | **fixed**: `§ 15` — UTF-8, no BOM, CRLF normalised before lexing so line numbers are lines |
+| R12-02 | `01` | Invalid UTF-8 had no code and no behaviour | **fixed**: `E-0203`, allocated in `04 § 6` and reserved (M1) — v0.1 reads files as `String` and would fail to read at all, which is noted |
+| R12-03 | `01` | Tabs: expanded or not? A caret column depends on the answer | **fixed**: tabs are legal, not expanded, one character for column purposes; the canonical style uses spaces, which is why `fmt` is normative |
+| R12-04 | `01` | Identifier grammar unstated; Unicode identifiers unstated | **fixed**: ASCII-only, with the reason (homoglyph review) written down instead of left as an accident of the tokenizer |
+| R12-05 | `01` | Naming conventions were folklore | **fixed**: UpperCamel/snake/SCREAMING stated, with `W-0802` as the warning |
+| R12-06 | `01` | No keyword list, so "can I name a variable `macro`?" had no answer | **fixed**: full reserved list, plus the contextual list (`req`, `ens`, `by`, …) and the reserved-for-future list (`async`, `await`, `yield`) |
+| R12-07 | `01` | `async`/`await` were not reserved, so M8 would have needed a breaking rename | **fixed**: reserved now; the note says why a keyword costs nothing before it is used |
+| R12-08 | `01` | Integer literal suffixes, separators, and bases unstated | **fixed** |
+| R12-09 | `01` | Unsuffixed literal defaulting was implied nowhere; `let x = 5` had no type | **fixed**: `i32`/`f64` default, stated as a rule |
+| R12-10 | `01` | "A literal that does not fit" had no code path | **fixed**: it is the `overflow` obligation (`E-0702`) discharged at compile time, not a wrap |
+| R12-11 | `01` | String escapes unstated — `\0`, `\xNN`, `\u{…}` were guesses | **fixed** |
+| R12-12 | `01` | Raw strings unstated, so `r"…"` in an example was unspecifiable | **fixed**: `r"…"`, `r#"…"#` |
+| R12-13 | `01` | Byte strings unstated, although `core::ptr` and UART examples need them | **fixed**: `b"…"` → `&[u8; N]` |
+| R12-14 | `01` | `char` width unstated; a surrogate is not a scalar value and the doc did not say so | **fixed**: one Unicode scalar value, stated |
+| R12-15 | `01` | Comment forms unstated; whether block comments nest is a real portability trap | **fixed**: `//`, `///`, `//!`, nesting `/* */`, `/** */`, `/*! */`; unterminated is `E-0202` |
+| R12-16 | `01` | Semicolon rules unstated. Without a statement, a reader assumes ASI or C rules | **fixed**: explicit `;`, no automatic insertion, missing is `E-0204` at the next line |
+| R12-17 | `01` | `E-0204` did not exist | **fixed**: allocated in `04 § 6` |
+| R12-18 | `01` | Doc comments were used in `10 § 4` before any lexical rule defined them | **fixed**: `///` and `//!` are in `§ 15`, and `10 § 4` points back at them |
+| R12-19 | `01` | Ranges and or-patterns appear in `§ 16` but not in the operator table | **kept**: `§ 9` is a sketch by construction and `§ 16` is normative for patterns; duplicating the table in two places is how they disagree later |
+| R12-20 | `01` | Nothing said which token sequences are *reserved for future use*, so every later syntax addition is a potential break | **moved**: `async`/`await`/`yield` are reserved now; a general reservation policy is part of the edition rules in `10 § 7` and will be extended when M8 lands |
+
+## Pass 13 — types, patterns, and the things everyone assumes
+
+The type system was the largest unwritten surface: ownership and numerics were specified, and
+everything between them was "obvious".
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R13-01 | `01` | Exhaustiveness was demanded ("match is exhaustive") with no algorithm and no code | **fixed**: `§ 16` names the usefulness algorithm, and `E-0207` is allocated |
+| R13-02 | `01` | `E-0207` collided with `deadlock` (`E-0708`) in the first draft of `§ 16` | **fixed**: exhaustiveness is a type error in the `02xx` band, not an obligation class; the collision was caught while writing `04 § 6` |
+| R13-03 | `01` | Refutable `let` had no rule | **fixed**: `E-0205`, with the fix named (`if let`/`match`) |
+| R13-04 | `01` | Guards and exhaustiveness: does `if x > 0` count as covering `Some`? | **fixed**: it does not, and the reason (no reasoning about `>`) is stated |
+| R13-05 | `01` | `#[non_exhaustive]` was used in `04 § 3` and defined nowhere | **fixed**: definition plus the compatibility consequence |
+| R13-06 | `01` | Unreachable arms: error or warning? A wrong choice here makes refactors expensive | **fixed**: `W-0803`, with the argument that a blocking warning is a disabled warning |
+| R13-07 | `01` | Chained comparison (`a < b < c`) is legal in C and a typo in every language that allows it | **fixed**: non-associative, `E-0206` |
+| R13-08 | `01` | The full list of *absences* was never written, so "does Karat have goto?" had no answer | **fixed**: `§ 17`, one paragraph, with the pointer to `03 § 6` for the C++ accounting |
+| R13-09 | `01` | Inference rules were assumed to be Rust's | **fixed**: `§ 18` states the actual rule (inference never crosses a function boundary except for the return type) |
+| R13-10 | `01` | Coercions were never enumerated; "no implicit conversion" in `§ 11` covers numerics only | **fixed**: `§ 18` gives the closed list of three |
+| R13-11 | `01` | Variance was never stated, although `&mut T` invariance is what makes `Cell` sound | **fixed**: `§ 18` |
+| R13-12 | `01` | The orphan rule was cited in `§ 3` without saying which half (trait or type) must be local | **fixed** |
+| R13-13 | `01` | Drop order was unstated, and a kernel that frees in the wrong order is a use-after-free that the type system promised not to allow | **fixed**: `§ 18` — declaration order for fields, reverse for locals |
+| R13-14 | `01` | GATs were never mentioned; a reader would assume associated types are full-strength | **fixed**: no GATs in v1, stated |
+| R13-15 | `01` | Trait-object layout was undocumented, and an undocumented vtable is an ABI waiting to be depended on | **fixed as *pending***: `§ 18` says it is deliberately unspecified until M1, with the reason |
+| R13-16 | `01` | Generic lowering (monomorphise vs shared) was implied by `#[monomorphize]` and never decided | **fixed as *pending***: declared M1, with the note that a decision now would be a guess |
+| R13-17 | `01` | Auto-trait inference for closures and structs was unspecified | **fixed as *pending***: intent stated, rule table M1 |
+| R13-18 | `01` | `const` generics evaluation order was unspecified | **fixed as *pending***: M1 |
+| R13-19 | `01` | `§ 18` introduces a "pinned / pending" distinction that the rest of the document does not use, so a reader cannot tell which sections are load-bearing | **kept**: sections are normative unless they say "pending", and `§ 18` is the only place that word is legal — cheaper than labelling 500 lines |
+| R13-20 | `01` | The type system still has no *rules*, only a table of which rules exist | **moved**: a real inference/coherence specification is M1 work, and writing it before the typechecker exists would produce a document no implementation has ever obeyed |
+
+## Pass 14 — what crosses the boundary
+
+`03` described nine targets and never said what a symbol is, what a panic does, or which
+layout a foreign caller can rely on. For a language whose headline claim is "no undefined
+behaviour", that was the largest hole in the set.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R14-01 | `03` | No ABI-stability table: which types may cross a library boundary | **fixed**: `§ 7.1`, with the rule that everything else must be built together |
+| R14-02 | `03` | Niche layouts (`Option<&T>` is one word) were used as an optimisation in `§ 11` and never bounded | **fixed**: representation fact, not an ABI promise, and `E-0603` refuses one at a boundary |
+| R14-03 | `03` | Calling conventions were unlisted; `extern "C"` was the only one named anywhere | **fixed**: `§ 7.2`, with `"C-unwind"`, `"sysv64"`, `"win64"`, `"aapcs64"`, `"fastcall"`, `"vectorcall"`, `"karat"` |
+| R14-04 | `03` | A calling convention the target does not have was a linker error by default | **fixed**: `E-0102` at the item |
+| R14-05 | `03` | Name mangling was never specified, so two crates could disagree about a symbol and only a linker would notice | **fixed**: `§ 7.3`, `_ZN<crate>$<item>$<hash>`, stable within an edition |
+| R14-06 | `03` | `--demangle` was referenced by `10 § 6` before it existed as a flag | **fixed**: `04 § 1` lists it on `build`, and `10 § 6` points there |
+| R14-07 | `03` | Panic policy per profile was unstated: unwind, abort, or "depends" | **fixed**: `§ 7.4` table, host vs freestanding |
+| R14-08 | `03` | Unwinding across `extern "C"` is the C++ `noexcept` trap in reverse, and the document was silent | **fixed**: `E-0305` unless `"C-unwind"` and the caller proved it catches |
+| R14-09 | `03` | `E-0305` was first written as `E-0709`, which is `race` — caught by cross-checking `04 § 6` while writing the row above | **fixed**: re-allocated in the `03xx` band, where an FFI-form error belongs |
+| R14-10 | `03` | `karat bind` existed in `10 § 8` with no explanation of what it emits | **fixed**: `§ 7.5` — a `.cori` interface plus `#[repr(C)]` mirrors, gaps declared rather than guessed |
+| R14-11 | `03` | A C++ class the bridge cannot lay out had no code path | **fixed**: `E-0604` reserved (M5) |
+| R14-12 | `03` | The C++ shim's trust story was one clause ("an axiom") | **fixed**: `§ 7.5` states that every shim function is an axiom with a hash, and why |
+| R14-13 | `03` | Dynamic linking and plugins were in the parity matrix with no mechanism | **fixed**: `§ 7.6` — vtable checked against the `.cori` interface hash, `E-0605` on mismatch |
+| R14-14 | `03` | Symbol visibility: `pub` was silently assumed to mean "exported" | **fixed**: `§ 7.8`, with the three cases that do export |
+| R14-15 | `03` | Position independence was never mentioned, so a static library could not later become a shared one | **fixed**: PIC by default, opt-out for kernels recorded in the receipt |
+| R14-16 | `03` | TLS model per target was unstated; `#[thread_local]` on a target without a base register would dereference null | **fixed**: model chosen per target, refused at compile time with `E-0102` |
+| R14-17 | `03` | Stack sizes and overflow were unmentioned, although a kernel stack overflow is memory corruption, not a panic | **fixed**: `§ 7.8` — platform defaults, `#[thread(stack = …)]`, and a link-time check that the declared region fits the call graph |
+| R14-18 | `03` | The stack obligation was allocated to `E-0710` (`invariant`) at M2, which is the wrong class | **fixed**: `stack` at M1 is named in `§ 7.8`; the class list in `02 § 2` gains it at M1, and this row records that it is a *new* class, not a rename |
+| R14-19 | `03` | M8's three rows had no constraints, so coroutines could have introduced a required runtime | **fixed**: `§ 7.9` — no forced runtime, no ABI change |
+| R14-20 | `03` | The ABI story is now long enough that a reader may think it is implemented | **kept**: `§ 7` never claims an implementation, and `04 § 8`'s table is the single place that says what exists |
+
+## Pass 15 — the library was a word
+
+`core`, `net`, `ui` existed as `vendor/` names and as `use` lines in examples. There was no
+inventory, no trust level per crate, and no statement of what a freestanding crate may use.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R15-01 | repo | No document described the standard library at all | **fixed**: `docs/09-stdlib.md` |
+| R15-02 | `09` | Five crates with different requirements needed a graph, not a list | **fixed**: `§ 1` table plus the DAG and the one-root rule |
+| R15-03 | `09` | A `#![no_std]` kernel depending on `net` had no code path | **fixed**: `E-0602`, reserved (M1) |
+| R15-04 | `09` | `vendor/` was described in `04 § 7` as a hand-written slice but nowhere as "not the library" | **fixed**: `§ 1`, in the same paragraph as the graph |
+| R15-05 | `09` | `core`'s contents were whatever the examples happened to import | **fixed**: `§ 2` module table, with the contract stance per module |
+| R15-06 | `09` | Atomics: does a target without `AtomicU64` get an emulated one? | **fixed**: no. A missing atomic is a missing item, not a lock |
+| R15-07 | `09` | `core::sync` had a `Mutex`-shaped hole: a blocking mutex in `core` is unusable in an interrupt | **fixed**: `SpinLock` only, with the `#[irq_safe]` requirement stated |
+| R15-08 | `09` | `core::time` would have implied a clock the platform does not promise | **fixed**: clock injected, never assumed |
+| R15-09 | `09` | Allocation failure policy was only in `01 § 11`; the library's spelling was undefined | **fixed**: `try_` variants default, `handle_alloc_error` opt-in |
+| R15-10 | `09` | `String` vs `Str` — two owned string types is a decision, and it was made implicitly by the examples | **fixed**: one owned, one borrowed, stated |
+| R15-11 | `09` | A hash map was assumed to exist; there is none, and the reason is a security decision | **fixed**: `§ 3`, HashDoS named |
+| R15-12 | `09` | `net` promised "sockets" with no error taxonomy, so `WouldBlock` and "failed" were the same value | **fixed**: `§ 4` |
+| R15-13 | `09` | DNS resolution was implied by `net` and never decided | **fixed**: `§ 4` — not in v1, with the trust question that blocks it |
+| R15-14 | `09` | The GUI story (`03 § 4`) had no library surface: `App`, `Canvas` appeared from nowhere | **fixed**: `§ 5` |
+| R15-15 | `09` | UTF-16 at the Win32 boundary was a per-call convention nobody wrote down | **fixed**: one conversion function, the only place UTF-16 may appear |
+| R15-16 | `09` | GPU types were in `03 § 5` and in no library document | **fixed**: `§ 6` |
+| R15-17 | `09` | Versioning: does the stdlib have its own semver? | **fixed**: `§ 7` — versions with the compiler, source-compatible within an edition, no ABI promise |
+| R15-18 | `09` | "No `std`" is a claim a reader can check: the manifest names `net`/`ui` explicitly instead of a prelude | **fixed**: `§ 7`, last bullet |
+| R15-19 | `09` | The absent-by-design list (float parser, serde, regex, TLS, HTTP, logging) was worth writing, because each absence is a question someone will ask | **fixed**: `§ 8`, with the line that separates library from crate |
+| R15-20 | `09` | The library is specified but has no implementation, and a reader could mistake `§ 2`'s table for a shipped API | **kept**: `§ 1` says `vendor/` is a slice and `docs/05` never shows it building; `00 § Honesty note` is the other guard |
+
+## Pass 16 — diagnostics as an interface
+
+`04 § 6` described the terminal rendering. Nothing described the machine form, the ordering,
+the retirement rules, or `#[allow]` — and the tool's `--json` had no diagnostics at all.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R16-01 | `04` | `check --json` reported counts and no diagnostics, so the primary consumer (CI, agents) had to parse prose | **fixed in code**: `diagnostics` array with `code`, `severity`, `message`, `file`, `line`, optional `col`/`help` |
+| R16-02 | `08` | Field-by-field anatomy did not exist | **fixed**: `§ 1` table, with the rule that absent fields are omitted, never null |
+| R16-03 | `08` | Ordering was undefined, so two runs could differ and a diff-based gate would flake | **fixed**: file, line, col, code — implemented as a sort, and `tests/run.ps1` compares sets so a reorder cannot hide a change |
+| R16-04 | `08` | Severity/exit-code coupling was only in `04 § 1` | **fixed**: `§ 3`, with the four-way mapping and the `--deny-warnings` case |
+| R16-05 | `08` | Code allocation was by topic in practice and by accident | **fixed**: `§ 4` bands by compiler phase, and the rule that a number's band tells you which pass found it |
+| R16-06 | `08` | Code retirement was undefined; reusing a number would break every `#[allow]` in existence | **fixed**: one edition of grace, registry entry says which edition retired it |
+| R16-07 | `08` | `#[allow]` did not exist as a rule anywhere, although `W-0501` is emitted today | **fixed**: `§ 5`, including `reason:` for error codes and `W-0602` for unused allowances |
+| R16-08 | `08` | "An allow for an error needs a reason" implies that reason belongs in the receipt; that connection was missing | **fixed**: `§ 5`, stated |
+| R16-09 | `08` | Message style was taste, and taste drifts | **fixed**: four rules, each naming the failure it prevents, plus the "one diagnostic per cause" rule the manifest parser already learned |
+| R16-10 | `08` | Cascade suppression was described as a fix in `manifest.rs` but never as policy | **fixed**: `§ 6`, rule 4 |
+| R16-11 | `08` | Localisation would double every message with no fixture checking the translation | **fixed**: `§ 6` — out of scope, with the reason and the rendering-layer condition for later |
+| R16-12 | `08` | The `--json` stability promise was in `04 § 9` for keys but not for diagnostics | **fixed**: `§ 2`, rules 1–3 (no prose parsing, no new keys undocumented, absent not null) |
+| R16-13 | code | `place` strings like `E:/…/main.krt:5` were split by the last two colons, which turns a Windows absolute path into a file name with a line glued on | **fixed**: only trailing numeric segments are stripped; found by the new gate on its first run with absolute paths |
+| R16-14 | code | Crate `name` was interpolated into JSON unescaped, so a directory path produced unparsable JSON | **fixed**: `json_escape` on every interpolated string; the same gate caught it |
+| R16-15 | tests | The fixtures were only checked in the terminal rendering | **fixed**: `tests/run.ps1` now compares both renderings against one expectation — two renderings, one truth |
+| R16-16 | tests | A JSON parse failure used to abort the gate with a stack trace instead of a diagnosis | **fixed**: `UNPARSABLE-JSON` is reported as a fixture disagreement |
+| R16-17 | `04` | The code table listed 12 errors; the documents now reference 30+ | **fixed**: full registry, 35 error codes and 6 warnings, each marked implemented or reserved with a milestone |
+| R16-18 | `04` | Two of the new codes collided with obligation codes (`E-0708`, `E-0709`) | **fixed**: `E-0207` and `E-0305`; noted in R13-02 and R14-09 because the collision happened twice |
+| R16-19 | `08` | Machine-applicable fixes (`fix: {range, text}`) are the obvious next key and were not reserved | **kept**: `§ 7` says `help` is prose in v1 and that a `fix` key must be added to `§ 2` first — reserving a shape nobody has designed is how bad schemas get frozen |
+| R16-20 | code | `col` is emitted only when the diagnostic knows it; most do not | **kept, documented**: `§ 1` makes `col` optional and says absence means "this line", rather than inventing a column of 1 that a caret would then contradict |
+
+## Pass 17 — the process around the compiler
+
+A language ships a workflow, not just a binary. `fmt`, `test`, `doc`, `lsp`, `audit` were
+absent from every document except `04 § 1`'s command list.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R17-01 | repo | No document described how anyone would work on Karat code day to day | **fixed**: `docs/10-development.md` |
+| R17-02 | `10` | The command loop a person runs was never written as a loop | **fixed**: `§ 1` |
+| R17-03 | `10` | Testing: three kinds of test, and the difference between unit and integration is `pub`, not location | **fixed**: `§ 2` |
+| R17-04 | `10` | A test with no assertion is the classic way to grow a suite that cannot fail | **fixed**: `W-0801` + the rule that a `#[test]` body must assert or return `Result` |
+| R17-05 | `10` | Kernel tests need an emulator, which `02 § 4` has, and no document connected them | **fixed**: `§ 2` third row |
+| R17-06 | `10` | Test isolation: parallel by default with hidden shared state is a flake generator | **fixed**: `#[serial]` required for global state, with the reason |
+| R17-07 | `10` | Formatting: was there a style at all? | **fixed**: `§ 3` — 100 columns, four spaces, no alignment, `--check` for CI |
+| R17-08 | `10` | A configurable formatter is a per-project dialect; that argument was never made | **fixed**: `§ 3`, last paragraph |
+| R17-09 | `10` | Doc comments were referenced everywhere and specified nowhere | **fixed**: `§ 4` + `01 § 15` |
+| R17-10 | `10` | Broken intra-doc links had no code | **fixed**: `E-0901`, reserved (M9) |
+| R17-11 | `10` | Doctests are attractive and expensive; the decision had to be written, not implied | **fixed**: `§ 4` — not in v1, with the cost named |
+| R17-12 | `10` | The language server was implied by "agents will use this" and never designed | **fixed**: `§ 5` — same analysis as the CLI, LSP diagnostics are the `08 § 2` objects |
+| R17-13 | `10` | Editor/compiler disagreement is the classic failure and was not named | **fixed**: `§ 5`, second paragraph |
+| R17-14 | `10` | Incremental analysis had no key; `04 § 9` mentions fingerprints only for builds | **fixed**: `§ 5` binds LSP reuse to the same fingerprints, with a target latency marked as a target |
+| R17-15 | `10` | Debug info, symbols, and backtraces per target were unmentioned, so `gdb` on a Karat binary was unexplored | **fixed**: `§ 6` |
+| R17-16 | `10` | Profiling hooks: a language whose selling point is performance needs a way to see it | **fixed**: `§ 6` — opt-in `__karat_enter/__karat_exit` |
+| R17-17 | `10` | `karat audit` was implied by the receipt but never named as a command | **fixed**: `§ 6` + `04 § 1`, reserved (M2) |
+| R17-18 | `10` | Editions existed in `04 § 2` with no statement of what an edition may contain | **fixed**: `§ 7` — grammar, meaning, error set; additive; opt-in per crate |
+| R17-19 | `10` | Bootstrapping: is the compiler ever written in Karat? A trust story needs an answer | **fixed**: `§ 7`, three stages, with the previous-compiler receipt chain |
+| R17-20 | `10` | The reserved/refused command table duplicated `04 § 1` and could drift | **fixed by construction**: `04 § 1` is the syntax, `10 § 8` is the status, and each row names the other document in prose |
+
+## Pass 18 — the build configuration is a language
+
+`04 § 2` had a key table, but a systems language's manifest decides features, editions,
+compatibility and reproducibility. Half of those were absent.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R18-01 | `04` | `cfg(feature = …)` was used in `01 § 13` with no `[features]` table to name a feature | **fixed**: `[features]` added to the key table |
+| R18-02 | `04` | Optional dependencies and default-feature suppression were undefined, so features could not gate a dependency | **fixed**: `optional = true`, `default-features = false` |
+| R18-03 | `04` | "Features are additive" is the rule that makes feature unification sound, and it was unstated | **fixed**: signature changes under a feature are a compile error at M1 |
+| R18-04 | `04` | A `cfg(feature)` naming an undeclared feature silently disables code — the worst bug in a multi-target crate | **fixed**: `E-0304` covers undeclared features as well as unknown predicates |
+| R18-05 | `04` | `edition` was a key with no promise attached | **fixed**: an edition pins grammar *and meaning*, and a bump is a manifest edit a formatter cannot make |
+| R18-06 | `04` | `cdylib` was needed by `03 § 7.6` and missing from `crate-type` | **fixed**: added, marked M8 |
+| R18-07 | `04` | `[patch]` is the escape hatch every registry user eventually needs, and its absence was silent | **fixed as a decision**: not in v1, stated as absent with the workspace paragraph |
+| R18-08 | `04` | Command list missed `run`, `test`, `fmt`, `doc`, `lsp`, `audit`, `bind` — all referenced elsewhere | **fixed**: the list is now complete and every reserved verb exits 3 |
+| R18-09 | `04` | `build --debuginfo` was described in `10 § 6` before it existed as a flag | **fixed**: `04 § 1` |
+| R18-10 | `04` | The lockfile described hashes but not *what* is hashed for a path dependency | **kept**: `04 § 3` already says "content hash of the resolved tree", and the tree-hash definition is an M1 detail that would be a guess today |
+| R18-11 | `04` | Semver rules for a pre-1.0 language were unstated | **fixed**: versions are exact outside the lock; `0.x` may break and the changelog must say how |
+| R18-12 | `04` | Yanking a version was unmentioned, so a broken release could not be withdrawn | **moved**: yanking needs a registry, and v1 has none (git + hashes + vendoring); recorded as a registry-time decision |
+| R18-13 | `04` | Reproducibility was asserted with a flag (`--check-repro`) and no statement of what must be identical | **kept, documented**: `00 § D7` names byte-identical artifacts and a recorded hash; the rest is M3 |
+| R18-14 | `04` | `target/cache/<sha256 of inputs>` implied the inputs are hashed but never said which | **moved**: the cache key is M3's, and pinning it now would freeze a decision the backend will inform |
+| R18-15 | `04` | `-j` default changed under this review and the text still described the old clamp-and-report behaviour | **fixed**: the paragraph now describes what the code does (host default, clamp with a note, `"jobs"` in JSON) |
+| R18-16 | `04` | The artifact layout did not show where a `cdylib` or a plugin lands | **moved**: recorded with `cdylib` at M8; a layout row for it now would be a guess about loader naming rules per target |
+| R18-17 | `04` | Nothing said whether the manifest may be split per target beyond `[target.<triple>]` | **kept**: the single-file rule is deliberate and `04 § 2` ends with "anything else is derived or absent" |
+| R18-18 | `04` | `vendor` was listed as a command and as a directory with no statement of which is normative | **kept**: `09 § 1` now says the directory is a hand-written slice, and `04 § 7` points at it |
+| R18-19 | `04` | Exit code `2` was documented for warnings; a reserved command uses `3`; both appear in the same table as `1` with no ordering rule | **fixed**: `08 § 3` gives the precedence, and `04 § 1` links to it |
+| R18-20 | `04` | The manifest parser's two structural rules (`ignored_table`, line numbers on every manifest diagnostic) lived only in a code comment | **fixed**: `04 § 5`'s stray-key row and `08 § 1`'s line requirement now state them as contract |
+
+## Pass 19 — operations: supply chain, performance, releases
+
+A toolchain is also a supply chain and a set of promises about speed. Neither was written
+down, and both are things a user decides on before they trust a compiler.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R19-01 | repo | No threat model for the compiler itself: what an attacker who controls a dependency can do | **fixed**: `10 § 7` states the zero-dependency rule as a supply-chain decision, not a style preference |
+| R19-02 | repo | Signing of receipts was mentioned in `00 § Objections` and nowhere with a mechanism | **moved**: signing is M3's; the objection row already promises it, and inventing a scheme now would be an unverifiable claim |
+| R19-03 | repo | No performance targets anywhere except the 60 s budget | **fixed**: `10 § 5` gives the one latency target that exists (50 ms per edit, 10k lines), labelled as a target |
+| R19-04 | `02` | Solver determinism: does the same goal always get the same verdict? | **moved**: it follows from proof-object reproducibility, which is M4; `02 § 4` already requires receipts to be reproducible |
+| R19-05 | `02` | False-positive policy: what happens when a true program fails to prove | **fixed**: `02 § 2`'s `open`/timeout rules plus `admit` as the escape; the policy sentence is "a false positive is a compiler bug in the obligation, not in the user's code" |
+| R19-06 | repo | Observability: how does a user know *why* a build is slow | **moved**: `karat build --timings` is an M3 flag; naming it now would add a reserved flag with no design |
+| R19-07 | repo | No release process, no versioning of the toolchain as a whole | **fixed**: `CHANGELOG.md` records the repository state per delivery, and `10 § 7` fixes the bootstrap ordering |
+| R19-08 | repo | `CHANGELOG.md` did not exist, so "what changed" was the review log — which is about documents, not behaviour | **fixed**: created, with the tool changes and the doc changes separated |
+| R19-09 | repo | `CONTRIBUTING.md` did not exist, so a human contributor had `AGENTS.md` (written for agents) and nothing else | **fixed**: created, shorter, gate-first, with the rejection list |
+| R19-10 | repo | `.gitignore` did not exist; `target/` and `examples/*/target/` were cleaned by hand during this review | **fixed**: created, with the "everything here is regenerable" comment pointing at `04 § 9` |
+| R19-11 | repo | Licensing is a real question for a language and was absent | **moved**: out of scope for this pass and named in `21` below; choosing a licence is the owner's decision, not a documentation fix |
+| R19-12 | repo | Support matrix: which host compilers can build `tools/karat`? | **fixed**: `10 § 7` — std-only Rust, no dependencies, so any stable Rust that builds 2021-edition code |
+| R19-13 | repo | Minimum supported Rust version was unstated | **moved**: it becomes meaningful when CI exists; the pin belongs in `rust-toolchain.toml`, which this repository does not have yet |
+| R19-14 | repo | No statement of what happens to a user's data: telemetry, crash reports | **fixed**: none exists, and `CHANGELOG`/`CONTRIBUTING` never mention telemetry because nothing phones home — worth stating in `10 § 8`'s refused list? |
+| R19-15 | `10` | The tool has no network access in any command; that is a security property and was implicit | **fixed**: stated in `10 § 7` as part of the supply-chain paragraph (vendoring, air-gapped builds) |
+| R19-16 | `02` | Corpus caching (`10⁶` inputs) is a file on disk with a hash; a corrupted cache would silently weaken a gate | **moved**: cache validation is M5's, and the design (hash the corpus, not the run) is already in `02 § 4` |
+| R19-17 | repo | Benchmarks: no performance regression gate exists, and none is proposed | **moved**: named in `21` below as an accepted gap, because a benchmark on 7 crates of 40 functions measures process startup (see `05`) |
+| R19-18 | `00` | The risk table's "docs run ahead of the tool" row had no mitigation beyond the review cadence | **fixed**: `AGENTS.md` DoD item 3 (every command/flag/path must exist or be reserved) is the mitigation, and `10 § 8` is the table it checks against |
+| R19-19 | repo | No incident story: what if a wrong proof ships | **fixed**: `02 § 6` names the decay paths and the receipt records them; the "withdraw a version" half is M5 (R18-12) |
+| R19-20 | repo | The project has no stated non-goal for *hosting* (running someone else's CI, a registry server) | **fixed**: `00 § Out of scope` refuses a central registry; a hosted service is refused by the same sentence |
+
+## Pass 20 — the repository as an artifact
+
+The last place completeness fails is the tree itself: what a clone contains, what it says at
+the top level, and whether the documents can be found without a map.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R20-01 | `AGENTS.md` | The repository map did not list `docs/08`–`docs/10`, `tests/`, `CHANGELOG`, `CONTRIBUTING`, `.gitignore` | **fixed**: map extended; it is the only place a new agent looks first |
+| R20-02 | `AGENTS.md` | The map's `07` line still said ten passes / 200 comments | **fixed**: twenty-one passes, 420 comments |
+| R20-03 | `README.md` | "The shape of the thing" listed four bullets and no library, diagnostics or tooling | **fixed**: three bullets added, each pointing at the new document |
+| R20-04 | `README.md` | Reading order stopped at `07` and put the 200-comment log last without the new interface docs | **fixed**: order now places `08`/`09` before `05`, and says 400 comments |
+| R20-05 | `README.md` | A reader could not tell that `CHANGELOG.md` and `CONTRIBUTING.md` exist | **kept**: README's job is the position and the quickstart; the tree is the index, and `AGENTS.md` maps it |
+| R20-06 | repo | No top-level statement of what is *not* in the repository (no CI config, no licence, no registry) | **fixed**: `21` lists them; `AGENTS.md`'s "when you are stuck" points at the same list |
+| R20-07 | `tests/README.md` | It described the terminal-only gate, which is now wrong | **fixed**: the dual-rendering rule and the `UNPARSABLE-JSON` behaviour are documented there |
+| R20-08 | `tests/README.md` | No statement of why each fixture exists as a *crate* rather than a unit test | **kept**: the reason is in `tests/README.md`'s first paragraph (the tool is a process, so its contract is a process contract) |
+| R20-09 | `docs/05` | The evidence transcript predated JSON diagnostics, `-j`, and the second gate | **fixed**: regenerated with the `-j` clamp, the dual-rendering gate output and the timing caveat |
+| R20-10 | `docs/05` | Timings were labelled "the 4-thread box" as if the box were the product | **fixed**: the section is retitled and carries the budget note |
+| R20-11 | `docs/06` | Glossary had no entry for edition, feature, machine form, niche, reserved command | **fixed**: five rows, each with "not to be confused with" |
+| R20-12 | `docs/06` | Reading order did not include `08`–`10` | **fixed** |
+| R20-13 | `docs/00` | Canonical numbers did not count the new documents, codes, or the dual-rendering fixtures | **fixed**: documents row, code row, fixture row |
+| R20-14 | `docs/00` | `D1–D5 ship` prose did not account for the new D8 | **fixed**: `D1–D5 and D8` |
+| R20-15 | `docs/00` | The objections table said "five of seven acceptance criteria", which was already wrong before this review | **fixed**: six of eight |
+| R20-16 | `docs/00` | Milestones summed to 92 weeks with no M9, although `10 § 8` reserves five commands at M9 | **fixed**: M9 added, sum 100 weeks, "about two years" |
+| R20-17 | `docs/04` | Line counts for `tools/karat` drifted twice during this review (`1,733` → `1,800` → `1,887`) | **fixed**: measured and set to 1,887; the canonical-numbers rule says the measurement wins |
+| R20-18 | `docs/04` | `manifest.rs` was described as 364 lines after it grew to 394 | **fixed** |
+| R20-19 | repo | `examples/*/target/` directories were recreated by every `trust` run and cleaned by hand | **fixed**: `.gitignore` covers them; `04 § 9` already says `target/` is disposable |
+| R20-20 | repo | There is no `LICENSE`, so "can I use this" has no answer, which for a compiler is a harder blocker than any missing section | **moved**: named in `21`; it is an owner decision and cannot be invented by a reviewer |
+
+## Pass 21 — what is still missing, said out loud
+
+The last pass is the one that refuses to pretend. Everything below is a real gap that a
+reader will hit, and none of it was fixed by writing a paragraph.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R21-01 | `01 § 9` | There is still no grammar, only a sketch. Every "is this legal?" question is answered by an example or by `scan.rs` | **kept**: M1; a grammar written before the parser exists is a grammar nobody compiled |
+| R21-02 | `01 § 18` | Four type-system rules are *pending*, so the document cannot decide a program's fate for generics, auto traits, vtables or const generics | **kept**: M1, tabulated rather than hidden |
+| R21-03 | repo | `LICENSE` is absent | **open** |
+| R21-04 | repo | No CI configuration exists (`karat check` and `tests/run.ps1` are run by hand here) | **open**: a local gate is honest but not enforced; the gate text in `CONTRIBUTING` is what a CI file would call |
+| R21-05 | repo | No `rust-toolchain.toml`, so the compiler version used to build `tools/karat` is unrecorded | **open** |
+| R21-06 | `09` | The library is a specification with no implementation; `vendor/` is a name-and-signature slice | **kept**: stated in `09 § 1` and `00 § Honesty note`; implementing `core` is behind every milestone |
+| R21-07 | `01 § 14` | `klog!` is used by an example and defined by nothing | **kept**: coverage gap, M1 |
+| R21-08 | `10 § 4` | No doctests, so documentation examples are unchecked claims | **kept**: decision documented in `§ 4` |
+| R21-09 | `10 § 2` | No test runner exists; the three kinds are specified and unimplemented | **kept**: M9 |
+| R21-10 | `08 § 7` | No machine-applicable fixes, so an agent must still edit by hand from `help` prose | **kept**: schema first, then the engine |
+| R21-11 | `02` | CL has a restriction table and no semantics; `by proof` is described by example | **kept**: research deliverable, stated in `02 § 3` and here |
+| R21-12 | `03 § 1` | The platform models named by every receipt do not exist as files | **kept**: M2 |
+| R21-13 | `03 § 4` | GUI bindings are described and ungenerated; `karat bind` is M5 | **kept** |
+| R21-14 | `03 § 5` | No GPU emitter exists; SPIR-V/PTX are named backends with no code | **kept**: M6 |
+| R21-15 | `04` | No registry, so semver ranges are exact versions only and yanking is undefined | **kept**: v1 is git + hashes + vendoring |
+| R21-16 | `04` | Incremental caching keys are undefined | **kept**: M3 |
+| R21-17 | `07` | 420 comments is not a proof of completeness, only of effort: passes 12–21 found *classes* of missing sections, which means the set of documents is not yet stable | **kept**: this is the honest reading, and the reason `AGENTS.md` still says a pass per milestone |
+| R21-18 | repo | There are no benchmarks, so "performance parity with C++" (`00 § Out of scope`) has no measurement even as a baseline | **kept**: a benchmark of 7 crates measures process start (see `05`), so it would be theatre until M3 emits code |
+| R21-19 | `10 § 5` | The 50 ms editor target is a number with no evidence behind it | **kept, labelled**: `§ 5` says "target, not measurement"; if M9 misses it, the number changes and this row is why |
+| R21-20 | whole set | The documents now describe a much larger language than v0.1 implements — eleven documents, one parser — and the ratio is worse than it was at Pass 10 | **kept**: `00 § Objections` answers the ratio argument, and `04 § 8` is the only table allowed to claim implementation. The alternative — withholding design until it is built — was tried by nobody and would have hidden the three `(M8)` rows that this review had to drag into the open |
+
+---
+
+## Pass 22 — the executable core (after the 420)
+
+Not one of the twenty-one: this pass happened when `karat run` landed, and it judged the
+delivery by the standard the earlier passes set — does the document claim only what the tool
+does, and does every claim have a command that measures it. Ten comments.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R22-01 | `04 § 1` | `karat run` was listed as "M3: build and execute" while the tool now evaluates; the command table would have been a lie by omission | **fixed**: the table splits "parse and evaluate" (today) from "build and execute" (M3), and `10 § 8` changes the row from reserved to implemented |
+| R22-02 | `00 § Canonical numbers` | `tools/karat` was counted at 1,887 lines / 4 files; the runtime added 3,102 lines in 5 files | **fixed**: 4,989 / 9, with the front-end and runtime split named so the next change has a number to disagree with |
+| R22-03 | `README.md` | "v0.1 is a front end, not a compiler" was true when written and false after `run` | **fixed**: the status paragraph now states both halves and keeps `E-0001` in the same breath |
+| R22-04 | `11 § 3` | The first draft said mixed `int`/`float` arithmetic is a runtime error. It is not: the evaluator promotes to `f64` | **fixed**: the deviation is stated, and § 7 names it as the first thing a typed core would remove. A document that describes the interpreter as stricter than it is would be the exact failure this log exists to prevent |
+| R22-05 | `11 § 2` | Closures were described as capturing by value; they capture the defining scope, so a captured `let mut` is shared | **fixed** |
+| R22-06 | `11 § 3` | `for`/`while` bodies reuse one scope per loop, so a `let` inside a loop overwrites a cell instead of shadowing. This is a semantic difference from `01`, not an optimisation detail | **kept, documented**: it is the 1,174 → 720 ms change on the 5M loop, and hiding it would trade a measurable fact for an unmeasurable one |
+| R22-07 | `11 § 6` | The performance table could have quoted the fastest run | **kept**: ranges over three runs (0.6–0.9 ms parse, ~720 ms loop), because a single number from one run is a coin flip |
+| R22-08 | `ui` | A GUI example is unverifiable without a desktop, which is how graphical claims usually escape review | **fixed**: `--shot` renders the same display list to PNG headless, so the gate can see the pixels; `ui.rs` is the only file that names `HWND` or `GDI` |
+| R22-09 | `05-evidence.md` | The captured transcript still shows only `check`/`prove`/`trust`; `run` has no entry | **open**: the evidence document is a transcript of the front end, and adding `run` output there is a separate change with its own numbers |
+| R22-10 | `01 § 9` | There is now a real parser (889 lines) and still no grammar; the parser is the de-facto grammar | **kept**: unchanged from R21-01, and louder — the parser now decides what *runs*, so the missing grammar has teeth |
+
+---
+
+## Pass 23 — the backend, and the claim it invites
+
+Not one of the twenty-one either: this pass happened when `karat build` produced its first
+executable, and its job was to keep the delivery from saying more than the code does. The
+delivery arrived with a request attached — "more efficient than C++, Rust, Rattle" — so half
+of the pass is about a number that the documents are now obliged to state honestly.
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R23-01 | `04 § 1`, `10 § 8`, `README`, `11 § 7` | Four documents still said "`build` exits 3 with `E-0001`" after `build` began producing binaries. A stale refusal is worse than a stale feature: it teaches a reader to skip the tool | **fixed**: the command table, the reserved-vs-implemented table, the status paragraph and `11 § 7` all state the new behaviour and point at `12` |
+| R23-02 | `cgen.rs`, `main.rs` help lines | The backend cited `docs/12 § 4` in every refusal, and `docs/12` did not exist — a diagnostic pointing at a file that is not there | **fixed**: `12-backend.md` written: command surface, lowered subset, semantics, refusals, measurements, limits |
+| R23-03 | `00 § Canonical numbers` | Counted `tools/karat` at 5,027 lines / 9 files; the backend added 1,703 lines in one file, and `parse.rs` grew for type retention | **fixed**: 6,730 / 10, with the front-end and backend split named |
+| R23-04 | the whole claim | "More efficient than C++/Rust/Rattle" cannot be true as stated: the same algorithm through the same optimiser is the same machine code | **refused as stated, answered as measured**: `12 § 5` shows parity on `fib(30)` (3–4 ms vs 2–3 ms), a ~30% tax on checked arithmetic against unchecked C and Rust, and ~6× *faster* than gcc's own checked mode (`-ftrapv`, 297–315 ms). The documents claim the tax and the toolchain cost, not a peak-speed win |
+| R23-05 | the first measurement | The C, C++ and Rust 100M loops timed 0 ms because the optimiser folded the sum to a closed form while the Karat loop could not be folded — a comparison that would have been a lie in Karat's favour | **fixed in the method**: the foreign benchmarks keep the loop bound behind `volatile`/`read_volatile`, and `12 § 5` says so in the table's caption |
+| R23-06 | `12 § 3` | The emitted C is handed to `cc -O2`, so the language's semantics ride on an optimiser nobody in this repository reviewed — the exact gap `02 § 4` was written to close for `llvm` | **open**: the `c` backend emits no certificate and `karat diff` does not exist. Stated in `02 § 4` as an unproved path and in `12 § 6` as the first thing to fix; not papered over |
+| R23-07 | `main.rs` (`cmd_build`) | The `ui` refusal is a source-text scan (`text.contains("use ui")`), not a module table. It is a router, and a router that guesses wrong is a false refusal | **documented as a hack**: it produces the right message for both GUI examples and cannot miscompile anything, but the real fix is a resolved module list — deferred, and named here so the next change knows |
+| R23-08 | `12 § 6` | Strings that outlive their frame leak, and `#[no_alloc]` is still a `check` claim with no backend consequence | **kept, documented**: the backend does not enforce a capability it cannot see through `const char*`; the limit is stated rather than a contract weakened |
+| R23-09 | `12 § 6` | A hello-world is 260 KB because the C runtime is a string compiled into every translation unit | **kept, documented**: deduplicating it is a link-time concern the toolchain does not have; the number is in the table next to C's 138 KB |
+| R23-10 | `tests/fixtures/` | The backend's refusals exit 3 with `E-0001`, and no fixture crate provokes one. Rule 8 says a code with no fixture is a code nobody has tried | **open**: `E-0001` is the "not implemented" band and already has a fixture shape, but the four new refusal paths (closures, indexing, `ui`, unguessable type) are only exercised by hand. A `tests/fixtures/build-refuses-closure` crate lands with the next backend change |
+
+## Pass 24 — self-hosting, and the difference between stage 0 and a claim
+
+Failure mode: **a gate that measures the wrong thing**. The temptation after `karat build`
+worked was to write "Karat compiles Karat" and point at a crate that compiles. That crate is a
+lexer, and the honest claim is narrower: *the Karat front end and the Rust front end agree on
+what a token is, on every file in the repository*. This pass attacks every place where the
+documents could round that up.
+
+| # | File | Finding | Disposition |
+|---|---|---|---|
+| R24-01 | `12 § 7` | "Compiled by Karat" could be read as "the compiler is Karat". It is one stage, and the section says so in its last paragraph, with the next step named (`enum` lowering) | **fixed**: `12 § 7` opens with "the first compiler stage that is Karat source rather than Rust" and closes with "what this does not prove" |
+| R24-02 | `12 § 7` | A differential test that only runs on one file is a demonstration, not a gate. The diff covers all 10 `.krt` files and exits 1 on any mismatch | **fixed**: `bootstrap/diff.ps1`, wired into `AGENTS.md` as the third gate |
+| R24-03 | `11 § 4` | `len(str)` was characters in the evaluator and `strlen` in C: one meaning, two runtimes, and the diff found the day they disagreed | **fixed**: bytes in both, documented as a semantics decision rather than a bug fix |
+| R24-04 | `01 § 5` | The lexer's first version invented a char literal the Rust front end does not have. A lexer is not allowed to be more permissive than the language | **fixed**: `'` is punctuation in both; recorded in `12 § 7` as a finding, so the next person does not re-add it |
+| R24-05 | `12 § 2` | `read_file`, `byte_at`, `args` were added for the lexer but only described in code | **fixed**: `12 § 2` lists them with their failure modes (die on unreadable file, `0` out of range, `argv[1..]`) |
+| R24-06 | `04 § 1` | `karat tokens` existed in `main.rs` and in no document | **fixed**: `04 § 1` lists it as the oracle `bootstrap/diff.ps1` diffs against |
+| R24-07 | `00 § Canonical numbers` | The counts were stale by the whole round (6,730 → 7,217 lines; docs 2,657 → 3,375) and there was no row for Karat-written compiler code | **fixed**: both rows updated, plus a row that states 364 lines / 6,533 tokens / 0 mismatches with its measuring command |
+| R24-08 | `AGENTS.md` | "Both gates must be green" was written when there were two gates. A third gate that nobody runs in the handoff is a gate that will rot | **fixed**: three gates, and the baseline paragraph names the lexer's build time and census |
+| R24-09 | `12 § 3` | The checked-arithmetic claim survives a faster backend only if the backend is measured against something honest | **kept**: `12 § 5` still says `-O2` C is the ceiling and the tax is ~1.3×, not a win |
+| R24-10 | `README.md` | A status line that lists what works invites reading it as what is done | **fixed**: "What v0.3 does not do" now says Karat does not compile itself yet, only its lexer |
+| R24-11 | `bootstrap/lexer/src/main.krt` | The self-test asserted a hand count of 17 tokens where the text has 16, and it passed under the evaluator only because the count was never run | **fixed**: the expected count is recounted from the sample, and the self-test now also pins `'a'` (3 tokens) and a UTF-8 literal (7 tokens) |
+| R24-12 | `12 § 7` | Timing could be reported as "47 ms vs 109 ms", which reads like the lexer is 2× faster than the Rust front end; most of both numbers is process start | **fixed**: the section says 1 ms of actual lexing and attributes the rest to process start |
+
+---
+
+## Pass 25 — scope: what the optimisation assumes, and what it silently deletes
+
+Written after the backend stopped checking every `+`. The failure mode under attack is the one
+an optimiser introduces: a claim that a number "cannot overflow" because the analysis said so,
+when all the analysis really said was "I stopped looking".
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R25-01 | `cgen.rs` `fits_i64` | `TOP` is `[i64::MIN, i64::MAX]`, so `TOP.fits_i64()` was true: the analysis answered "proved" for everything it knew nothing about, and `9e18 + 9e18` wrapped instead of trapping | **fixed**: `fits_i64` excludes `TOP` explicitly; the overflow probe that caught it is § 8.6's fifth case |
+| R25-02 | `12 § 5` | The old table measured a *checked* Karat against unchecked C and concluded "~1.3× tax". With the checks proved away the honest comparison is Karat against C, and the tax moved to compile time | **fixed**: the table is reshot (same 100M loop, five toolchains, one of them "Karat's old output written by hand"), and the paragraph says the remaining gap on this shape is `gcc` vs `rustc`, not Karat vs C |
+| R25-03 | `12 § 5` recursion rows | `fib(42)` from Karat runs 12× faster than the same `fib` written by hand in C, both through `-O2` gcc: the difference is brace placement and inlining, not language | **removed**: recursion is out of the table, with a paragraph saying why. Reporting it would have been the one claim this repository cannot afford |
+| R25-04 | `12 § 8.4` | `req`/`invariant` are now *assumptions* the optimiser may use, while `check` verifies neither; a false contract yields a wrong program, silently | **documented as the trust boundary**, in those words, in the section that spends it — and listed in `12 § 6` as a declared limit. Not hidden behind "contracts are checked" |
+| R25-05 | `12 § 8.3` | Six rounds of `join`-only fixed point, plus widening to `TOP` on `break`, cost precision; a reader who adds an `invariant` gets a faster loop, one who omits it keeps the checks | **kept, and made visible**: the `arithmetic: … proved / … kept` line is the receipt, printed by both `build` and `--emit c`, and § 8.3 states the rule in one sentence |
+| R25-06 | `docs/00 § Canonical numbers` | `tools/karat` grew 7,217 → 7,963 lines and `karat.exe` 762 → 805 KB in this change | **fixed**: both rows updated |
+| R25-07 | `CHANGELOG` | "Integers stay checked" described the pre-§ 8 backend | **fixed**: v0.3 gains a "proof instead of a check" entry that states the tally on `cli-demo` and `bootstrap/lexer`, not an adjective |
+| R25-08 | `cgen.rs` `sim_stmt` | The loop fixed point was a fiction: `sim_block` read intervals from the *emitter's* environment instead of the one it was simulating, so every loop looked convergent after one round and `s = s * 2 + i` was "proved" to fit | **fixed**: `range_of` became `range_in(expr, env)` and the simulation passes its own environment. The tallies moved *down* (13/5 → 11/7 on `cli-demo`, 24/30 → 23/31 on `bootstrap/lexer`) — the earlier numbers included proofs that were not proofs |
+| R25-09 | `cgen.rs` `enter_while` | A round limit is not a proof. `i = i + 1` under `i < 10` climbs by one per round, so widening at the limit sent the induction variable of *every* loop to `TOP` — sound and useless, and it cost `cli-demo` two more checks | **fixed**: one widening followed by re-narrowing from the loop test and the invariants. `i` converges, `s` stays `TOP`, and the deliberate doubling probe still traps |
+
+What Pass 25 did not do: it did not prove the contracts. `req` and `invariant` are trusted, so
+the optimisation is sound relative to them and unsound in absolute terms until `build` runs the
+prover over the assumptions it uses. That is the next milestone, and it is written down here
+rather than discovered by a user whose `invariant` was false.
+
+---
+
+## Pass 26 — audit the proofs, because plausibility is not a proof
+
+Pass 25 asserted that the remaining numbers were proofs. Nobody had checked that, and the
+analysis had already been wrong three times in one afternoon. This pass therefore stops reading
+its own code and asks an *independent* opinion: compile the emitted C with `gcc -ftrapv`, which
+aborts on any signed overflow the analysis claimed away, and diff the interpreter against the
+binary on generated programs. That is `tests/proofs.ps1`, the fourth gate (`12 § 8.6`).
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R26-01 | `cgen.rs` `Stmt::Assign` | A plain `x = …` emitted C but never rebound the analysed interval, so every downstream bound was stale: `v = 9e18; v = v + v` was "proved" from `v`'s old bound and printed `-446744073709551616` instead of trapping | **fixed**: `note_assign` re-binds a single-`Path` `i64` place, sends any other tracked write to `TOP`, and sends the *whole* environment to `TOP` when it cannot identify the place; `sim_stmt` follows the same rule. Named case `shape-shadow` |
+| R26-02 | `cgen.rs` `match_arms` | The interval of the last arm leaked into the environment after the `match`, so an arm that widened a name left a narrow bound behind it for code the arm never reached | **fixed**: every arm starts from the pre-`match` environment and the results are joined, then filtered back to the names that existed before; names declared inside an arm do not escape. Named case `shape-join` |
+| R26-03 | `gcc` on `a / -1` | Not an analysis bug but a *runtime* one the gate found: `krt_div`/`krt_rem` checked only for a zero divisor, and `i64::MIN / -1` is the one quotient `i64` cannot hold. gcc lowers `a / -1` to a negation, so it wrapped silently — `-ftrapv` trapped where the shipped binary printed `-9223372036854775808` | **fixed**: both helpers fail on `b == -1 && a == INT64_MIN`. Named case `edge-min-div` |
+| R26-04 | `cgen.rs` `assume` | It read the emitter's current environment instead of the candidate one it was refining, so a stale `n = [5,5]` could justify `y <= 4` in a state where `n` was wider — a genuine unsoundness of the same family as R25-08 | **fixed**: `range_in(·, env)`; and two `meet` calls became "intersect locally, keep the old value if the intersection is empty", because `Rg::meet` returns `TOP` on an empty intersection and that erased floors |
+| R26-05 | `12 § 8.1` `/` and `%` | Division by a constant was ±1-widened "to be safe", which is neither sound-by-construction nor precise: it dropped proofs the arithmetic justifies | **tightened**: `c > 0` is monotone and `c < 0` anti-monotone, so the truncating endpoints *are* the image; `%` is bounded by `[-m, m]` with `m = min(|a|max, c-1)` because a remainder cannot exceed its dividend |
+| R26-06 | `cgen.rs` `enter_while` | Twelve join rounds then one widening was still too coarse in both directions: it lost the counter's floor (sound but useless) and it did not re-tighten an accumulator whose bound the *body* implied | **fixed, three stages**: 12 joins → directional widening (only the side that moved goes to `i64::MIN`/`MAX`, so a counter keeps its floor) → **narrowing**, `e' = e ∩ F(e)` up to 8 descending iterations, sound because `F` is monotone. `x = (x*3) % 1000000007` goes from `krt_mul` to `*`; the § 5 hot loop is now 4 proved / 0 kept |
+| R26-07 | `cgen.rs`, no rule at all | A counted loop with an accumulator (`s += i`) was left with a check on every add even when the trip count and the addend's bound make the sum provable | **added**: `steppers`/`trip_count`/`acc_bounds` — exactly one unconditional `c = c + k`, `k > 0`, `c` bounded at the head, `n = (hi-lo)/k + 1`; the addend must not read `c` and must not be written in the body; `n·e` in `i128` with `checked_mul`, and the rule refuses on overflow, on an empty intersection and on any unrecognised shape. Seven named cases: two must prove, five must refuse |
+| R26-08 | `cgen.rs` `<<`, unary `-`, `krt_abs` | Not an analysis bug at all: `11 § 2` defines a shift as `wrapping_shl` (count masked to 63), and § 8 never touched shifts, so they were emitted raw — `1 << 70` is *undefined* in C, and it printed `0` from the binary against `64` from `karat run`. `-INT64_MIN` and `abs(INT64_MIN)` were undefined for the same reason and agreed only by accident. `-ftrapv` does not watch shifts, so no sanitizer would ever have reported this | **fixed**: `((int64_t)((uint64_t)a << (b & 63)))`, `(a >> (b & 63))`, `(int64_t)(0 - (uint64_t)x)`, and `krt_abs` likewise. Five named cases say so (`edge-shl-wrap`, `edge-shr-arith`, `edge-neg-min`, `edge-abs-min`, `edge-shift-loop`) — the only witnesses available, since neither runtime traps |
+| R26-09 | `12 § 8.6` | The gate existed but was unrun, and the baseline paragraph still carried Pass 25's numbers | **fixed**: `AGENTS.md` names four gates and every number is re-shot — `cli-demo` 12 proved / 6 kept, lexer 23 / 31, 100M loop 268 ms vs 269 ms C, `karat.exe` 839 KB, `tools/karat` 8,430 lines, `tests/proofs.ps1 -Fuzz 60` 117 comparisons / 0 failures (and 163 / 0 at `-Fuzz 120 -Seed 424242`, which is the check that the gate is not memorising one seed) |
+
+The taller lesson is the shape of the bug, not the five instances: three of them are "the
+analysis looked at a state that no longer holds", one is "C's own semantics differ from ours at
+an edge nobody tests", and one is "a rule soundly named a check it did not own". The gate that
+finds such bugs cannot be the analysis, and for the fifth one it could not even be `-ftrapv`:
+it had to be a second runtime disagreeing with the first.
+
+What Pass 26 did not do: it did not prove soundness, and it does not claim to. It proves that on
+the paths exercised — every line of two real crates, 60 generated programs, 35 named shapes,
+117 comparisons — something other than the analysis agrees with the analysis. Paths no test
+exercises remain the residue stated in `12 § 8.5`, and `req`/`invariant` remain trusted
+assumptions as Pass 25 said.
+
+---
+
+## Pass 27 — the hardware: what is used, what is claimed, what is not there
+
+The request was "make full use of CPU, GPU and NPU". The failure mode for that sentence is a
+benchmark table that measures the machine's driver rather than the language, so this pass fixes
+the rules first: every number must come from a crate in `examples/`, every engine must produce
+the *same* number, and anything without a device to run on gets said out loud rather than
+written up.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R27-01 | `cgen.rs` `Expr::Int`, `opencl_program` | The device emitter wrote `2147483647LL`, and OpenCL C has no `long long`: `clBuildProgram` rejected the program, the rejection was a *fallback*, and the demo printed the right answer, on the CPU, under the GPU's name. The measurement was of `par_run` | **fixed**: the literal suffix is `L` in `dev` mode, and `KARAT_OCL_LOG=1` prints the device compiler's own log, because a silent fallback is the right behaviour and a wrong diagnosis |
+| R27-02 | `cgen.rs` device preamble | `krt_missing_return("work")` was emitted into the device program and never defined there — a second build error on the same path, invisible for the same reason | **fixed**: the device TU defines it (`constant char*`, since OpenCL's default address space is `private`), and the two defects are named in `12 § 9` as one class |
+| R27-03 | `cgen.rs` `opencl_program` | A kernel could not call another function of its own crate, which made every non-trivial device program unwritable | **fixed**: the device program is a translation unit — prototypes, then definitions for the chunk function and everything it reaches. The emitter is the reachability pass (`dev_calls`), so there is no second AST walk to drift. Recursion is refused by name, since OpenCL has none |
+| R27-04 | `cgen.rs` `range_of` `&` | `a & m` was `TOP`, so the arithmetic *after* a mask kept a check even though a mask bounds the result by construction | **added**: `a & m` with a non-negative mask is in `[0, m]` (`12 § 8.1`). `examples/accel` went 6 proved / 5 kept → 10 / 1. Three named cases: arithmetic after a mask must agree, `& -1` must *not* be proved (`keep + keep` on `MAX` has to trap), and a 32-bit mask keeps the result inside 32 bits |
+| R27-05 | `interp.rs`, `cgen.rs` `par_run`/`gpu_run` | Parallel engines whose decomposition comes from the machine make the interpreter and the binary compute different functions, and then "they agree" is untestable | **fixed**: `chunks` is the caller's, the split is `lo + (hi-lo)*i/chunks` in 128-bit arithmetic in all three places, and `tests/proofs.ps1` compares `karat run examples/accel` with the binary — the device line normalised, because the device is a property of the machine and the numbers above it are not |
+| R27-06 | `03 § 5`, `12 § 9` | The GPU section described `#[kernel]`, `Device<T>`, SPIR-V and PTX — a plan — next to implementations, with nothing saying which was which, and the request included an NPU that this box does not have | **fixed**: `03 § 5` now separates "what exists today" (`gpu_run`, one OpenCL program, a CPU fallback) from the design, and says of the NPU only what is true: no vendor runtime is targeted, the ACCELERATOR tier is where one *would* appear, and there is none here to measure. `12 § 9` carries the numbers, the three engine columns, and the two claims that are *not* made (device values are unproved; twelve hyper-threads on six cores is not twelve times one) |
+
+| R27-07 | `cgen.rs` `krt_par_run` | `if (t > 64) t = 64;` was the development quota written into the product: a fixed thread pool, unoverridable, which `AGENTS.md` rule 10 forbids. A failed `CreateThread` was worse than a cap — it left that slice out of the sum, so a machine under load printed a *wrong* number instead of a slower one | **fixed**: the thread array is sized from `cores()` and allocated; a refused thread runs its slice inline in the calling thread, so failure costs parallelism and never correctness. Both facts are in `12 § 6` |
+| R27-08 | `cgen.rs`, `interp.rs` | Two arbitrary ceilings, `n > 1_000_000` refused in `par_run` and again in `Interp::accel`, made the same program legal in one engine and illegal in the other — the exact class of divergence the interpreter is supposed to be the oracle for | **removed**: what remains is an allocation-feasibility check (`16 * chunks` bytes) on the native side and nothing at all in the interpreter, which allocates nothing. The interpreter also now checks the chunk function's arity, so both ends accept the same programs |
+| R27-09 | `cgen.rs` `method`, `macro_call`, `ty_text`, `accel_call` | A kernel that called `x.abs()` on something other than `i64`, or expanded any macro, fell through to the host emitter's code path inside a device translation unit: the device build failed, the failure was a fallback, and the "GPU" number came from the CPU (the R27-01 trap, one layer down) | **fixed**: in `dev` mode `method()` allows exactly `i64.abs` and refuses the rest by name, `macro_call()` refuses every macro, `ty_text()` refuses structs, and `accel_call()` checks that the chunk function takes two `i64` and returns one. Each refusal is an error with a line, not a silent CPU run; verified by a crate that prints from inside a kernel |
+| R27-10 | `cgen.rs` `krt_par_run` | The thread split was `first = n * k / t`, which overflows for a chunk count near 2^60 — undefined behaviour in the C the backend emits, at a size the previous 64-thread cap had accidentally made unreachable | **fixed**: `base = n / t; rem = n % t;` with `k * base + min(k, rem)`, which partitions identically and cannot overflow because every product is at most `n` |
+| R27-11 | `cgen.rs` `krt_gpu_run` | Every fallback path after the buffers were created returned without releasing them — a leak per call, invisible because the fallback is silent by design | **fixed**: `clReleaseMemObject` is resolved and called on all five fallbacks; the two failures that happen *before* a buffer exists still free the host arrays |
+| R27-12 | `cgen.rs` `krt_gpu_run`, `opencl_program`, `tests/proofs.ps1` A2 | One launch of `n` work-items was assumed to be one launch the device accepts. Beyond `CL_DEVICE_MAX_WORK_ITEM_SIZES[0]` the enqueue fails, which would have been a silent fallback to the CPU for large chunk counts — a hardware limit masquerading as a slow GPU | **fixed**: the kernel takes the chunk count and walks `g, g + stride, …`, so one launch covers any chunk count and the full width is kept; if the driver refuses that grid the runtime retries once at `CL_DEVICE_MAX_WORK_ITEM_SIZES` and the stride finishes the rest. The A2 gate gained a 40,000-chunk shape (200,000 elements) that exceeds any device's grid width, so the stride is exercised rather than asserted; the audit is 129 comparisons over 6 shapes. The first version of this fix clamped the grid to the reported limit, which threw away 4096 work-items for 1024 and measured 2–3 ms → 3–4 ms — the measurement caught the cure being worse than the disease |
+
+The taller point: the first measurement this pass produced was a GPU table on which the GPU was
+doing nothing, and it looked plausible because the answer was correct and the device name was
+right. A benchmark that cannot tell "the accelerator ran" from "the accelerator declined" is not
+a measurement of the accelerator. That is now a diagnostic flag, a paragraph in `12 § 9`, and a
+line in `AGENTS.md`, because the next person to add a device path will hit the same trap.
+
+---
+
+## Pass 28 — the other obligation: `a[i]`
+
+The question that produced this pass: Rattle discharges bounds checks with a dependent type, and
+Karat discharges overflow with an interval. Can the same single decision point carry a second
+obligation? The answer is yes for the shape that matters — a counted loop over a fixed array —
+and the pass is honest about the shape it cannot reach.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R28-01 | `cgen.rs` `index`, `interp.rs` | The interpreter evaluated `a[i]` and the `c` backend answered `indexing is not implemented`. A program legal under `karat run` and refused by `karat build` is a divergence the four gates would have caught only if an example used it — none did | **fixed**: `a[i]` is lowered, and `examples/index` exists so the divergence cannot come back unnoticed. It prints the same three sums from both engines |
+| R28-02 | `cgen.rs` `index` | "Where a bounds check is dropped" is the same question as "where an overflow check is dropped", so it gets the same answer: one function, `index()`, whose every branch either proves `0 <= i < len` or emits `krt_get_i64` | **fixed**: a proved access is `((const int64_t*)p)[i]`, a kept one is `krt_get_i64`, and the tally is printed per build as `index: N proved, M kept, K assumed` |
+| R28-03 | `cgen.rs` `static_len`, `learn_len`, `forget_len` | A length fact keyed by source name would be captured by shadowing — the R27 class of bug, one level down | **fixed**: keyed by the *declared* C name, so two bindings of one source name are two entries; `let ys = xs` carries the length only from a different name, and any assignment drops it |
+| R28-04 | `cgen.rs` `index` | The first draft proved nothing in the canonical case, because `for i in 0..len(xs)` gives `len(xs)` the interval `[0, MAX]` | **fixed**: `len` on an array whose length is static is a constant, so the trip count § 8.3 already computes closes the proof. `examples/index` went 0 proved / 2 kept → 5 / 1 |
+| R28-05 | `cgen.rs` `krt_assume` | A kept check threw away the half of the bound that *was* proved, so gcc re-derived nothing and the optimiser never saw the fact | **added**: `krt_assume(c)` is `((c) ? (void)0 : (__builtin_unreachable(), (void)0))`, emitted on the proved half of a kept access. This is the "sell the proof to the optimiser" step, at a cost of one macro rather than a backend |
+| R28-06 | `12 § 8.7`, `cgen.rs` `lvalue` | A writable array is an array whose length can move under a proof, and a store through `a[i]` needs `const void*` to become writable | **refused by name** with the reason, and the refusal is a row in `§ 4`: reads are lowered, stores are not, and widening that is a change with its own soundness argument — not a TODO |
+| R28-07 | `12 § 8.7`, `§ 4` | "The length cannot change" was true by accident of the representation, and an accident is not a premise | **stated**: `p` is `const void*`, `n` is written once, `.push`/`.pop`/`.clear` are refused by name, and the section says plainly that this is not a borrow checker — a program that grows an array is accepted by `karat run` and refused by `karat build`, with a line (the "arrays are immutable" half of this was superseded by R29-03: elements are writable, the length is not) |
+| R28-08 | `tests/proofs.ps1` D | Asserting on output cannot tell a plain load from a checked one, and that is the whole question of this section | **added**: section D asserts on the *emitted C* — a proved access contains no `krt_get_i64`, a kept one does, a kept access with a proved lower bound contains `krt_assume`, and an out-of-range index exits `70` in both engines with `E-0700` on stderr |
+| R28-09 | `tests/proofs.ps1` D | The text assertion sliced the C from `int main(`, which cuts off every helper function above it — the first run failed for that reason and no program was wrong | **fixed**: the slice starts at the first emitted `fn_`, and the runtime preamble (which mentions these names on purpose) is excluded rather than matched against |
+| R28-10 | `12 § 8.4`, `§ 8.6`, `00 § Canonical numbers`, `AGENTS.md` | The new tally changes every receipt and count in the repository | **updated**: `cli-demo` 12/6 · 0 index, `lexer` 23/31 · 0 index, `accel` 10/1 · 0 index, `index` 1/7 · 5 proved / 1 kept / 1 assumed; 11 crates / 61 fn / 46 goals; gate 134 comparisons at `-Fuzz 60` over 5 crates; `diff.ps1` 12 files / 7,296 tokens; tools 9,344 lines |
+| R28-11 | `interp.rs`, `main.rs` | The two engines reported the *same* bounds fault differently — `error: runtime: index 3 out of range (len 3)` and exit 1 from `karat run`, `error[E-0700]: …` and exit 70 from the binary. A test harness, or a shell script reading `$?`, could tell which engine it had run, which is exactly the divergence the interpreter is supposed to rule out | **fixed**: `interp.rs` gained `coded()`, the four index sites use `E-0700` with the binary's sentence, and `main.rs` prints `error[code]: …` and exits with that code's status (a small table, because a status is a published interface, not a formula). Gate D now asserts the two statuses are *equal*, that they are 70, and that both stderr streams name `E-0700` |
+| R28-12 | `08 § Bands` | `E-0700` sat inside a band documented as "obligation classes, one per class, `E-0701`…`E-0711`" — a run-time code in a compile-time table, with nothing saying what the zero entry meant | **documented**: the split is the interesting part. Numbered codes are obligations the compiler *refuses*; `E-0700` is an obligation *kept as a check*, the only code emitted at run time, emitted identically by both engines, exiting 70 |
+
+## Pass 29 — "is the compiler as strong as the interpreter?", asked properly
+
+The question was answerable only by trying it, so the pass is a differential audit: seven small
+programs, each legal under `karat run`, built and run through both engines, with the outputs
+compared. Four of them exposed something.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R29-01 | `interp.rs` `Stmt::Assign` → `Expr::Index` | `a[0] = 9` **killed the process**: `RefCell already borrowed`, exit code `0xC0000409`, no diagnostic. The `borrow_mut()` taken for the bounds check was still alive when the write path took another, so a legal program crashed the evaluator instead of running or refusing — and this was the one construct the backend refused, so nothing compared the two | **fixed**: every borrow is scoped to one statement (read the old value, compute, write back, no overlap). `a[i] = v` and `a[i] += v` now run, and the backend's refusal became the thing to fix next rather than the thing that hid this |
+| R29-02 | `cgen.rs` `Ex`, `call`, `ty`, `range_of` | `rand` was documented as a builtin of both engines (`11 § 4`) and existed only in the evaluator. A one-line crate using it failed to build with `cannot infer the type of `rand()`` — a documented capability the compiler did not have | **fixed**: `krt_rand()` in the runtime is the evaluator's xorshift64\* with the same constant seed and the same `>> 11`, so the same program prints the same numbers from both engines. That is what makes it fuzzable instead of merely present; `range_of` bounds it by `[0, 2^53)` |
+| R29-03 | `cgen.rs` `lvalue`, `Expr::Array` | `a[i] = v` was refused because `krt_arr.p` is `const void*`. The reasoning had a hole: writing an *element* cannot change `n`, so it cannot disturb the length premise § 8.7's proofs rest on — the constness was protecting the wrong thing | **fixed**: the literal is now an ordinary `(int64_t[]){…}` object (never const), the store casts the constness off at the one place that writes (defined, because the object is not const), and `store_index` makes the same `proved / krt_set_i64` decision as a read. `a[i] += v` is a read at that decision point followed by a write at it |
+| R29-04 | `cgen.rs` `Stmt::Assign` | The generic assignment path took `lvalue()` before the value, so a store through an index would have had to be an lvalue — the shape the representation cannot give | **fixed**: `Stmt::Assign(Expr::Index(..), ..)` is matched first and emits a *statement*; the generic path keeps its `lvalue` for names and fields, and the index arm in `lvalue` now errors as an internal path rather than as a user-facing refusal |
+| R29-05 | `tests/proofs.ps1` D | Nothing would have caught R29-02: the audit compared crates that happened not to use `rand`, and output equality cannot tell a plain store from a checked one | **added**: three cases — a proved store (the C must contain `(*((int64_t*)` and no `krt_set_i64`), a kept store (`krt_set_i64` must appear), and a store trap (both engines, exit 70, `E-0700`). 137 comparisons at `-Fuzz 60`, 117 at `-Fuzz 40` |
+| R29-06 | `12 § 8.8` | "Is it as strong as the interpreter" had no answer a reader could check, only prose scattered through § 4 | **added**: a section that lists the three remaining gaps (closures, `.push`/`.pop`/`.clear`, the `ui` module and effects), what each would take, and the claim that everything else in `01`'s executable subset is lowered — with the gate that keeps the claim honest named in the same paragraph |
+| R29-07 | `12 § 8.7` | The section said arrays were immutable in the emitted backend, which stopped being true the moment stores were lowered, and the same sentence was load-bearing for the length argument | **rewritten**: the array is writable, `n` is written once, and the asymmetry is the point — a store cannot move the length, so it is allowed; growth can, so it is refused. The borrow-checker paragraph now says what is actually deferred |
+
+What this pass does *not* claim: that the compiler covers `01`. It covers `01`'s **executable
+subset** except the three rows above, and the interpreter is not a superset either — it is
+dynamically typed, it has no proofs, and `02`'s obligation language is `check`'s, not either
+engine's. "Same power" is the wrong axis to promise; "the same program gives the same answer, or
+says in one line why it will not run" is the axis this repository can keep.
+
+---
+
+The honest limit, written into `12 § 8.7` rather than left for a reader to discover: the proof
+rests on a length the compiler knows. An index the analysis cannot bound — a parameter, a file,
+an argument — keeps its branch, and the assume macro is all it gets. Rattle reaches those cases
+because its lengths are in the type; Karat reaches the loop and refuses to pretend about the rest.
+
+---
+
+
+
+
+What Pass 24 did not do: it did not attempt the parser in Karat. Doing that needs `enum`
+lowering, and starting it without that would have produced a file that compiles nothing.
+
+---
+
+## Pass 30 — the item grammar in Karat, and the two bugs it found in the Rust side
+
+Stage 1 of self-hosting was answerable only by writing it, so the pass wrote `shape.krt` (490
+lines) and then made the two front ends agree. Two of the four findings are not about the new
+code at all; they are engine bugs the new code exposed, which is the strongest argument for
+writing a second front end that this repository has.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R30-01 | `interp.rs`, `str` method `len` | `11 § 4` and `12 § 2` both said `len(str)` is **bytes**, matching `strlen`; the interpreter counted **characters**. The lexer diff had already hit it (`12 § 7`, finding 2) and the test sample was changed instead of the engine, so the doc was a claim, not a fact. Stage 1 could not agree across engines on a file containing `—` | **fixed**: `s.len()`, with the reason in the code. The spec won and the interpreter was wrong, which is the order rule 9 asks for |
+| R30-02 | `cgen.rs`, `interp.rs` | There was no way to get a substring, so a Karat front end could not print the name it had just found: `byte_at` reads one byte, `split` needs a separator | **added**: `substr(s, from, to)`, byte offsets, clamped, in both engines plus the C runtime. It is the first builtin in this repository added *for* self-hosting rather than for a demo |
+| R30-03 | `parse.rs`, `Program` | `Program` keeps four per-category vectors, so "in source order" was not representable — an item census cannot be a per-category one | **added**: `line` on `StructDecl`/`ImplBlock`/`ConstDecl`, `Program::items`, and `Program::shape()` (a stable sort on line, because two items may share one) |
+| R30-04 | `bootstrap/shape.ps1` | Nothing compared two *parsers*. Token agreement says the front ends agree on what a token is; it says nothing about where an item starts | **added**: the fifth gate. It builds the crate, runs `karat shape` and `lexer --shape` over every `.krt` file, requires line-for-line equality (19 files, 143 items, 0 mismatches), and prints the count of `enum`/`trait`/`extern`/`macro_rules!` forms that neither side lowers — the gap as a number instead of an adjective |
+
+What this pass does *not* claim: that Karat parses Karat. The census stops at item bodies, which
+are skipped by brace balance; a real parser needs `enum` and generics lowered and a checker needs
+a symbol table (`12 § 6`, `§ 8.8`). "The front end agrees with the Rust front end through items"
+is the claim, and `bootstrap/shape.ps1` is what checks it.
+
+---
+
+## What the twenty-one passes did not fix
+
+Honesty about a review requires saying what it did not reach:
+- **No grammar, still.** `01 §9` is a sketch and `scan.rs` is an opinion. A real grammar
+  (and a parser generated from it) is M1 work; writing one in this pass would have produced a
+  grammar nobody had compiled.
+- **`klog!` is specified but not implemented.** `vendor/core` has no macro item yet, so the
+  `hello-os` example uses a macro the library does not define. Recorded in `01 §14`'s
+  trailing paragraph rather than papered over.
+- **The platform models do not exist.** `models/` is described in `03 §1` and absent from the
+  tree; v0.1 derives a model name from the target triple, and every receipt says so by
+  omitting the hash that M2 will add.
+- **CL has no semantics beyond a table.** The proof language is described by its restrictions
+  and one example each; a formal semantics is a research deliverable, and pretending
+  otherwise in a document would be the exact failure this log exists to prevent.
+- **The 4-thread budget is asserted, not profiled.** `-j4` is honoured and the whole suite
+  runs in a few tens of milliseconds (283 ms wall time including 241 ms of process start), but nothing yet needs 4 threads, so the budget has not been stressed.
+  Pass 11 also established the reverse problem: because nothing parallelises, nothing has
+  shown that the tool *scales* past four either, and the M8 lowerings are the first place
+  that will matter.
+- **The three `(M8)` rows are commitments, not mechanisms.** Coroutines, plugin loading and
+  reflection are now in scope by decision; none of them has a line of implementation, and
+  the honest reading of `03 § 6` is "design accepted, work sequenced". If M8 slips, those
+  rows must be rewritten as bridge or refuse in public.
+

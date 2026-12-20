@@ -1,0 +1,271 @@
+//! physics — a fixed-step Runge–Kutta integrator, shown on a problem with an answer you can
+//! check.
+//!
+//! The figure-eight three-body orbit (Chenciner–Montgomery) is periodic, so after one period
+//! the bodies must be where they started; and it is Hamiltonian, so the energy the integrator
+//! invents is the integrator's error, printed rather than hidden. RK4 at a fixed `dt`, and
+//! the two numbers that matter — `max |dE/E|` and the closure distance — are measurements,
+//! not claims.
+//!
+//!   karat run examples/physics            # 6326 steps, one period
+//!   karat run examples/physics -- 20000   # a longer run, to watch the drift grow
+
+use math::Vec3;
+use cli::{fixed, rule, pad_left, sci};
+
+const G: f64 = 1.0;
+
+/// One gravitating body. `m` is mass; position, velocity and `G` share one unit system, so
+/// the numbers below are dimensionless and the period stays a pure number.
+struct Body {
+    pub p: Vec3,
+    pub v: Vec3,
+    pub m: f64,
+}
+
+/// One gravitating body. `m` is mass; position, velocity and `G` share one unit system, so
+/// the numbers below are dimensionless and the period stays a pure number.
+fn positions(bodies: [Body]) -> [Vec3] {
+    let mut out = [];
+    let mut i = 0;
+    while i < len(bodies)
+        invariant { 0 <= i }
+        decreases { len(bodies) - i }
+    {
+        out.push(bodies[i].p);
+        i += 1;
+    }
+    out
+}
+
+fn velocities(bodies: [Body]) -> [Vec3] {
+    let mut out = [];
+    let mut i = 0;
+    while i < len(bodies)
+        invariant { 0 <= i }
+        decreases { len(bodies) - i }
+    {
+        out.push(bodies[i].v);
+        i += 1;
+    }
+    out
+}
+
+/// Acceleration of every body at the given positions: `a_i = G Σ_j m_j (p_j - p_i)/|p_j - p_i|³`,
+/// with softening `eps` so a close pass does not produce an infinity the demo has to explain.
+fn accel_all(bodies: [Body], ps: [Vec3], eps: f64) -> [Vec3]
+    req { len(ps) == len(bodies) }
+{
+    let n = len(bodies);
+    let mut out = [];
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i }
+        decreases { n - i }
+    {
+        let mut a = Vec3::zero();
+        let mut j = 0;
+        while j < n
+            invariant { 0 <= j }
+            decreases { n - j }
+        {
+            if j != i {
+                let d = ps[j].sub(&ps[i]);
+                let r2 = d.dot(&d) + eps * eps;
+                a = a.add(&d.scale(G * bodies[j].m / (r2 * sqrt(r2))));
+            }
+            j += 1;
+        }
+        out.push(a);
+        i += 1;
+    }
+    out
+}
+
+/// `p + s·k`, elementwise: the one line that makes four RK stages look like one.
+fn shifted(ps: [Vec3], k: [Vec3], s: f64) -> [Vec3]
+    req { len(ps) == len(k) }
+{
+    let mut out = [];
+    let mut i = 0;
+    while i < len(ps)
+        invariant { 0 <= i }
+        decreases { len(ps) - i }
+    {
+        out.push(ps[i].add(&k[i].scale(s)));
+        i += 1;
+    }
+    out
+}
+
+/// `a + s·(b + c + d)`, with the weights RK4 asks for. Kept explicit so the 2s and the 1s in
+/// the classical tableau are visible in the source and not in a comment.
+fn combine4(a: [Vec3], k1: [Vec3], k2: [Vec3], k3: [Vec3], k4: [Vec3], s: f64) -> [Vec3]
+    req { len(a) == len(k1) }
+{
+    let mut out = [];
+    let mut i = 0;
+    while i < len(a)
+        invariant { 0 <= i }
+        decreases { len(a) - i }
+    {
+        let mix = k1[i].scale(1.0).add(&k2[i].scale(2.0)).add(&k3[i].scale(2.0)).add(&k4[i].scale(1.0));
+        out.push(a[i].add(&mix.scale(s / 6.0)));
+        i += 1;
+    }
+    out
+}
+
+/// One RK4 step of the whole system. `y' = (v, a(p))`, four stages, classical weights.
+fn step_rk4(bodies: [Body], dt: f64, eps: f64) -> [Body] {
+    let p0 = positions(bodies);
+    let v0 = velocities(bodies);
+
+    let a1 = accel_all(bodies, p0, eps);
+    let p2 = shifted(p0, v0, dt * 0.5);
+    let v2 = shifted(v0, a1, dt * 0.5);
+
+    let a2 = accel_all(bodies, p2, eps);
+    let p3 = shifted(p0, v2, dt * 0.5);
+    let v3 = shifted(v0, a2, dt * 0.5);
+
+    let a3 = accel_all(bodies, p3, eps);
+    let p4 = shifted(p0, v3, dt);
+    let v4 = shifted(v0, a3, dt);
+
+    let a4 = accel_all(bodies, p4, eps);
+
+    let pn = combine4(p0, v0, v2, v3, v4, dt);
+    let vn = combine4(v0, a1, a2, a3, a4, dt);
+
+    let mut out = [];
+    let mut i = 0;
+    while i < len(bodies)
+        invariant { 0 <= i }
+        decreases { len(bodies) - i }
+    {
+        out.push(Body { p: pn[i], v: vn[i], m: bodies[i].m });
+        i += 1;
+    }
+    out
+}
+
+/// Total energy: kinetic plus every pair's potential. This is the number the integrator is
+/// judged by, so it is a function and not a print.
+fn energy(bodies: [Body], eps: f64) -> f64 {
+    let mut e = 0.0;
+    let mut i = 0;
+    while i < len(bodies)
+        invariant { 0 <= i }
+        decreases { len(bodies) - i }
+    {
+        e = e + 0.5 * bodies[i].m * bodies[i].v.dot(&bodies[i].v);
+        let mut j = i + 1;
+        while j < len(bodies)
+            invariant { i < j }
+            decreases { len(bodies) - j }
+        {
+            let d = bodies[j].p.sub(&bodies[i].p);
+            let r = sqrt(d.dot(&d) + eps * eps);
+            e = e - G * bodies[i].m * bodies[j].m / r;
+            j += 1;
+        }
+        i += 1;
+    }
+    e
+}
+
+/// The figure-eight: three equal masses chasing one closed curve, period 6.32591398.
+fn figure_eight() -> [Body] {
+    let x = 0.97000436;
+    let y = -0.24308753;
+    let vx = -0.93240737;
+    let vy = -0.86473146;
+    [
+        Body { p: Vec3::new(x, y, 0.0), v: Vec3::new(vx * -0.5, vy * -0.5, 0.0), m: 1.0, },
+        Body { p: Vec3::new(x * -1.0, y * -1.0, 0.0), v: Vec3::new(vx * -0.5, vy * -0.5, 0.0), m: 1.0, },
+        Body { p: Vec3::zero(), v: Vec3::new(vx, vy, 0.0), m: 1.0, },
+    ]
+}
+
+fn run_figure_eight(steps: i64, dt: f64) {
+    let eps = 1e-9;
+    let mut b = figure_eight();
+    let e0 = energy(b, eps);
+    let mut worst = 0.0;
+    let t0 = now_ms();
+    let mut s = 0;
+    while s < steps
+        invariant { 0 <= s }
+        decreases { steps - s }
+    {
+        b = step_rk4(b, dt, eps);
+        let drift = abs(energy(b, eps) - e0) / abs(e0);
+        if drift > worst {
+            worst = drift;
+        }
+        s += 1;
+    }
+    let ms = now_ms() - t0;
+
+    // Closure: after one period every body should be back on its mark, so the largest
+    // distance from the start is the trajectory error, not a tuning knob.
+    let start = figure_eight();
+    let mut close = 0.0;
+    let mut i = 0;
+    while i < len(b)
+        invariant { 0 <= i }
+        decreases { len(b) - i }
+    {
+        let d = b[i].p.sub(&start[i].p).length();
+        if d > close {
+            close = d;
+        }
+        i += 1;
+    }
+
+    println!("  figure-eight · {} steps · dt {} · {:.0} ms", steps, dt, ms);
+    println!("  {}", rule("-", 44));
+    println!("  {:<14}{:>16}{:>14}", "quantity", "value", "unit");
+    println!("  {:<14}{:>16}{:>14}", "E(0)", fixed(e0, 6, 16), "energy");
+    println!("  {:<14}{:>16}{:>14}", "max |dE/E|", pad_left(sci(worst, 2), 16), "relative");
+    println!("  {:<14}{:>16}{:>14}", "closure", fixed(close, 6, 16), "length");
+    let mut k = 0;
+    while k < len(b)
+        invariant { 0 <= k }
+        decreases { len(b) - k }
+    {
+        println!(
+            "  body {}  p = ({:.4}, {:.4})   |v| = {:.4}",
+            k,
+            b[k].p.x,
+            b[k].p.y,
+            b[k].v.length()
+        );
+        k += 1;
+    }
+    if worst < 1e-6 {
+        println!("  verdict: the integrator holds the energy to 1e-6 over a full period");
+    } else {
+        println!("  verdict: energy drifted past 1e-6 — a smaller dt or a longer run would say more");
+    }
+}
+
+fn main() {
+    let mut steps = 6326;
+    let a = arg(0);
+    if len(a) > 0 {
+        steps = a.parse();
+    }
+    println!();
+    println!("  karat physics · fixed-step RK4 · Vec3 from vendor/math");
+    println!("  {}", rule("=", 60));
+    run_figure_eight(steps, 0.001);
+    println!();
+    println!("  One period is 6.3259 time units; dt 0.001 gives 6326 steps and the bodies");
+    println!("  return to their start marks. The quantity in the middle column is the");
+    println!("  difference between the energy the system had and the energy it has now —");
+    println!("  the only honest score an integrator gets.");
+    println!();
+}
+

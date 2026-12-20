@@ -1,0 +1,14 @@
+[package]
+name = "karat"
+version = "0.3.0"
+edition = "2021"
+description = "Karat: front end, trust-report generator and an evaluator (`karat run`). No dependencies, so it can be vendored into an air-gapped build."
+
+[[bin]]
+name = "karat"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+debug = false
+panic = "abort"

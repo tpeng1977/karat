@@ -1,0 +1,252 @@
+//! http-demo — the protocol half of a network service: parse a request, decide an answer.
+//!
+//! This is not a socket demo, and the crate says so out loud rather than shipping a `tcp_*`
+//! builtin that only one engine could run. What is here is the part a service is actually
+//! made of — a request line and headers parsed off a byte buffer, a status decided by a
+//! router, and a response serialised back to bytes — checked against a corpus of requests,
+//! including the malformed ones a real client will send.
+//!
+//!   karat run examples/http-demo
+//!
+//! The corpus is fixed, so the output is a test: every line is a status this crate promises
+//! for that request. `docs/09-stdlib.md § net` says what a socket layer would add and what
+//! it would take.
+
+use cli::{row, rule};
+
+/// What a request turned into. `bad` carries the reason code, and is 0 when the parse is
+/// complete — one field instead of a `Result`, because the subset has no `?`.
+struct Req {
+    pub method: str,
+    pub path: str,
+    pub version: str,
+    pub headers: i64,
+    pub body_len: i64,
+    pub body_got: i64,
+    pub keep_alive: bool,
+    pub bad: i64,
+}
+
+/// A response. `status` is the number, `body` the entity, `ctype` the header a client needs.
+struct Resp {
+    pub status: i64,
+    pub body: str,
+    pub ctype: str,
+}
+
+fn bad(method: str, path: str, code: i64) -> Req {
+    Req { method, path, version: "", headers: 0, body_len: 0, body_got: 0, keep_alive: false, bad: code }
+}
+
+/// The parse. Order matters and is the point: a request line first, then the version it
+/// claims, then the headers it declares, then whether its body arrived.
+fn parse(buf: str) -> Req
+    ens { result.bad >= 0 }
+{
+    if len(buf) == 0 {
+        return bad("", "", 400);
+    }
+    let parts = buf.split("\r\n\r\n");
+    let head = parts[0];
+    let body = if len(parts) > 1 { parts[1] } else { "" };
+    let lines = head.split("\r\n");
+    if len(lines) < 1 {
+        return bad("", "", 400);
+    }
+    let start = lines[0].split(" ");
+    if len(start) != 3 {
+        return bad("", "", 400);
+    }
+    let method = start[0];
+    let path = start[1];
+    let version = start[2];
+    if len(version) != 8 || !version.starts_with("HTTP/1.") {
+        return bad(method, path, 505);
+    }
+    // The methods this router serves; anything else is 405 before a path is looked at.
+    if method != "GET" && method != "HEAD" && method != "POST" {
+        return bad(method, path, 405);
+    }
+    if len(lines) - 1 > 64 {
+        return bad(method, path, 431);
+    }
+
+    // Headers: count them, pick out Content-Length and Connection.
+    let mut body_len = 0;
+    let mut keep = version == "HTTP/1.1";
+    let mut i = 1;
+    while i < len(lines)
+        invariant { 0 <= i }
+        decreases { len(lines) - i }
+    {
+        let h = lines[i].split(":");
+        if len(h) != 2 {
+            return bad(method, path, 400);
+        }
+        let name = h[0].to_lower();
+        let value = h[1].trim();
+        if name == "content-length" {
+            body_len = value.parse();
+        }
+        if name == "connection" {
+            let v = value.to_lower();
+            if v == "close" {
+                keep = false;
+            }
+            if v == "keep-alive" {
+                keep = true;
+            }
+        }
+        i += 1;
+    }
+    let got = len(body);
+    if got < body_len {
+        return bad(method, path, 400);
+    }
+    Req {
+        method,
+        path,
+        version,
+        headers: len(lines) - 1,
+        body_len,
+        body_got: got,
+        keep_alive: keep,
+        bad: 0,
+    }
+}
+
+fn status_text(code: i64) -> str {
+    if code == 200 {
+        return "200 OK";
+    }
+    if code == 201 {
+        return "201 Created";
+    }
+    if code == 404 {
+        return "404 Not Found";
+    }
+    if code == 405 {
+        return "405 Method Not Allowed";
+    }
+    if code == 431 {
+        return "431 Request Header Fields Too Large";
+    }
+    if code == 505 {
+        return "505 HTTP Version Not Supported";
+    }
+    "400 Bad Request"
+}
+
+/// The router: three paths and a fallback. A service is this function plus a socket loop,
+/// and the loop is the part v0 does not have.
+fn route(req: &Req) -> Resp {
+    if req.bad != 0 {
+        return Resp { status: req.bad, body: "{\"error\":\"" + status_text(req.bad) + "\"}\n", ctype: "application/json" };
+    }
+    if req.path == "/" {
+        return Resp { status: 200, body: "karat · vendor/net is a protocol crate today\n", ctype: "text/plain" };
+    }
+    if req.path == "/health" {
+        return Resp { status: 200, body: "{\"ok\":true,\"headers\":" + req.headers.to_string() + "}\n", ctype: "application/json" };
+    }
+    if req.path == "/echo" {
+        if req.method == "POST" {
+            return Resp { status: 201, body: "stored " + req.body_got.to_string() + " bytes\n", ctype: "text/plain" };
+        }
+        return Resp { status: 405, body: "{\"error\":\"POST /echo\"}\n", ctype: "application/json" };
+    }
+    Resp { status: 404, body: "{\"error\":\"404 Not Found\"}\n", ctype: "application/json" }
+}
+
+/// Serialise a response the way a socket write would: status line, headers, body.
+fn render(r: &Resp, eol: str, keep: bool) -> str {
+    let conn = if keep { "keep-alive" } else { "close" };
+    "HTTP/1.1 " + status_text(r.status) + eol
+        + "Content-Type: " + r.ctype + eol
+        + "Content-Length: " + len(r.body).to_string() + eol
+        + "Connection: " + conn + eol + eol
+        + r.body
+}
+
+fn main() {
+    let corpus = [
+        "GET / HTTP/1.1\r\nHost: karat\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: karat\r\nConnection: close\r\n\r\n",
+        "POST /echo HTTP/1.1\r\nHost: karat\r\nContent-Length: 11\r\n\r\nhello world",
+        "GET /missing HTTP/1.1\r\nHost: karat\r\n\r\n",
+        "DELETE /health HTTP/1.1\r\nHost: karat\r\n\r\n",
+        "GET /health HTTP/2.0\r\nHost: karat\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: karat\r\nContent-Length: 40\r\n\r\nshort",
+        "GET /health HTTP/1.1\r\nBroken header\r\n\r\n",
+    ];
+
+    println!();
+    println!("  karat http · request parse + router + serialise · no sockets (docs/09 § net)");
+    println!("  {}", rule("=", 78));
+    let widths = [6, 10, 33, 18, 4, 5, 4];
+    println!("  {}", row(["method", "path", "status", "type", "hdr", "body", "live"], widths));
+    println!("  {}", rule("-", 78));
+
+    let mut ok = 0;
+    let mut i = 0;
+    while i < len(corpus)
+        invariant { 0 <= i }
+        decreases { len(corpus) - i }
+    {
+        let req = parse(corpus[i]);
+        let resp = route(&req);
+        let method = if len(req.method) == 0 { "-" } else { req.method };
+        let path = if len(req.path) == 0 { "-" } else { req.path };
+        let live = if req.keep_alive { "yes" } else { "no" };
+        println!(
+            "  {}",
+            row(
+                [
+                    method,
+                    path,
+                    status_text(resp.status),
+                    resp.ctype,
+                    req.headers.to_string(),
+                    len(resp.body).to_string(),
+                    live,
+                ],
+                widths
+            )
+        );
+        if resp.status == 200 || resp.status == 201 {
+            ok += 1;
+        }
+        i += 1;
+    }
+    println!("  {}", rule("-", 78));
+    println!(
+        "  {} request(s): {} answered 2xx, {} rejected with a reason",
+        len(corpus),
+        ok,
+        len(corpus) - ok
+    );
+
+    println!();
+    println!("  one response, exactly the bytes a write would send:");
+    println!("  {}", rule("-", 78));
+    let req = parse("GET /health HTTP/1.1\r\nHost: karat\r\n\r\n");
+    let r = route(&req);
+    let wire = render(&r, "\r\n", req.keep_alive);
+    let rows = wire.split("\r\n");
+    let mut k = 0;
+    while k < len(rows)
+        invariant { 0 <= k }
+        decreases { len(rows) - k }
+    {
+        println!("  {}", rows[k]);
+        k += 1;
+    }
+    println!("  {}", rule("-", 78));
+    println!("  {} bytes on the wire", len(wire));
+    println!();
+    println!("  What is missing is the socket, not the protocol: `tcp_listen`/`tcp_accept`");
+    println!("  are the two builtins `docs/09 § net` schedules, and until they exist a service");
+    println!("  loop would be a promise this crate cannot keep in either engine.");
+    println!();
+}
+

@@ -1,0 +1,171 @@
+//! cli — the command-line surface: arguments, aligned tables, and the handful of ANSI
+//! sequences a terminal program needs.
+//!
+//! This is deliberately not a parser framework. It is the layer `karat run <crate> -- …`
+//! delivers `args()` through, plus the formatting that makes a demo's output readable, and
+//! it is small enough that every function has a contract or a measured reason to exist.
+//!
+//! Nothing here reads the environment or a config file: v0 has no `std::env`, and a
+//! library that guessed would be guessing on the user's behalf.
+
+/// One argument, or `""` past the end. Same index rule as the builtin `arg(i)`, kept here
+/// so a crate that depends on `cli` does not have to know about it.
+pub fn arg_or(i: i64, fallback: str) -> str
+    req { i >= 0 }
+    ens { len(result) >= 0 }
+{
+    let s = arg(i);
+    if len(s) == 0 {
+        return fallback;
+    }
+    s
+}
+
+/// An integer argument, or `fallback` when it is absent or not a number.
+pub fn int_arg(i: i64, fallback: i64) -> i64 {
+    let s = arg(i);
+    if len(s) == 0 {
+        return fallback;
+    }
+    let mut k = 0;
+    let mut neg = false;
+    if byte_at(s, 0) == 45 {
+        neg = true;
+        k = 1;
+    }
+    if k >= len(s) {
+        return fallback;
+    }
+    let mut v = 0;
+    while k < len(s)
+        invariant { 0 <= k }
+        decreases { len(s) - k }
+    {
+        let c = byte_at(s, k);
+        if c < 48 || c > 57 {
+            return fallback;
+        }
+        v = v * 10 + (c - 48);
+        k += 1;
+    }
+    if neg {
+        return 0 - v;
+    }
+    v
+}
+
+pub fn pad_left(s: str, width: i64) -> str {
+    let n = len(s);
+    if n >= width {
+        return s;
+    }
+    " ".repeat(width - n) + s
+}
+
+pub fn pad_right(s: str, width: i64) -> str {
+    let n = len(s);
+    if n >= width {
+        return s;
+    }
+    s + " ".repeat(width - n)
+}
+
+/// A horizontal rule of `width` characters.
+pub fn rule(ch: str, width: i64) -> str {
+    if width <= 0 {
+        return "";
+    }
+    ch.repeat(width)
+}
+
+/// A row of cells, each padded to its column width and separated by two spaces, so a
+/// table is a `println!` per row and no cursor arithmetic.
+pub fn row(cells: [str], widths: [i64]) -> str
+    req { len(cells) == len(widths) }
+{
+    let mut out = "";
+    let mut i = 0;
+    while i < len(cells)
+        invariant { 0 <= i }
+        decreases { len(cells) - i }
+    {
+        out = out + pad_right(cells[i], widths[i]);
+        if i + 1 < len(cells) {
+            out = out + "  ";
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A right-aligned numeric column, which is what a measurement wants.
+pub fn num(n: i64, width: i64) -> str {
+    pad_left(n.to_string(), width)
+}
+
+pub fn fixed(x: f64, places: i64, width: i64) -> str {
+    pad_left(x.to_fixed(places), width)
+}
+
+/// A measurement in scientific notation — `1.23e-09` — because an error that prints as
+/// `0.000000000` is an error the reader cannot see. `digits` is the mantissa's decimals.
+pub fn sci(x: f64, digits: i64) -> str
+    req { digits >= 0 }
+{
+    if x == 0.0 {
+        return "0";
+    }
+    let mut sign = "";
+    let mut v = x;
+    if v < 0.0 {
+        sign = "-";
+        v = 0.0 - v;
+    }
+    let mut e = 0;
+    while v >= 10.0
+        invariant { e >= 0 }
+        decreases { 400 - e }
+    {
+        v = v / 10.0;
+        e += 1;
+    }
+    while v < 1.0
+        invariant { e >= -400 }
+        decreases { 400 + e }
+    {
+        v = v * 10.0;
+        e -= 1;
+    }
+    let mut tail = "e";
+    if e >= 0 {
+        tail = tail + "+";
+    }
+    sign + v.to_fixed(digits) + tail + e.to_string()
+}
+
+/// ANSI SGR. `code` is the colour number a terminal understands (31 red, 32 green, …);
+/// nothing here queries the terminal, because a program that asks "am I a TTY" needs an
+/// API v0 does not have. `--no-color` is the caller's business.
+pub fn color(code: i64, s: str) -> str {
+    "\u{1b}[" + code.to_string() + "m" + s + "\u{1b}[0m"
+}
+
+pub fn bold(s: str) -> str {
+    "\u{1b}[1m" + s + "\u{1b}[0m"
+}
+
+/// A percentage bar of `width` cells, clamped, for a loop that prints its own progress.
+pub fn bar(done: i64, total: i64, width: i64) -> str
+    req { total > 0 }
+    req { width > 0 }
+    ens { len(result) >= width }
+{
+    let mut filled = 0;
+    if done > 0 {
+        filled = done * width / total;
+    }
+    if filled > width {
+        filled = width;
+    }
+    "[" + "#".repeat(filled) + "-".repeat(width - filled) + "]"
+}

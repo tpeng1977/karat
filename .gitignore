@@ -1,0 +1,17 @@
+# Build output. Everything here is regenerable from source (`04 § 9`).
+target/
+examples/*/target/
+tests/fixtures/*/target/
+
+# Toolchain scratch
+*.pdb
+*.ilk
+*.rlib
+*.rmeta
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

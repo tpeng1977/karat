@@ -1,0 +1,782 @@
+# 12 — The `c` backend
+
+`karat build` produces a native executable. The path is: AST → C → `cc` → exe. This document
+is the contract for that path: what it lowers, what it refuses, what the emitted C guarantees,
+and how fast it is. It is normative for `tools/karat/src/cgen.rs`.
+
+The reason the backend exists in this shape is rule 5 of `AGENTS.md`: `tools/karat` has no
+Cargo dependencies, so it cannot link LLVM. A C emitter plus the system compiler gets the same
+machine code with a code generator a person can read. `karat build --emit c` writes the file
+and stops, so the output can be reviewed instead of trusted.
+
+---
+
+## 1. Command surface
+
+```
+karat build [path] [--emit c] [--out FILE] [--cc PATH] [--native] [--run] [-- args…]
+```
+
+`karat tokens <file>` is the companion command that belongs to this section: it prints the
+census of one file in the same five-class form the Karat-written lexer prints (`§ 6`), which is
+how the two front ends are diffed. It reads, it does not compile.
+
+| step | what happens |
+|---|---|
+| parse | `parse.rs` builds the same AST `karat run` uses (`11 § 1`) |
+| lower | `cgen.rs` emits one translation unit with a fixed C runtime at the top |
+| write | `<crate>/target/c/<name>.c` |
+| link | `cc -std=c11 -O2 -o <crate>/target/c/<name>.exe <crate>/target/c/<name>.c` |
+| run | with `--run`, the executable is started and its exit status becomes `karat`'s |
+
+`--emit c` stops after *write*. `--cc` (or `KARAT_CC`) overrides the compiler; the search order
+is `cc`, `gcc`, `clang` on `PATH`. `--out` overrides the executable path. `--native` compiles
+with `-O3 -march=native -fno-math-errno` instead of `-O2`, which produces a binary for the
+machine that built it — off by default for that reason, and explained in § 9.
+
+Exit codes: `0` built, `1` parse error or the C compiler rejected the output (a backend bug, and
+the message says so and names the `.c` file), `3` the program uses a construct the backend
+refuses (`E-0001` plus a `help:` line), `4` no crate / more than one crate.
+
+On Windows the exe also depends on the toolchain that produced it: `C:\msys64\ucrt64\bin\cc.exe`
+statically links the mingw runtime, so the resulting `.exe` runs without msys64 on `PATH`.
+
+## 2. What is lowered
+
+Types. `i8 i16 i32 i64 u8 u16 u32 u64 usize isize` → `int64_t` (one machine width, so the
+semantics stay checked, § 3); `f32 f64` → `double`; `bool` → `bool`; `str` → `const char*`;
+`()` → `void`; `struct S` → `struct S_S`; an array literal → `krt_arr { const void* p; int64_t n; }`.
+
+Items. `fn`, `impl` blocks (methods and associated functions), `struct`, `const`, `use`
+(skipped — a flat namespace), attributes (skipped: they are `check`'s job, not a lowering
+decision).
+
+Statements. `let`, assignment and all compound assignments (`+= -= *= /= %=`), `if`/`else if`/
+`else`, `while` (with `invariant`/`decreases` clauses parsed and ignored at run time — they are
+`check`'s contract, and `prove`'s), `loop`, `for x in a..=b`, `for x in <array>`, `match`,
+`return`, `break`, `continue`, a bare block, `unsafe(reason: "…") { … }` (a block, no runtime
+meaning).
+
+Expressions. literals, paths, calls, methods, fields, struct literals, array literals, `if` as
+a value, `match` as a value, casts (`as u8` truncates like the interpreter), unary `- !`,
+`&& ||`, all comparisons, `+ - * / %`, `& | ^ << >>`, string `+` (concat), and the macros
+`println! print! eprintln! format! vec! assert! assert_eq! panic!`.
+
+Methods the backend knows: `str` → `len to_string to_upper to_lower trim repeat contains
+starts_with ends_with parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
+floor`; `bool` → `to_string`; arrays → `join len`. Builtins: `len abs min max sqrt sin cos tan
+atan2 floor ceil round pow now_ms sleep_ms read_file byte_at substr args arg cores par_run
+gpu_run gpu_device`.
+
+`read_file(path) -> str` reads a whole file and dies with a diagnostic if it cannot; `byte_at(s,
+i) -> i64` is the byte at `i`, and `0` on a negative or past-the-end index; `substr(s, from, to)
+-> str` is the bytes `[from, to)`, clamped to the string, added because a front end written in
+Karat has to print the name it just found (`§ 7.1`); `args() -> [str]` is
+the program's own arguments (`argv[1..]`, so `--` in `karat run`/`karat build --run` passes
+everything after it through), and `arg(i) -> str` is one of them without indexing the array
+(`""` past the end), which is what a program that wants a number on the command line needs while
+`a[i]` is still refused. These exist because a lexer needs exactly them: bytes, a file, and a
+path. `len(str)` counts **bytes**, in the interpreter and here, so an offset computed from `len`
+indexes the same byte in both runtimes.
+
+`par_run`, `gpu_run`, `cores` and `gpu_device` are § 9.
+
+`for` over an array is bounds-checked by construction: it iterates `0..n` off the `krt_arr`
+header, so an empty array runs zero times instead of reading a null pointer.
+
+## 3. Semantics the C carries
+
+- **Integers are checked, unless the check is proved redundant.** `a + b` becomes
+  `krt_add(a, b)`, which uses `__builtin_add_overflow` and calls
+  `krt_fatal("integer overflow in `+`")` on overflow. Same for `-`, `*`; `/` and `%` check zero
+  first. When range analysis (§ 8) can show that the operands and the result lie inside `i64`,
+  the emitter writes the plain C operator instead and the check leaves the program: on
+  `examples/cli-demo` that is 12 proved, 6 kept; on `bootstrap/lexer` 23 proved, 31 kept. The
+  *semantics* do not change — a program that would have trapped still traps, because a proof
+  is only accepted when it covers every input the interval domain admits. This is the
+  interpreter's semantics, so `run` and `build` agree on every edge case, and it is why the
+  backend's `-O2` output is not bit-for-bit C's `-O2` output (§ 5).
+- **`str` is `const char*`.** No ownership, no small-string optimisation, no hidden allocation
+  except where the operation must allocate (`+`, `repeat`, `format!`, `to_string`). A string
+  that outlives its frame leaks; that is documented, not silently collected.
+- **Format strings are compiled, not interpreted.** `println!("{:<12}{:>10}", a, b)` becomes a
+  sequence of `fputs`, `krt_put_i64`, `krt_put_s` calls with the width, alignment and precision
+  as constants. There is no varargs formatter and no run-time format parser in the output.
+- **No `main` → no exe.** A crate with no `fn main()` is refused (`E-0001`), and a `main` that
+  has a return type is refused too: a window needs the `ui` host, which is `karat run`'s
+  business (`11 § 2`).
+
+## 4. What is refused
+
+Each refusal is `error[E-0001]: \`c\` backend: …` plus `help: docs/12 § 4 …`, exit 3. The
+backend fails loudly instead of emitting something that compiles and means something else.
+
+| refused | why it is refused rather than approximated |
+|---|---|
+| traits, generics | monomorphisation, and the backend has no type variables |
+| closures | the one gap left by an engine difference: `karat run` captures by reference through the evaluator's environment, so a `c` closure needs a capture list, an environment struct and a specialised function per closure — a change with its own argument to write, not a lowering detail (§ 8.8) |
+| a store of a non-`i64` element, or a store inside a `gpu_run` kernel | `a[i] = v` on an `i64` array *is* lowered (§ 8.7). Another element type would need the buffer laid out per type, and the device has no bounds check to fall back on, so a device store must be proved and is refused when it is not (§ 9) |
+| the `ui` module (`use ui::{…}`) | needs the Win32 host in `ui.rs`; `karat run` has it, a `c` build does not |
+| `asm!(…)` and unknown macros | there is no lowering, and guessing one is how a compiler lies |
+| an expression whose type cannot be inferred | the emitted C must be types-first; guessing silently changes results |
+| `.push`/`.pop` and other mutating array methods | the emitted `krt_arr` is a fixed `(ptr, len)`; a length that can change is a length no bounds proof may rely on (§ 8.7) |
+| `?`, `try`, `resume` | effect handlers are `02 § 5`; not lowered |
+| a recursive `gpu_run` kernel | OpenCL has no recursion, and a device program that recurses does not build (§ 9) |
+| a chunk function that touches the runtime — `println!`, any other macro, a method such as `to_string`, `parse`, `len`, `now_ms`, allocation | the device has no stdio, clock or heap. The device keeps `abs`/`min`/`max` and the operators, and nothing else (§ 9). A method or macro that slipped through would emit a call the device compiler rejects, and a rejected device program is a *silent* CPU fallback — so it is refused at the call site instead |
+| a chunk function whose signature is not `(i64, i64) -> i64`, or any struct type inside one | the kernel wrapper calls it with two `long`s and stores a `long`; the device translation unit carries no struct declarations, so a struct is an undeclared type there |
+
+A refusal names the construct, not just the line, so a reader can tell the difference between
+"not yet" and "never".
+
+## 5. Measured
+
+One box: Windows 11, x86-64, 4 threads, 8 GB. `cc` = mingw-w64 gcc 16.1 in
+`C:\msys64\ucrt64\bin\`. Nine runs each; the range, and the median in parentheses.
+
+**Same source, five toolchains** — a 100,000,000-iteration loop whose body is
+`x = (x * 3) % 1000000007` plus an index increment. Chosen because it cannot be folded to a
+closed form by any of these compilers, because every operation in it has a provable range, and
+because the Karat, C and Rust sources are line-for-line the same arithmetic.
+
+| | 100M-iteration loop | note |
+|---|---|---|
+| `karat build` (cc -O2), `0 check(s) kept` | 259–300 ms (268) | § 8 elided every overflow check in the loop |
+| C, `gcc -O2` | 261–275 ms (269) | unchecked |
+| C, `gcc -O2` + hand-written `__builtin_*_overflow` guards | 267–276 ms (270) | what Karat emitted before § 8, from the same source |
+| Rust, `-O` | 321–339 ms (331) | unchecked |
+| C, `gcc -O2 -ftrapv` | 301–334 ms (314) | C's own checked integers |
+
+Read this honestly. On a loop where the checks can all be proved redundant, Karat's `-O2`
+output **is** `-O2` C: 268 ms median against 269 ms, inside run-to-run noise, because the
+emitted arithmetic is now the same arithmetic — the emitted body is literally
+`x_2 = ((x_2 * 3LL) % 1000000007LL);`. The distance that remains on this shape is the one between `gcc`
+and `rustc` (Rust 331 ms), not between Karat and C. A second session, 15 runs each after the
+§ 8.6 changes, found the same thing with the sign flipped by noise: Karat 261–303 ms (272), C
+261–292 ms (270) — a 2 ms difference on 270 ms, smaller than either spread. Two sessions
+disagreeing about which side is 1% ahead is the measurement saying "this is the same program",
+and the emitted loop above is why.
+
+**The accumulation loop, and what the proof bought.** `acc += i` over 0..100,000,000 has no
+closed form; it grew every iteration and, before the trip-count rule of § 8.3, ended at `TOP`
+with its check kept, costing 48 ms against C's 36–48. With the loop's trip count proved, the
+add is plain, gcc folds the loop, and all three languages finish in 0 ms:
+`karat` 0 ms, `gcc -O2` 0 ms, `rustc -O` 0 ms. That is a 48 ms → 0 ms change bought by a
+compile-time proof and nothing else; it also shows what the flip side of a kept check really is
+— not a 3% tax, but the loss of every optimisation that needs "this arithmetic is defined".
+
+**What is not claimed.** Recursion is not in this table. `fib(n)` compiled from Karat and
+`fib(n)` written by hand in C are both `-O2` input to the same gcc, and gcc's inliner treats
+the two source shapes so differently — 12× on `fib(42)`, in Karat's favour — that comparing
+them would be a claim about brace placement, not about Karat. The loop above is the
+measurement where the four sources really are the same program. **Karat does not beat `-O2` C,
+C++, or Rust on peak speed, and no language with the same algorithm and the same optimiser
+can.** What § 8 removes is the *reason* Karat used to be slower than C: the safety tax is now
+paid once, in the proof, at compile time, instead of once per operation at run time.
+
+**Toolchain cost** — the axis where the numbers are not close:
+
+| | compile a 30-line program | from scratch | toolchain size |
+|---|---|---|---|
+| `karat build` | 0.44–0.67 s (0.054 s with `--emit c`) | same (no bootstrap) | `karat.exe` 839 KB, 0 dependencies |
+| `gcc -O2` | 0.62 s | — | ~1 GB toolchain |
+| `g++ -O2` | 0.75 s | — | same tree |
+| `cargo build --release` | — | 3.5 s for a 12-line crate | ~1.4 GB toolchain |
+
+`karat build`'s wall time is `cc`'s wall time plus ~50 ms; the tool itself has nothing to
+bootstrap and no dependency graph to resolve.
+
+**Equivalence.** `karat build examples/cli-demo && examples/cli-demo/target/c/cli-demo.exe`
+prints the same 32 lines as `karat run examples/cli-demo`, byte for byte, except the three
+timing numbers inside the text (`fib(25)` = 0 ms native vs 289 ms interpreted; the 5M loop =
+0 ms vs 950 ms). Output equality is the regression test the backend is held to; the timings are
+what change.
+
+Binary sizes: `cli-demo.exe` 265 KB, plain C 138 KB, C++ 255 KB, Rust 120 KB. A Karat exe is the
+size of a C++ one, not a C one, because it carries the checked-arithmetic runtime (still used by
+the operations § 8 could not prove) and a formatter.
+
+## 6. Known limits of this backend
+
+1. Every integer is `int64_t`; `u64` values above `i64::MAX` cannot be represented, and widths
+   narrower than 64 bits are range-checked only by explicit `as` casts.
+2. `match` lowers to an `if`/`else if` chain, not a jump table. Fine for tens of arms, wrong for
+   thousands; a `switch` lowering belongs in the same change as `match` on enums.
+3. Strings leak. There is no arena, and `krt_str_concat` calls `malloc` per concatenation.
+   `#[no_alloc]` is a `check` claim, not yet a backend constraint.
+4. The runtime is a string constant inside `cgen.rs`; it is compiled into every exe, which is
+   why a hello-world is 260 KB. Deduplicating it is a link-time concern the toolchain does not
+   have yet.
+5. `karat build` reads contracts as *optimisation assumptions*, not as obligations. `req` and
+   `invariant` are parsed and may be used to narrow an interval (§ 8); `ens` and `decreases` are
+   still dropped. `check` does not verify them and `prove` still reports `inventory`, so a
+   contract that is false makes the emitted program wrong rather than rejected — the trust
+   boundary is stated in § 8.4 and is the reason this is a documented assumption and not a
+   hidden one.
+6. The range analysis is per function, flow-sensitive, and does not run across calls: a value
+   returned by another function is `TOP` unless the callee's `ens` says otherwise (it cannot,
+   today). Loops need an explicit `invariant` to keep a useful interval; without one the body
+   is analysed with everything the body assigns widened to `TOP`, and the checks stay.
+7. A side effect inside a `println!` argument interleaves differently in the two runtimes. In
+   `run` the prefix is written first, so `println!("shadow {}", f())` where `f` prints yields
+   `shadow inner 5`; compiled, the argument is evaluated first, so the same line yields
+   `inner 5` then `shadow 1`. Both are defensible; they are not the same, and only the
+   `cli-demo` shape (no side effects in argument position) is claimed byte-identical.
+8. A `gpu_run` kernel is emitted unchecked and unproved (§ 9). Every check `12 § 8` removed from
+   the host program is *absent* on the device, where there is no trap to keep. A kernel whose
+   arithmetic overflows wraps there and wraps differently from the interpreter.
+9. `par_run` and `gpu_run` return the sum of the chunk results, so a per-chunk `%` inside `work`
+   makes the parallel answer a different number from the sequential one. That is arithmetic, not
+   a defect: the reduction is `i64` addition and the chunk function is the program's own.
+10. The thread count comes from `cores()`, never from a constant, and a thread the OS refuses has
+    its slice run inline by the calling thread — a failed `CreateThread` costs parallelism, not
+    correctness. A chunk count whose bound array cannot be expressed (`16 * chunks` bytes) is
+    refused at run time instead of being truncated; there is no other ceiling. On the device the
+    full chunk count is launched as one grid first, and a grid the driver refuses is retried at
+    `CL_DEVICE_MAX_WORK_ITEM_SIZES` with the kernel's stride covering the rest.
+
+## 7. Stages 0 and 1 of self-hosting: a lexer and an item grammar written in Karat
+
+`bootstrap/lexer/src/main.krt` (376 lines) is the first compiler stage that is Karat source
+rather than Rust. `karat build bootstrap/lexer` turns it into `bootstrap/lexer/target/c/lexer.exe`
+(271 KB), and that executable reads a `.krt` file and prints the same census `karat tokens`
+prints:
+
+```
+$ bootstrap/lexer/target/c/lexer.exe examples/gui-demo/src/main.krt
+tokens  1300  idents  429  ints  170  floats  7  strings  15  punct  679
+examples/gui-demo/src/main.krt: 113 line(s), lexed in 1 ms
+```
+
+**The gate is a differential test, not a smoke test.** `pwsh bootstrap/diff.ps1` builds the
+crate, runs both front ends over every `.krt` file under `examples/`, `vendor/` and `bootstrap/`,
+and requires the two census lines to be equal — 19 files, 18,250 tokens, 0 mismatches. If the
+Karat lexer and the Rust lexer ever disagree, that script exits 1 and names the file.
+
+| source | tokens | idents | ints | floats | strings | punct |
+|---|---:|---:|---:|---:|---:|---:|
+| `bootstrap/lexer/src/main.krt` | 2,015 | 770 | 164 | 0 | 9 | 1,072 |
+| `examples/cli-demo/src/main.krt` | 735 | 262 | 38 | 1 | 39 | 395 |
+| `examples/gpu-kernel/src/main.krt` | 391 | 167 | 6 | 5 | 0 | 213 |
+| `examples/gui-app/src/main.krt` | 383 | 142 | 34 | 2 | 3 | 202 |
+| `examples/gui-demo/src/main.krt` | 1,300 | 429 | 170 | 7 | 15 | 679 |
+| `examples/hello-os/src/main.krt` | 538 | 218 | 10 | 0 | 9 | 301 |
+| `examples/net-service/src/main.krt` | 422 | 169 | 10 | 0 | 1 | 242 |
+| `vendor/core/src/lib.krt` | 141 | 63 | 1 | 0 | 0 | 77 |
+| `vendor/net/src/lib.krt` | 288 | 123 | 0 | 0 | 3 | 162 |
+| `vendor/ui/src/lib.krt` | 320 | 155 | 5 | 0 | 0 | 160 |
+
+Cost: `karat build` on this crate is ~0.7 s (C emitted and linked), the lex itself is 1 ms for a
+113-line file, and a cold process start plus read plus lex plus print is ~47 ms per run in a
+200-run loop (`karat tokens`, which additionally parses, is ~109 ms per run in the same loop —
+most of that difference is process start, not lexical work).
+
+**Three findings the diff produced, each now a language fact rather than a lexer quirk.**
+
+1. `'` is punctuation. The Rust front end has no `Char` token, so `'x'` is three tokens; the
+   first version of this lexer read a char literal and was 20 tokens off on `cli-demo`. The
+   language has no char literal, both lexers agree, and `01` is the place that would change if
+   one is ever added.
+2. `len(str)` is bytes, in both runtimes. It was characters in the interpreter and `strlen` in
+   C; a `───` string literal made the two lexers disagree by one punctuation mark.
+3. A type suffix belongs to the literal on every radix: `0xff5f57u32` is one token, and the
+   binary/hex/octal paths were returning before the suffix loop ran. Found by bisecting
+   `gui-app` line by line against `karat tokens`.
+
+### 7.1 Stage 1: the item census, and the gate that compares two parsers
+
+`bootstrap/lexer/src/shape.krt` (490 lines, same crate, merged by `Manifest::sources`) is the
+second stage: it turns bytes into the *item census* a front end has after parsing — one line per
+top-level item, `kind name line`, in source order, where `kind` is one of `fn`, `struct`, `impl`,
+`const`.
+
+```
+$ karat shape bootstrap/lexer/src/main.krt      # the Rust front end's census
+fn is_space 23
+fn is_digit 27
+struct Census 51
+impl Census 60
+fn self_test 292
+fn main 334
+items 10
+$ bootstrap/lexer/target/c/lexer.exe --shape bootstrap/lexer/src/main.krt   # same ten lines
+```
+
+`pwsh bootstrap/shape.ps1` is the gate: it builds the crate with `karat build`, runs both front
+ends over the same 19 files, and requires the two censuses to be equal line for line — **143
+items across 19 files, 0 mismatches**, with 1 declaration form (`enum`/`trait`/`extern`/
+`macro_rules!`) counted outside the census because neither side lowers it yet. A disagreement
+prints the file, the first differing line, and both versions of it.
+
+Both sides implement the same grammar, and the shapes that make that non-trivial are the ones
+the diff exercised: `req { .. }`/`ens { .. }` clauses come *before* a function body, so the body
+is the first `{` that is not a clause; `impl<'a> Foo` names its type, not its lifetime;
+`>>` counts as two closers so `Vec<Vec<T>>` cannot leave a depth at one; attributes nest and are
+not items. Item bodies are skipped by brace balance, not parsed — this is an item census, not a
+check.
+
+Two language facts came out of writing it, both now in the toolchain:
+
+1. **`substr(s, from, to)`** — byte offsets, clamped, `01 § 14`. A front end that reports a name
+   needs the bytes it saw, and there was no way to get them: `byte_at` reads one byte and
+   `split` needs a separator. It is the one builtin added *for* self-hosting rather than for a
+   demo (`§ 2`).
+2. **`len(str)` really is bytes now.** The interpreter counted characters while the `c` backend
+   used `strlen`, which the lexer diff had already flagged (`§ 7`, finding 2). Stage 1 could not
+   be made to agree on a file containing `—` until the interpreter was fixed rather than the
+   test.
+
+**What this does not prove.** A lexer and an item grammar are the smallest stages that can be
+self-hosted; the parser proper needs `enum` and generics lowered, the checker needs a symbol
+table and `Vec<..>`-shaped storage, and `cgen` has neither (`§ 6`, `§ 8.8`). "Karat compiles
+Karat" is true today through *items*, and stops at item bodies. The next step is `enum` lowering
+in `cgen.rs`; until then `bootstrap/` is the honest measure of the gap, not a claim that the gap
+is closed.
+
+## 8. Proving the overflow away instead of checking for it
+
+Karat's integers are checked (§ 3), and the expensive way to keep that promise is to test every
+operation at run time. This section is the cheap way: **walk the tightrope precisely instead of
+pausing to check whether you are still on it.** If the compiler can *prove* that an operation's
+result fits in `i64` for every input the program can supply, the operation is emitted as plain
+C — `a + b`, `a * b` — and there is nothing left to test. If it cannot, the check stays. Both
+outcomes are correct; only one of them costs cycles, so the design goal is to make the second
+outcome rare, and to make the first outcome *sound*, never merely plausible.
+
+### 8.1 The domain
+
+Intervals over `i128`, so that a transfer function can compute `lo + hi` of two `i64` values
+without itself overflowing: `struct Rg { lo: i128, hi: i128 }`. `Rg::TOP` is
+`[i64::MIN, i64::MAX]` — the entire representable range — and it means *nothing is known*.
+
+`TOP` is deliberately **not** a proof that a value fits: it fits by definition, and that is
+exactly the trap. `fits_i64` returns false for `TOP`, which is the difference between eliding a
+check and deleting one. (The first version of this code got that wrong, and a probe that
+doubled `9_000_000_000_000_000_000` wrapped silently instead of trapping. It is now the third
+line of `fits_i64`.)
+
+Transfer functions, all total and all widening to `TOP` on overflow rather than panicking:
+
+| operation | result interval |
+|---|---|
+| `a + b` | `[a.lo + b.lo, a.hi + b.hi]`, then `clamp` |
+| `a - b` | `[a.lo - b.hi, a.hi - b.lo]`, then `clamp` |
+| `a * b` | the min/max of the four corner products, then `clamp` |
+| `a / c` (`c` a known non-zero constant) | truncating division of the two endpoints, exact: it is monotone for `c > 0` and antitone for `c < 0`, so no widening is needed |
+| `a % c` (`c > 0`) | `[-m, m]` with `m = min(|a|, c - 1)` — a residue cannot exceed its dividend |
+| `x as uN` / `x as iN` | the operand intersected with the target's range |
+| `min(a, b)`, `max(a, b)`, `len(s) >= 0`, `abs(a)` | the obvious, with `abs` widened for `MIN` |
+| `x << n`, `x >> n` | `TOP` — and that is not a loss: a shift is defined as wrapping, so it never needs a check and is emitted exactly (`§ 8.6`, item 5) |
+| `x & y` (`y >= 0`) | `[0, y.hi]` — a mask clears every bit above its top bit, so `x & 0x7FFFFFFF` is in `[0, 0x7FFFFFFF]` whatever `x` is. This is the rule that makes the round *after* a mask provable, and it is why `examples/accel`'s three mask rounds cost 1 kept check instead of 5 |
+| `x & y` (no non-negative side) | `TOP` — and emitted as a plain C operator, because bitwise arithmetic cannot overflow |
+| anything else — a call, an index, `parse_i64` | `TOP` |
+
+### 8.2 The environment and the assume rules
+
+The analysis carries one map, `env: name → Rg`, keyed by **source** name (the emitter renames
+locals to `x_6`, and the analysis must not have to know that). A block records the names it
+declared and restores the outer intervals when it ends, so `{ let x = 5; }` cannot leak a bound
+onto an outer `x` — that shape has its own probe, and shadowing is where a naive analysis
+produces a wrong program rather than a slow one.
+
+`assume(cond, truth, env)` narrows the environment it is *given* by the condition, and it is the
+only place a branch teaches the analysis anything. The operands are read in that same
+environment: `y < n` is narrowed with the `n` of the candidate state, never with the emitter's
+current `n`. (Reading the emitter's map here was a real bug — a stale `[5, 5]` for `n` could
+justify `y <= 4` in a state where `n` was `[0, 1000]` — and the audit of § 8.6 is what found it.)
+
+- `a < b`, `a <= b`, `a > b`, `a >= b`, `a == b`, `a != b` on tracked locals or constants;
+- `c1 && c2` applies both with `truth`, and with `!truth` applies the disjunction of the two
+  negations (held as `join`, so it only ever loses precision);
+- `!c` flips; anything else changes nothing.
+
+A refinement that comes out *empty* is not a refinement: `meet` widens to `TOP`, so the
+narrowing paths use a local intersection that **keeps what was known** instead. An empty
+intersection means the branch cannot happen, not that the name is unbounded, and answering
+`TOP` there throws away a sound bound and keeps a check in every loop that exits by failing its
+own test.
+
+`if`/`else` are analysed as two branches from `assume(true)` and `assume(false)` of the
+condition, and the merge is `join_env`: per-name union of intervals, `TOP` when a name exists on
+one side only. Union is the correct merge — it is what makes the analysis sound in the presence
+of a path that did not run. `match` merges the same way, arm by arm; a plain assignment rebinds
+the written name to the interval of its right-hand side; and a write the walk cannot follow —
+`x.f = …`, `a[i] = …`, anything whose base is not a plain local — widens the name it is rooted
+at to `TOP`. Every one of those three rules is a place where the first implementation was
+silently *stale* instead, and every one of them is now a probe in `tests/proofs.ps1`.
+
+### 8.3 Loops: widening, narrowing, and the trip count
+
+A `while` body's entry state cannot be computed from the test alone, so:
+
+1. assume the test true and every `invariant { … }` expression true (this is the *only* use
+   karat makes of a contract, and § 8.4 is honest about what that costs);
+2. analyse the body without emitting, then re-enter with the join of the entry state and the
+   body's exit state — twelve rounds of this fixed point, `join` only, so the sequence is
+   monotone;
+3. at round six, widen: a name whose upper bound moved gets `i64::MAX` as its upper bound and
+   keeps its lower one (and symmetrically for a lower bound that moved). Widening **the side
+   that moved** instead of both is what leaves a counter's floor intact, and the floor is what
+   the trip count needs;
+4. **narrow**: from the widened state, run up to eight more rounds of
+   `e' = e ∩ F(e)` (the body transfer, then the test's own assumption). `F` is monotone, so an
+   intersection with one more round of an invariant is still an invariant — this is the textbook
+   descending iteration, and it is what recovers a bound the widening gave up on.
+   `x = (x * 3) % 1000000007` grows by 3× per round and loses its ceiling at round six; one
+   descending round gets `|x| ≤ 1000000006` back from the residue rule alone, which is the
+   difference between `krt_mul` and `*` in the emitted loop;
+5. emit the body under that state, and emit the code after the loop under the test *false*;
+6. if the body contains `break`, `continue` or `return`, every name the body assigns is widened
+   to `TOP` on the way out — a path that skips the test has not earned the test's conclusion.
+
+**The trip-count rule.** A fixed point of the body can never bound an accumulator: `acc += i`
+grows every round, so it ends at `TOP` however many rounds are run. The trip count can. If the
+body contains a counter `c` that
+
+- is written exactly once, at a place the iteration always reaches (`c = c + k` or `c += k` for a
+  positive constant `k`), and
+- has a finite interval `[lo, hi]` at the loop head, and the body has no `continue` that belongs
+  to this loop (a `continue` can skip the increment, and then the head can be visited more times
+  than the interval allows),
+
+then the head is visited at most `n = (hi - lo) / k + 1` times. With that, an accumulator `a`
+written once per iteration as `a = a + e`, where `e` reads nothing the body writes except the
+counters, satisfies
+
+  `a ∈ [a₀.lo + n·e.lo, a₀.hi + n·e.hi]`  (each side only when it moves — `e.lo < 0`, `e.hi > 0`)
+
+with `a₀` the value at loop entry, and `n·e` computed in `i128` with `checked_mul`: an
+overflowing product means *no bound*, not a wrapped one. `break` and `return` are fine — they
+only cut the trip count short. `i = i + 1` inside the loop does **not** make `i` its own
+accumulator; counters are excluded, or the rule would be circular.
+
+The consequence is a rule a Karat programmer can rely on: **a loop that should be check-free
+keeps a useful interval through the back edge by itself.** `i = i + 1` under `i < n` no longer
+needs an `invariant` to stay finite; `acc += i` needs no invariant to be bounded either. What an
+`invariant` still buys is the relational fact the interval domain cannot discover on its own —
+`0 <= i && i <= n` on a body that also writes `i` in ways the test does not describe.
+
+```
+$ KARAT_RG_TRACE=1 karat build examples/cli-demo --emit c
+rg head: [("acc", Rg { lo: 0, hi: 24999955000008 }), ("i", Rg { lo: 0, hi: 4999999 }), …]
+```
+
+`acc`'s ceiling is `5,000,000 × 4,999,999`: the trip count times the largest addend, which is
+exactly the bound that lets the 100M iteration of § 5 collapse.
+
+`KARAT_RG_TRACE=1` prints the invariant the analysis settled on at each loop head. It is the only
+window into the proof, and it exists so that a claim in this section can be checked against the
+compiler's actual answer instead of being taken on faith.
+
+`for x in a..=b` needs none of this: the induction variable is set to `[lo(a), hi(b)]` at the top
+of the body, and the bounds are evaluated once, which is why `for` loops in the examples are
+uniformly check-free.
+
+### 8.4 The one decision point
+Every integer operation funnels through `fn int_op(&mut self, op, ra, rb, l, r)` — binary
+operators and compound assignments alike. It computes the result interval; if that interval
+`fits_i64`, it returns the plain C operator and increments `proved`; otherwise it returns the
+`krt_*` call and increments `kept`. `/` and `%` have two extra obligations: the divisor's
+interval must exclude `0`, and the pair `(i64::MIN, -1)` must be impossible. Only then does the
+plain operator appear.
+
+`karat build` and `karat build --emit c` report the tally:
+
+```
+arithmetic: 12 op(s) proved in range, 6 check(s) kept · index: 0 proved, 0 kept, 0 assumed
+(docs/12 § 8, § 8.7)
+```
+
+The `index` half is § 8.7's tally, and it appears on every build because a build that proves no
+bounds should say so rather than stay silent.
+
+The number is a receipt: it says how much of the program's safety moved from run time to compile
+time, per program, and it moves when the analysis or the source changes. Current receipts:
+`examples/cli-demo` 12 proved / 6 kept · 0 index, `bootstrap/lexer` 23 / 31 · 0 index, `examples/index` 1 / 7 · 5 index proved / 1 kept / 1 assumed, the § 5 loop 4 / 0, the
+§ 5 accumulation loop 6 / 1, `examples/accel` 10 / 1 (the one kept check is the sum accumulator,
+which grows with the chunk bounds; the device copy of the same function has no checks at all —
+§ 9).
+
+**What is trusted.** `req` and `invariant` are taken as true. Neither `check` nor `build` proves
+them, so a *false* contract makes the emitted program wrong — this is the trust boundary of the
+optimisation, and it is the same boundary `prove` already lives inside. The alternative, running
+the prover on every build, is the right end state and is not this milestone. Until then: a
+contract in Karat is an assertion that the compiler may *use*, not one it has *checked*, and the
+programmer who writes a false one gets a faster wrong program rather than a diagnostic.
+
+### 8.5 What it does not do
+
+Interprocedural. `fib(n - 1)` returns `TOP`. No path-sensitivity beyond what `assume` encodes,
+no relational facts (`i < n` is not remembered as a relation, only as two bounds), no `ens` as a
+postcondition, no `assert` as a narrowing point, and no proof across `break` beyond dropping to
+`TOP`. Each of those is a place where a later pass can raise `proved` without touching
+`int_op`, because the emitter's contract — *emit the plain operator only when `fits_i64` holds*
+— is the only thing that has to stay true.
+
+### 8.6 How this was checked: the fourth gate
+
+Not by reading the diff, and not by trusting the analysis to audit itself. Section 8 is checked
+by `pwsh tests/proofs.ps1 [-Fuzz 60] [-Seed 20261220]`, a fourth repository gate that holds the
+analysis to a second opinion:
+
+**A. Every crate the backend accepts, rebuilt with `-ftrapv`.** `gcc -O2 -ftrapv` traps on every
+signed overflow, including the ones this analysis claimed away. So the emitted C of
+`examples/cli-demo` and `bootstrap/lexer` is compiled that way and run: if a single elided check
+was load-bearing, the process dies where the shipped binary would have wrapped. The output is
+also diffed against `karat run`, timings normalised, and the lexer is put through the § 7 census
+under `-ftrapv` as well — 11 files, 0 mismatches. (UBSan would be the sharper tool; this
+mingw-w64 has no `libubsan`, so `-ftrapv` is the available witness. Division is not covered by
+it, which is why § C exists.)
+
+**B. Random programs, interpreted and compiled.** 60 generated programs, four of five of them
+started at magnitudes one step from the `i64` edge (`4611686018427387904`,
+`-9223372036854775807`, `3037000499`, …), in eight shapes: plain assignment, `if`/`else`,
+`while` with an invariant, `for`, `(v*k) % m`, a shadowed block, a `while` left by `break`, and a
+narrowing `as u8` / `as i32`. The rule is: both runtimes print the same thing, or both fail.
+"Interpreter said overflow, binary said a number" is exactly the bug this catches.
+
+**C. Named shapes.** Thirty-eight cases, one per rule the analysis claims, each declared `trap`
+or `agree`: seven trap cases (`9e18+9e18`, `4e9*4e9`, zero divisor twice, a doubling loop under an
+invariant, a doubling loop driven by a parameter inside a function, and an add that overflows
+only on its second write); eight edge values (`MAX-1+1` allowed and one
+more step not, `MIN/-1`, `(-2^62)*2`, a negative divisor, `MIN % -1`, two narrowing casts);
+eight shapes (`if`/`else` join, block shadowing, `break`, `for`, invariant, tight bound, nested
+loops, `continue`); seven for the trip-count rule of § 8.3 — the two that must be proved (`s += i`
+up and down) and the five places the rule must refuse (a huge addend, an addend that reads
+something the body writes, a counter written twice, `s = s + s`, a start one step from `MAX`);
+five for the operators `-ftrapv` cannot watch (`1 << 63`, `1 << 70`, `-8 >> 65`, `-MIN`,
+`abs(MIN)`, which wrap in both runtimes and are undefined in C); and three for the mask rule of
+§ 8.1 — arithmetic after `a & 1023` must agree, `& -1` must **not** be proved (it is a no-op, and
+`keep + keep` on `MAX` has to trap), and a 32-bit mask must keep the result inside 32 bits.
+Every case is also rebuilt with `-ftrapv`: if that traps where the shipped binary printed a
+number, the case fails.
+
+**The gate has caught five real miscompiles, all of them silent:**
+
+1. a plain `x = …` never rebound the analysed name, so every interval downstream was stale.
+   `v = 9e18; v = v + v;` was "proved" from `v`'s old bound and wrapped silently;
+2. `match` leaked the interval of its last arm into the environment after the `match`, so an arm
+   that widened a name left a stale narrow bound behind it;
+3. `krt_div` / `krt_rem` checked only for a zero divisor. `i64::MIN / -1` is the one quotient
+   `i64` cannot hold, gcc lowers `a / -1` to a negation, and it wrapped instead of trapping —
+   a *runtime* bug, not an analysis bug, found because C's own `-ftrapv` build trapped there;
+4. `assume` read the emitter's current environment instead of the candidate one it was refining
+   (§ 8.2), which let a stale operand justify a bound in a state where that operand was wider;
+5. `<<` was emitted raw. § 2 says a shift masks its count to 63 (it is `wrapping_shl`), and C
+   says a shift whose count or result is out of range is *undefined* — so `1 << 70` printed `0`
+   from the binary and `64` from `karat run`, and no sanitizer covers shifts, which is why this
+   one was invisible to A and B until C named it. It is now `((int64_t)((uint64_t)a << (b & 63)))`;
+   unary `-` and `abs` got the same treatment (`0 - (uint64_t)x`), because `-INT64_MIN` was
+   equally undefined and only agreed with the interpreter by accident.
+
+Each one is now a named case in § C, and each one would have shipped a program that printed a
+wrong number instead of trapping. That is the argument for the gate: the analysis is 1,000 lines
+of monotone maps, every rule in it is plausible, and plausibility is not a proof. Current state:
+**137 comparisons, 0 failures** at `-Fuzz 60` (117 at `-Fuzz 40`), plus the other three gates unchanged (`check examples vendor
+--deny-warnings` 11 crates / 0 warnings; `tests/run.ps1` 6 fixtures; `bootstrap/diff.ps1` 12
+files / 7,296 tokens / 0 mismatches).
+
+What the gate does *not* prove: that every elided check is safe on paths no test exercised. It
+proves that on the paths it *did* exercise — every line of two real crates, 60 random programs
+built from the shapes that break analysers, the six accelerator shapes, four index reads and three index writes — an independent opinion agrees
+with ours. The undecided residue is stated in § 8.5.
+
+### 8.7 Index bounds: the second obligation
+
+Overflow is not the only check a compiler can prove away. `a[i]` is the other one, and in Rust
+it is the one you actually pay for: every slice access is a branch until the optimiser can rule
+it out. This backend discharges it the same way it discharges `+` — one decision point, a proof
+where there is one, a branch where there is not, and a count printed either way.
+
+**What is lowered.** `a[i]` where `a` is a fixed array of `i64`. The array is `krt_arr
+{ const void* p; int64_t n; }`, built from a literal, and its length is *static*: the language
+has no growable array in this backend, so nothing can change `n` after the `let`. Reading is
+`krt_get_i64(a, i)` — one branch, and a message that names both numbers:
+
+```
+error[E-0700]: index 3 is out of bounds for length 3
+```
+
+Writing is `a[i] = v`, and it is the *same* decision on the other side: a plain store when
+`0 <= i < n` is proved, `krt_set_i64(a, i, v)` when it is not, with the same code, the same
+sentence and the same exit status 70. A store changes an element and never the length, so it does
+not disturb the premise the proof rests on — which is why the array is writable and `n` is not.
+`a[i] += v` is a read at the same decision point followed by a write at it.
+
+The one thing the representation does not give is an lvalue in C: `p` is `const void*`, so a
+store is emitted as a statement (`(*((int64_t*)(uintptr_t)(a).p + (i))) = v;`) rather than as
+something `=` can be applied to by the host emitter. The buffer itself is *not* const — the
+literal is an ordinary `(int64_t[]){…}` object — so casting the constness off at the one place
+that writes is defined behaviour, not a lie told to the compiler.
+
+**What the analysis proves.** `0 <= i < len`, in the same interval domain as § 8.1. The length
+is known in two shapes only: an array literal, and a binding whose initialiser was one
+(`let ys = xs` carries it; `let ys = f()` does not). The length map is keyed by the *declared* C
+name, so a shadowed binding cannot inherit its neighbour's length, and an assignment to the
+name drops the entry — a rebind the walk cannot follow is a length it will not claim.
+
+The canonical case therefore works with no new theory at all: `for i in 0..len(xs) { xs[i] }`
+knows `i ∈ [0, len)`, which is the trip count § 8.3 already computes, and `len(xs)` on a known
+array is a constant. `examples/index` sums one array three ways and prints the receipt:
+
+```
+arithmetic: 1 op(s) proved in range, 7 check(s) kept · index: 5 proved, 1 kept, 1 assumed
+```
+
+**The assume half.** When the lower bound is proved and the upper bound is not — the common
+case for an index that came from anywhere but a counted loop — the check stays, but the fact
+that was established does not get thrown away:
+
+```c
+(krt_assume((i) >= 0), krt_get_i64(t, i))
+```
+
+`krt_assume(c)` is `((c) ? (void)0 : (__builtin_unreachable(), (void)0))`. It is the one place
+this backend hands a proof to gcc's optimiser instead of consuming it, and it is why § 8.4's
+tally has a third column: a proof the optimiser cannot see is a proof that buys nothing. The
+risk is stated there and it is unchanged — the fact being asserted is one the analysis
+established, and the analysis trusts `req`.
+
+**Why the length cannot move.** A bounds proof is only as good as the premise that `len` did not
+change between the proof and the access. In this backend the premise is structural rather than
+proven: `n` is written once at construction, the buffer's *address* never changes, and the
+operations that would move the length (`.push`, `.pop`, `.clear`) are refused by name (§ 4). The
+interpreter does have them, so a program that grows an array is legal under `karat run` and
+refused by `karat build` — a refusal with a line, which is the documented difference between the
+two engines, not a silent divergence. Note the asymmetry and why it is the right one: writing
+`a[i]` is allowed because it cannot change `n`; growing is refused because it can.
+
+What that rule is *not*: a borrow checker. A real one would let the proof survive a mutable
+borrow, because it could say "this slice is exclusively yours until the loop ends"; with no
+aliasing model, the honest move is to keep the *length* out of the language surface of the emitted
+backend and refuse the rest. When a length-mutating API enters the subset, the index proof has to
+become conditional on a borrow fact first, and this section is where that argument gets written.
+
+**Checked by.** `tests/proofs.ps1` section D, which asserts on the *emitted C* rather than on
+output, because "it printed 36" cannot tell a plain load from a checked one: a proved access must
+contain no `krt_get_i64`, a kept access must contain one, a kept access with a proved lower bound
+must contain `krt_assume`, a proved store must contain no `krt_set_i64`, and an out-of-range index
+— read or written — must exit `70` in both engines with `E-0700` on stderr: the same code, the
+same sentence, the same status, because a harness that reads `$?` must not be able to tell which
+engine it ran (`11 § 3`, `08 § Bands`). Plus the whole `examples/index` crate, rebuilt under
+`-ftrapv` and diffed against `karat run` by section A like every other crate.
+
+### 8.8 What the compiler still cannot do, and why each one is a line not a promise
+
+The question "is the compiler as strong as the interpreter" deserves a list rather than a claim.
+Three items, all refused **by name with a file and a line**, none of them silently approximated:
+
+| `karat run` accepts | `karat build` says | what it would take |
+|---|---|---|
+| closures (`\|x: i64\| { … }` as a value) | `closures are not implemented by the `c` backend` | a capture list, an environment struct, and one specialised C function per closure. The evaluator captures *by reference* (`Rc<RefCell<…>>`), so the environment has to be a pointer to the outer frame's cells, not a copy — the argument is about aliasing, and it is the same argument § 8.7 defers |
+| `.push`/`.pop`/`.clear` | `push` is not a method the `c` backend implements` | a growable representation, after which `n` is no longer written once, and *every* index proof needs a borrow fact to survive a growth (§ 8.7) |
+| the `ui` module, `asm!`, effect handlers | one line each (`§ 4`) | a Win32 host in the binary, an assembler, a runtime for effects — none of them is a compiler question |
+
+Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
+`i64` (read and written), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
+`continue`, `return`, recursion, methods on structs, `req`/`ens`/`invariant`, and every builtin in
+`11 § 4` — including `rand`, which was missing until the audit that produced this section (it now
+shares the evaluator's xorshift64\* and constant seed, so the same program prints the same four
+numbers from both engines, which is what makes it fuzzable).
+
+Verification is differential, not assertional: section A rebuilds each crate with `gcc -ftrapv`
+and compares the binary against `karat run`, and section D asserts on the emitted C. A feature that
+one engine accepts and the other refuses turns a gate red in the same run — which is how the two
+gaps above stayed visible, and how `rand` and the array store stopped being gaps.
+
+## 9. Every core, and the device when there is one
+
+`karat build` used to spend one core no matter what the machine had. Four names fix that, and
+they are part of the language surface the backend lowers rather than a library:
+
+| call | meaning |
+|---|---|
+| `cores() -> i64` | what the host reports — never a constant (`AGENTS.md` rule 10) |
+| `par_run(lo, hi, chunks, work) -> i64` | `work` over the `chunks` pieces of `[lo, hi)`, summed |
+| `gpu_run(lo, hi, chunks, work) -> i64` | the same, as OpenCL work-items, CPU fallback on any failure |
+| `gpu_device() -> str` | the device the loader picked, or `none (…)` |
+
+`work` is a **path**, not a value: the language has no first-class functions the device could
+carry, so `par_run(0, n, 512, work)` names a function of this crate, resolved at compile time on
+both sides. It must take `(chunk_lo, chunk_hi)` and return `i64`.
+
+`chunks` is the caller's number, deliberately. The split is `lo + (hi - lo) * i / chunks` in
+128-bit arithmetic, computed by the *same* expression in the interpreter, in the thread runtime
+and on the host side of the GPU dispatch, so the decomposition is a property of the program and
+not of the machine it ran on. That is what makes the three columns below comparable numbers
+instead of three different experiments — and what lets `karat run` and the compiled binary agree
+byte for byte on a crate that uses all of it.
+
+**`par_run`.** `krt_par_run` takes `min(cores, chunks)` threads, gives each a contiguous run of
+chunks, and adds the results as `u64` (so the sum is a defined wrapping sum, not C's undefined
+signed overflow) before returning it as `i64`. `CreateThread` on Windows, `pthread_create`
+elsewhere. No atomics, no shared accumulator, no false sharing: each thread owns its slice.
+
+**`gpu_run`.** `opencl_program()` translates the chunk function — and every function it reaches,
+transitively — with the same emitter, in `dev` mode: plain operators (the device has no checks
+and no runtime), `long` instead of `long long` (OpenCL C has no `long long`), and one
+`__kernel` wrapper that maps work-item `g` to `bounds[2g], bounds[2g+1]`. A kernel that recurses
+is refused by name, because OpenCL has no recursion; a kernel that calls `println`, allocates or
+reads the clock is refused by name too. The runtime `dlopen`s `OpenCL.dll`, picks a device in the
+order **GPU → ACCELERATOR → CPU**, builds the program, uploads the pre-computed bounds, launches
+one work-item per chunk, and reads the results back. The kernel takes the chunk count and walks
+`g, g + stride, …` up to it, so one launch covers any chunk count: if the device refuses the full
+width, the runtime retries once with a grid sized to `CL_DEVICE_MAX_WORK_ITEM_SIZES` and the stride
+finishes the rest — the hardware's limit is honoured, not duplicated as a constant, and the answer
+is the same either way because the bounds were computed on the host. Every failure path — no
+library, no device, a rejected build, a failed launch — releases what was created and falls back to
+`krt_par_run`: the device is an accelerator, not a prerequisite, and a program that can run on the
+CPU never fails because a driver was missing. `KARAT_OCL_LOG=1` prints the device compiler's own
+build log, because silent fallback is the right behaviour and the wrong diagnosis.
+
+**Measured** — `examples/accel`, 200,000,000 elements of `mix(i) = ((x*1103515245 + 12345) &
+2147483647)` three times over, `chunks = 4096`, nine runs, medians:
+
+| engine | time | vs one core |
+|---|---|---|
+| `seq` — one core, one loop | 236 ms | 1× |
+| `seq` with `--native` (`-O3 -march=native`) | 227 ms | 1× — the loop is a dependency chain, so there is nothing to vectorise |
+| `par_run` — 12 threads | 47 ms | 5.0× |
+| `gpu_run` — RTX 3060 Laptop, 4096 work-items | 3 ms | **~79×** |
+
+All three print the same 18-digit sum, checked by the program itself and again by the fourth
+gate, which rebuilds every accepted crate under `-ftrapv` and diffs the interpreter against the
+binary. The 5.0× on twelve threads is not a threading defect: this body is three *dependent*
+64-bit multiplies, so each thread is latency-bound and the six physical cores cannot be
+hyper-threaded into twelve times one. Raising `chunks` past `cores` barely moves the number
+(96 chunks: 49 ms, 16,384 chunks: 46 ms), which is the signature of a latency-bound body rather
+than of a scheduling problem. The GPU is where the dependency chain stops mattering —
+3,840 lanes at 4 bytes of state each, and 3 ms is 16× the twelve-thread number. Change the body
+to a division (a Lehmer sequence, which § 2 lowers to a 64-bit divide) and the ratio collapses to
+1×, because a GPU divides 64-bit integers an order of magnitude slower than it multiplies them;
+that is a property of the workload, and a language cannot promise it away.
+
+**The measurement box.** § 5's numbers come from the 4-thread dev box of `AGENTS.md`; these come
+from the laptop this backend was developed on — i7-10750H (6 cores / 12 threads), RTX 3060 Laptop
+via the NVIDIA OpenCL runtime, Intel UHD Graphics also present. `cores()` reports 12, the loader
+picks the discrete GPU.
+
+**What is claimed, and what is not.**
+
+- *CPU.* Every core the host reports is used by `par_run`, and `--native` lets the C compiler
+  vectorise where the loop allows it. `--native` is not the default: `-march=native` produces a
+  binary for *this* CPU, and a default that only runs on the machine that built it is not a
+  default. No SIMD is emitted by `cgen.rs` itself; the vector units are the C compiler's, reached
+  by emitting C it can vectorise.
+- *GPU.* The dispatch, the kernel translation and the fallback are real and measured above. The
+  device values are **not** proved and **not** checked — `12 § 8`'s interval analysis runs on the
+  host program, and the device program is emitted unchecked because OpenCL has no trap to emit.
+  A kernel whose arithmetic overflows on the device returns a wrong number silently; the
+  language's answer is that `req`/`ens` are the obligation, not a runtime check (`03 § 5`).
+- *NPU.* **There is no NPU on this box, so nothing here is measured on one.** What exists is the
+  place it would appear: a device that a driver exposes as `CL_DEVICE_TYPE_ACCELERATOR` is picked
+  by the loader's second tier and would then run exactly this kernel path. Claiming more than
+  that — a vendor runtime, a graph compiler, a quantised path — would be claiming an
+  implementation that does not exist.
+
+Two defects were caught while building this, both of the kind that would have shipped silently:
+the device emitter first wrote `2147483647LL`, which OpenCL C rejects (it has no `long long`), and
+the fallback-trap helper was undeclared in the device program. Either one made `clBuildProgram`
+fail, and a failed build is a *fallback*, so the program printed the right answer, on the CPU,
+while reporting the GPU's name. `KARAT_OCL_LOG=1` exists because of that hour: the fastest wrong
+answer this backend can give is a correct answer from the wrong engine.
+

@@ -1,0 +1,376 @@
+//! lexer: the first compiler stage written in Karat and compiled by Karat.
+//!
+//! This is not a demo of the language. It is stage 0 of self-hosting: `karat build` turns
+//! this file into a native executable, that executable reads `.krt` source, and its census
+//! is diffed against `karat tokens` — the Rust front end's census of the same file.
+//!
+//! What it does: skip whitespace, `//` and nested `/* */`; read strings with escapes; read
+//! decimal/hex/binary/octal numbers with `_` separators, a fraction and an exponent; read
+//! identifiers and keywords; read the multi-character operators the grammar has (`->`, `=>`,
+//! `==`, `!=`, `<=`, `>=`, `&&`, `||`, `+=`, `-=`, `*=`, `/=`, `%=`, `::`, `..`, `..=`, `<<`,
+//! `>>`).
+//!
+//! One finding came out of the diff and is now a language fact: `'` is **punctuation**, not a
+//! char literal. The Rust front end has no `Char` token, so `'x'` is three tokens there; this
+//! lexer agrees with it rather than with the nicer-looking rule. If `01` ever gains a char
+//! literal, both lexers change in the same commit.
+//!
+//! What it does not do: build an AST. That is the next stage, and it needs `enum` lowering in
+//! the `c` backend first (`12 § 6`).
+
+// ---- character classes: bytes, not chars -------------------------------------------
+
+fn is_space(b: i64) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn is_digit(b: i64) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn is_hex(b: i64) -> bool {
+    is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+fn is_alpha(b: i64) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+}
+
+fn is_alnum(b: i64) -> bool {
+    is_alpha(b) || is_digit(b)
+}
+
+fn at(s: str, i: i64) -> i64 {
+    byte_at(s, i)
+}
+
+// ---- the census ---------------------------------------------------------------------
+
+/// One counter per token class. The scan is a method so `self.idents += 1` is a real field
+/// write in the emitted C, not a copy — the same shape `examples/cli-demo`'s `Stats` uses.
+struct Census {
+    idents: i64,
+    ints: i64,
+    floats: i64,
+    strs: i64,
+    puncts: i64,
+    lines: i64,
+}
+
+impl Census {
+    fn new() -> Census {
+        Census { idents: 0, ints: 0, floats: 0, strs: 0, puncts: 0, lines: 1 }
+    }
+
+    fn total(&self) -> i64 {
+        self.idents + self.ints + self.floats + self.strs + self.puncts
+    }
+
+    /// `/* */` nests, because `01 § 15` says it does. Returns the offset past the comment.
+    fn block_comment(&mut self, s: str, start: i64) -> i64 {
+        let n = len(s);
+        let mut i = start + 2;
+        let mut depth = 1;
+        while i < n
+            invariant { depth >= 0 && i >= start }
+            decreases { n - i }
+        {
+            let b = at(s, i);
+            if b == 47 && at(s, i + 1) == 42 {
+                depth += 1;
+                i += 2;
+            } else if b == 42 && at(s, i + 1) == 47 {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return i;
+                }
+            } else {
+                if b == 10 {
+                    self.lines += 1;
+                }
+                i += 1;
+            }
+        }
+        i
+    }
+
+    /// A string literal: escapes consume two bytes, a raw newline ends the token (an
+    /// unterminated string is the parser's diagnostic, not the lexer's).
+    fn string(&mut self, s: str, start: i64) -> i64 {
+        let n = len(s);
+        let mut i = start + 1;
+        while i < n
+            invariant { i >= start + 1 }
+            decreases { n - i }
+        {
+            let b = at(s, i);
+            if b == 92 {
+                i += 2;
+            } else if b == 34 {
+                return i + 1;
+            } else if b == 10 {
+                return i;
+            } else {
+                i += 1;
+            }
+        }
+        i
+    }
+
+
+    /// A number, and the counter it belongs to. `123`, `1_000`, `0xff`, `0b1010`, `0o17`,
+    /// `1.5`, `1e9`, `2.5e-3`, `3.0`, `42i64`.
+    fn number(&mut self, s: str, start: i64) -> i64 {
+        let n = len(s);
+        let mut i = start;
+        let mut float = false;
+        if at(s, i) == 48 && i + 1 < n {
+            let b = at(s, i + 1);
+            if b == 120 || b == 88 {
+                i += 2;
+                while i < n && (is_hex(at(s, i)) || at(s, i) == 95)
+                    invariant { i >= start }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+                self.ints += 1;
+                return self.tail(s, i);
+            }
+            if b == 98 || b == 66 || b == 111 || b == 79 {
+                i += 2;
+                while i < n && (is_digit(at(s, i)) || at(s, i) == 95)
+                    invariant { i >= start }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+                self.ints += 1;
+                return self.tail(s, i);
+            }
+        }
+        while i < n && (is_digit(at(s, i)) || at(s, i) == 95)
+            invariant { i >= start }
+            decreases { n - i }
+        {
+            i += 1;
+        }
+        // A `.` belongs to the number only when a digit follows, so `1..=2` stays an integer.
+        if i < n && at(s, i) == 46 && is_digit(at(s, i + 1)) {
+            float = true;
+            i += 1;
+            while i < n && (is_digit(at(s, i)) || at(s, i) == 95)
+                invariant { i >= start }
+                decreases { n - i }
+            {
+                i += 1;
+            }
+        }
+        // An exponent needs a digit after it, and may carry a sign: `1e9`, `2e-3`, `1E+5`.
+        let e = at(s, i);
+        if e == 101 || e == 69 {
+            let mut j = i + 1;
+            let sgn = at(s, j);
+            if sgn == 43 || sgn == 45 {
+                j += 1;
+            }
+            if is_digit(at(s, j)) {
+                float = true;
+                i = j;
+                while i < n && is_digit(at(s, i))
+                    invariant { i >= start }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+            }
+        }
+        let mut end = self.tail(s, i);
+        if float {
+            self.floats += 1;
+        } else {
+            self.ints += 1;
+        }
+        end
+    }
+
+    /// A type suffix (`u32`, `i64`, `f64`) is part of the literal on every radix path.
+    fn tail(&self, s: str, from: i64) -> i64 {
+        let n = len(s);
+        let mut i = from;
+        while i < n && is_alnum(at(s, i))
+            invariant { i >= from }
+            decreases { n - i }
+        {
+            i += 1;
+        }
+        i
+    }
+
+    /// `..=` is three characters and one token.
+    fn three_char(&self, s: str, i: i64) -> bool {
+        at(s, i) == 46 && at(s, i + 1) == 46 && at(s, i + 2) == 61
+    }
+
+    /// Two characters, one token. `..` must come before any `.`-starting pair in this list,
+    /// and `<<`/`>>` before `<`/`>`.
+    fn two_char(&self, s: str, i: i64) -> bool {
+        let a = at(s, i);
+        let b = at(s, i + 1);
+        (a == 45 && b == 62)
+            || (a == 61 && b == 62)
+            || (a == 61 && b == 61)
+            || (a == 33 && b == 61)
+            || (a == 60 && b == 61)
+            || (a == 62 && b == 61)
+            || (a == 38 && b == 38)
+            || (a == 124 && b == 124)
+            || (a == 43 && b == 61)
+            || (a == 45 && b == 61)
+            || (a == 42 && b == 61)
+            || (a == 47 && b == 61)
+            || (a == 37 && b == 61)
+            || (a == 58 && b == 58)
+            || (a == 46 && b == 46)
+            || (a == 60 && b == 60)
+            || (a == 62 && b == 62)
+    }
+
+    fn scan(&mut self, s: str) {
+        let n = len(s);
+        let mut i = 0;
+        while i < n
+            invariant { i >= 0 }
+            decreases { n - i }
+        {
+            let b = at(s, i);
+            if is_space(b) {
+                if b == 10 {
+                    self.lines += 1;
+                }
+                i += 1;
+            } else if b == 47 && at(s, i + 1) == 47 {
+                while i < n && at(s, i) != 10
+                    invariant { i >= 0 }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+            } else if b == 47 && at(s, i + 1) == 42 {
+                i = self.block_comment(s, i);
+            } else if b == 34 {
+                self.strs += 1;
+                i = self.string(s, i);
+            } else if is_digit(b) {
+                i = self.number(s, i);
+            } else if is_alpha(b) {
+                while i < n && is_alnum(at(s, i))
+                    invariant { i >= 0 }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+                self.idents += 1;
+            } else if self.three_char(s, i) {
+                self.puncts += 1;
+                i += 3;
+            } else if self.two_char(s, i) {
+                self.puncts += 1;
+                i += 2;
+            } else {
+                self.puncts += 1;
+                i += 1;
+            }
+        }
+    }
+}
+
+// ---- the self-test: a sample whose token counts a person can count --------------------
+
+/// Every class in one line. If the lexer drifts, this fails before the diff does.
+fn self_test() {
+    let sample = "fn f(a: i64) -> f64 { 0x1f + 1.5e3 + 7 }  // tail";
+    let mut c = Census::new();
+    c.scan(sample);
+    // fn f a i64 f64
+    assert!(c.idents == 5);
+    // 0x1f and 7
+    assert!(c.ints == 2);
+    // 1.5e3
+    assert!(c.floats == 1);
+    // no string in the sample
+    assert!(c.strs == 0);
+    // ( : ) -> { + + }
+    assert!(c.puncts == 8);
+    assert!(c.total() == 16);
+    assert!(c.lines == 1);
+
+    // A nested block comment is one comment, not two, and the trailing `x` is one token.
+    let mut d = Census::new();
+    d.scan("/* a /* b */ c */ x");
+    assert!(d.total() == 1);
+
+    // `'` is punctuation, not a char literal: `'a'` is three tokens.
+    let mut f = Census::new();
+    f.scan("let x = 'a';");
+    assert!(f.idents == 3);
+    assert!(f.puncts == 4);
+    assert!(f.total() == 7);
+
+    // A UTF-8 string is one token, and `len` is bytes, so the offset arithmetic stays right.
+    let mut g = Census::new();
+    g.scan("const R: str = \"───\";");
+    assert!(g.strs == 1);
+    assert!(g.total() == 7);
+
+    // `1..=2` is three tokens: an integer, a range, an integer.
+    let mut e = Census::new();
+    e.scan("1..=2");
+    assert!(e.ints == 2);
+    assert!(e.puncts == 1);
+}
+
+fn main() {
+    self_test();
+    let a = args();
+    let mut first = "";
+    let mut second = "";
+    let mut given = 0;
+    for x in a {
+        if given == 0 {
+            first = x;
+        } else if given == 1 {
+            second = x;
+        }
+        given += 1;
+    }
+    if given == 0 {
+        println!("usage: lexer <file.krt> | lexer --shape <file.krt>");
+        return;
+    }
+    // Stage 1 (`shape.krt`): the item census, not the token census.
+    if str_eq(first, "--shape") {
+        if given < 2 {
+            println!("usage: lexer --shape <file.krt>");
+            return;
+        }
+        shape(read_file(second));
+        return;
+    }
+    let src = read_file(first);
+    let mut c = Census::new();
+    let t = now_ms();
+    c.scan(src);
+    let ms = now_ms() - t;
+    println!(
+        "tokens  {}  idents  {}  ints  {}  floats  {}  strings  {}  punct  {}",
+        c.total(),
+        c.idents,
+        c.ints,
+        c.floats,
+        c.strs,
+        c.puncts
+    );
+    println!("{}: {} line(s), lexed in {} ms", first, c.lines, ms);
+}

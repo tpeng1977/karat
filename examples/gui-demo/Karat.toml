@@ -1,0 +1,17 @@
+[package]
+name = "gui-demo"
+version = "0.2.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+
+[deps]
+# `ui` is supplied by the runtime as a native module; the crate imports nothing.
+
+[target.x86_64-unknown-linux]
+backend = "llvm"
+
+[target.x86_64-pc-windows-msvc]
+backend = "llvm"

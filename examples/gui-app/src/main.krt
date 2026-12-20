@@ -1,0 +1,56 @@
+//! A window that says hello, on three platforms, with no per-platform code.
+//!
+//! The language does not own the toolkit: `karat-ui` generates typed bindings
+//! for Win32, Cocoa and X11/Wayland from interface files, so the event loop
+//! below is the same everywhere and the trust report names the binding version
+//! that each target used.
+
+use ui::{App, Canvas, Color, Exit, Rect};
+
+const BG: Color = Color::rgb(0x1b, 0x1d, 0x21);
+const FG: Color = Color::rgb(0xf2, 0xf3, 0xf5);
+const MUTED: Color = Color::rgb(0x9a, 0xa0, 0xaa);
+const BAR: Color = Color::rgb(0x30, 0x33, 0x39);
+
+/// Layout is pure and total, so a resize storm cannot panic the window.
+#[total]
+pub fn titlebar(width: u32) -> Rect
+    req { width >= 320 }
+    ens { result.w == width && result.h == 36 }
+{
+    Rect::new(0, 0, width, 36)
+}
+
+#[total]
+pub fn headline(bounds: Rect) -> Rect
+    req { bounds.w >= 320 && bounds.h >= 240 }
+    ens { result.x + result.w <= bounds.x + bounds.w }
+    ens { result.y + result.h <= bounds.y + bounds.h }
+{
+    Rect::new(bounds.x + 24, bounds.y + 96, bounds.w - 48, 96)
+}
+
+fn main() -> Exit {
+    let app = App::new("hello-gui", 720, 470);
+    app.on_draw(|canvas: &mut Canvas| {
+        let bounds = canvas.bounds();
+        canvas.fill(BG);
+        canvas.fill_rect(titlebar(bounds.w), BAR);
+
+        let mut x = 20;
+        for dot in [0xff5f57u32, 0xfebc2e, 0x28c840] {
+            canvas.circle(x, 18, 5, Color::rgb_u24(dot));
+            x += 18;
+        }
+
+        let h = headline(bounds);
+        canvas.text_centered(h, "Hello, World!", 44.0, FG);
+        canvas.text_centered(
+            Rect::new(h.x, h.y + 64, h.w, 24),
+            "x86-64 / aarch64  ·  no libc  ·  bounds checked at compile time",
+            14.0,
+            MUTED,
+        );
+    });
+    app.run()
+}

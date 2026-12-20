@@ -1,0 +1,11 @@
+[package]
+name = "math"
+version = "0.1.0"
+edition = "2027"
+mode = "proved"
+
+[lib]
+crate-type = ["lib"]
+
+[deps]
+# None: `math` is the bottom of the stack, so it depends on nothing but the language.

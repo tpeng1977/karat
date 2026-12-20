@@ -1,0 +1,7 @@
+fn open() {
+    let s = "unterminated
+}
+
+fn close() {
+    if true {
+}

@@ -1,0 +1,490 @@
+//! shape: stage 1 of self-hosting — the item grammar, written in Karat.
+//!
+//! `main.krt` counts tokens. This stage turns the same bytes into the *item census* a compiler
+//! front end has after parsing: one line per top-level item, `<kind> <name> <line>`, in source
+//! order, where `kind` is one of `fn`, `struct`, `impl`, `const` — the four classes the runtime
+//! front end keeps (`tools/karat/src/parse.rs`, `Program::shape`).
+//!
+//! It is diffed against `karat shape` on every `.krt` file in the repository by
+//! `bootstrap/shape.ps1`. That diff is the point: an item census that agrees with the Rust
+//! parser on the repository's own source is the first evidence that a Karat-written front end
+//! could replace it, and a disagreement names the file, the item and the line.
+//!
+//! What it does not do: build an AST, evaluate contracts, or report diagnostics of its own.
+//! Bodies are skipped by brace balance, not parsed. The expression grammar is the next stage.
+//!
+//! `substr` is a builtin for exactly this: a front end that reports a name needs the bytes it
+//! saw. It is bytes, like `byte_at`, and unlike `len` on a string.
+
+// ---- token kinds --------------------------------------------------------------------
+
+const K_EOF = 0;
+const K_IDENT = 1;
+const K_INT = 2;
+const K_FLOAT = 3;
+const K_STR = 4;
+const K_PUNCT = 5;
+
+/// A scanner with one token of lookahead: enough for an item grammar, because every decision
+/// here is made from the current token alone (`fn`, `struct`, `impl`, `const`, `{`, `;`).
+struct Scan {
+    s: str,
+    /// Offset of the byte after the current token.
+    i: i64,
+    /// Offset of the current token's first byte.
+    start: i64,
+    /// 1-based line the current token starts on.
+    at_line: i64,
+    kind: i64,
+    /// Line counter as the scan moves; a token's line is taken from it.
+    lines: i64,
+}
+
+impl Scan {
+    fn new(s: str) -> Scan {
+        Scan { s: s, i: 0, start: 0, at_line: 1, kind: K_EOF, lines: 1 }
+    }
+
+    /// The current token's bytes. Asked for only on an identifier or a punctuator.
+    fn text(&self) -> str {
+        substr(self.s, self.start, self.i)
+    }
+
+    /// Is the current token this identifier? (`fn`, `struct`, `req`, ..)
+    fn is(&self, w: str) -> bool {
+        if self.kind != K_IDENT {
+            return false;
+        }
+        eq_range(self.s, self.start, self.i, w)
+    }
+
+    /// Is the current token this punctuator? (`{`, `;`, `(`, ..)
+    fn is_p(&self, p: str) -> bool {
+        if self.kind != K_PUNCT {
+            return false;
+        }
+        eq_range(self.s, self.start, self.i, p)
+    }
+
+    fn at_eof(&self) -> bool {
+        self.kind == K_EOF
+    }
+
+    /// Skip `/* */` (nested, `01 § 15`), `//` and whitespace, then name the next token.
+    fn advance(&mut self) {
+        let n = len(self.s);
+        let mut go = true;
+        while go
+            invariant { self.i >= 0 }
+            decreases { n + 1 - self.i }
+        {
+            go = false;
+            if self.i >= n {
+                self.kind = K_EOF;
+                self.start = n;
+                self.i = n;
+                self.at_line = self.lines;
+                return;
+            }
+            let b = at(self.s, self.i);
+            if is_space(b) {
+                if b == 10 {
+                    self.lines += 1;
+                }
+                self.i += 1;
+                go = true;
+            } else if b == 47 && at(self.s, self.i + 1) == 47 {
+                while self.i < n && at(self.s, self.i) != 10
+                    invariant { self.i >= 0 }
+                    decreases { n + 1 - self.i }
+                {
+                    self.i += 1;
+                }
+                go = true;
+            } else if b == 47 && at(self.s, self.i + 1) == 42 {
+                let r = skip_block(self.s, self.i);
+                self.i = r.end;
+                self.lines = self.lines + r.lines;
+                go = true;
+            }
+        }
+        self.start = self.i;
+        self.at_line = self.lines;
+        let b = at(self.s, self.i);
+        if b == 34 {
+            self.kind = K_STR;
+            self.i = skip_string(self.s, self.i);
+        } else if is_digit(b) {
+            let r = skip_number(self.s, self.i);
+            if r.frac {
+                self.kind = K_FLOAT;
+            } else {
+                self.kind = K_INT;
+            }
+            self.i = r.end;
+        } else if is_alpha(b) {
+            while self.i < n && is_alnum(at(self.s, self.i))
+                invariant { self.i >= 0 }
+                decreases { n + 1 - self.i }
+            {
+                self.i += 1;
+            }
+            self.kind = K_IDENT;
+        } else if is_three(self.s, self.i) {
+            self.kind = K_PUNCT;
+            self.i += 3;
+        } else if is_two(self.s, self.i) {
+            self.kind = K_PUNCT;
+            self.i += 2;
+        } else {
+            self.kind = K_PUNCT;
+            self.i += 1;
+        }
+    }
+
+    /// Skip one balanced `<open> .. <close>` group, starting at the opener. `>>` counts as two
+    /// closers, so `Vec<Vec<T>>` cannot leave the depth at one.
+    fn skip_balanced(&mut self, o: str, c: str) {
+        self.advance();
+        let mut depth = 1;
+        let mut guard = 0;
+        while !self.at_eof() && depth > 0 && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is_p(o) {
+                depth += 1;
+            } else if self.is_p(">>") {
+                depth -= 2;
+            } else if self.is_p(c) {
+                depth -= 1;
+            }
+            self.advance();
+            guard += 1;
+        }
+    }
+
+    /// A declaration with no body: an enum, a trait, an extern block, a macro. Its name is not
+    /// in the census, so this consumes it whole — which is what keeps the *next* item's line
+    /// right.
+    fn skip_decl(&mut self) {
+        let mut guard = 0;
+        while !self.at_eof() && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is_p(";") {
+                self.advance();
+                return;
+            }
+            if self.is_p("{") {
+                self.skip_balanced("{", "}");
+                if self.is_p(";") {
+                    self.advance();
+                }
+                return;
+            }
+            self.advance();
+            guard += 1;
+        }
+    }
+
+    /// `use`, `mod`, `type`, `static`: everything up to the `;`.
+    fn skip_to_semi(&mut self) {
+        let mut guard = 0;
+        while !self.at_eof() && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is_p(";") {
+                self.advance();
+                return;
+            }
+            self.advance();
+            guard += 1;
+        }
+    }
+
+    /// Everything after a function's name: generics, params, `req`/`ens` clauses, the return
+    /// type, then the body. The body is the first `{` that is not a contract clause — and
+    /// `req { .. }` comes *before* it, which is why the clause keywords are named here rather
+    /// than assumed away.
+    fn skip_fn_rest(&mut self) {
+        if self.is_p("<") {
+            self.skip_balanced("<", ">");
+        }
+        let mut guard = 0;
+        while !self.at_eof() && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is("req") || self.is("ens") || self.is("requires") || self.is("ensures")
+                || self.is("decreases") || self.is("where")
+            {
+                self.advance();
+                if self.is_p("{") {
+                    self.skip_balanced("{", "}");
+                }
+            } else if self.is_p("{") {
+                self.skip_balanced("{", "}");
+                return;
+            } else if self.is_p(";") {
+                self.advance();
+                return;
+            } else if self.is_p("(") {
+                self.skip_balanced("(", ")");
+            } else {
+                self.advance();
+            }
+            guard += 1;
+        }
+    }
+}
+
+// ---- byte helpers the item grammar needs --------------------------------------------
+
+/// `s[a..b]` equals `lit`, byte for byte. No allocation: the comparison a parser makes while
+/// scanning, rather than after slicing.
+fn eq_range(s: str, a: i64, b: i64, lit: str) -> bool {
+    let mut k = 0;
+    while k < 4096 && byte_at(lit, k) != 0
+        invariant { k >= 0 }
+        decreases { 4096 - k }
+    {
+        if a + k >= b {
+            return false;
+        }
+        if byte_at(s, a + k) != byte_at(lit, k) {
+            return false;
+        }
+        k += 1;
+    }
+    a + k == b
+}
+
+/// A whole string equals a literal. `eq_range` on the whole span, so `==` is not needed for
+/// `str` — the language compares bytes, and this is the one place that says so.
+fn str_eq(s: str, lit: str) -> bool {
+    eq_range(s, 0, len(s), lit)
+}
+
+/// A skip that also reports what it found: an offset, and the newlines crossed.
+struct Span {
+    end: i64,
+    lines: i64,
+}
+
+/// A number's end and whether it is a float — the rule `main.krt`'s census applies.
+struct Num {
+    end: i64,
+    frac: bool,
+}
+
+fn skip_number(s: str, start: i64) -> Num {
+    let n = len(s);
+    let mut i = start;
+    let mut frac = false;
+    if at(s, i) == 48 && i + 1 < n {
+        let b = at(s, i + 1);
+        if b == 120 || b == 88 || b == 98 || b == 66 || b == 111 || b == 79 {
+            i += 2;
+            while i < n && (is_alnum(at(s, i)) || at(s, i) == 95)
+                invariant { i >= start }
+                decreases { n + 1 - i }
+            {
+                i += 1;
+            }
+            return Num { end: i, frac: false };
+        }
+    }
+    while i < n && (is_digit(at(s, i)) || at(s, i) == 95)
+        invariant { i >= start }
+        decreases { n + 1 - i }
+    {
+        i += 1;
+    }
+    // A `.` belongs to the number only when a digit follows, so `1..=2` stays an integer.
+    if i < n && at(s, i) == 46 && is_digit(at(s, i + 1)) {
+        frac = true;
+        i += 1;
+        while i < n && (is_digit(at(s, i)) || at(s, i) == 95)
+            invariant { i >= start }
+            decreases { n + 1 - i }
+        {
+            i += 1;
+        }
+    }
+    let e = at(s, i);
+    if e == 101 || e == 69 {
+        let mut j = i + 1;
+        let sgn = at(s, j);
+        if sgn == 43 || sgn == 45 {
+            j += 1;
+        }
+        if is_digit(at(s, j)) {
+            frac = true;
+            i = j;
+            while i < n && is_digit(at(s, i))
+                invariant { i >= start }
+                decreases { n + 1 - i }
+            {
+                i += 1;
+            }
+        }
+    }
+    // A type suffix (`i64`, `f64`, `u32`) belongs to the literal.
+    while i < n && is_alnum(at(s, i))
+        invariant { i >= start }
+        decreases { n + 1 - i }
+    {
+        i += 1;
+    }
+    Num { end: i, frac: frac }
+}
+
+fn skip_block(s: str, start: i64) -> Span {
+    let n = len(s);
+    let mut i = start + 2;
+    let mut depth = 1;
+    let mut lines = 0;
+    while i < n && depth > 0
+        invariant { i >= start + 2 }
+        decreases { n + 1 - i }
+    {
+        let b = at(s, i);
+        if b == 47 && at(s, i + 1) == 42 {
+            depth += 1;
+            i += 2;
+        } else if b == 42 && at(s, i + 1) == 47 {
+            depth -= 1;
+            i += 2;
+        } else {
+            if b == 10 {
+                lines += 1;
+            }
+            i += 1;
+        }
+    }
+    Span { end: i, lines: lines }
+}
+
+fn skip_string(s: str, start: i64) -> i64 {
+    let n = len(s);
+    let mut i = start + 1;
+    while i < n
+        invariant { i >= start + 1 }
+        decreases { n + 1 - i }
+    {
+        let b = at(s, i);
+        if b == 92 {
+            i += 2;
+        } else if b == 34 {
+            return i + 1;
+        } else if b == 10 {
+            return i;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn is_three(s: str, i: i64) -> bool {
+    at(s, i) == 46 && at(s, i + 1) == 46 && at(s, i + 2) == 61
+}
+
+fn is_two(s: str, i: i64) -> bool {
+    let a = at(s, i);
+    let b = at(s, i + 1);
+    (a == 45 && b == 62)
+        || (a == 61 && b == 62)
+        || (a == 61 && b == 61)
+        || (a == 33 && b == 61)
+        || (a == 60 && b == 61)
+        || (a == 62 && b == 61)
+        || (a == 38 && b == 38)
+        || (a == 124 && b == 124)
+        || (a == 43 && b == 61)
+        || (a == 45 && b == 61)
+        || (a == 42 && b == 61)
+        || (a == 47 && b == 61)
+        || (a == 37 && b == 61)
+        || (a == 58 && b == 58)
+        || (a == 46 && b == 46)
+        || (a == 60 && b == 60)
+        || (a == 62 && b == 62)
+}
+
+/// Print the census of one source text: `kind name line` per item, then `items <n>`.
+fn shape(src: str) {
+    let mut sc = Scan::new(src);
+    sc.advance();
+    let mut seen = 0;
+    let n = len(src);
+    while !sc.at_eof()
+        invariant { seen >= 0 }
+        decreases { n + 1 - sc.i }
+    {
+        if sc.is_p("#") {
+            // `#[total]`, `#![safety]`: an attribute is not an item, and `[..]` may nest.
+            sc.advance();
+            if sc.is_p("!") {
+                sc.advance();
+            }
+            if sc.is_p("[") {
+                sc.skip_balanced("[", "]");
+            }
+        } else if sc.is("pub") {
+            sc.advance();
+        } else if sc.is("fn") {
+            let line = sc.at_line;
+            sc.advance();
+            let name = sc.text();
+            println!("fn {} {}", name, line);
+            seen += 1;
+            if !sc.at_eof() {
+                sc.skip_fn_rest();
+            }
+        } else if sc.is("struct") {
+            let line = sc.at_line;
+            sc.advance();
+            let name = sc.text();
+            println!("struct {} {}", name, line);
+            seen += 1;
+            if !sc.at_eof() {
+                if sc.is_p("<") {
+                    sc.skip_balanced("<", ">");
+                }
+                sc.skip_decl();
+            }
+        } else if sc.is("impl") {
+            let line = sc.at_line;
+            sc.advance();
+            // `impl<'a> Foo` names its type, not its lifetime: wait for an identifier, the way
+            // `parse_impl` does.
+            if sc.is_p("<") {
+                sc.skip_balanced("<", ">");
+            }
+            let name = sc.text();
+            println!("impl {} {}", name, line);
+            seen += 1;
+            if !sc.at_eof() {
+                sc.skip_decl();
+            }
+        } else if sc.is("const") {
+            let line = sc.at_line;
+            sc.advance();
+            let name = sc.text();
+            println!("const {} {}", name, line);
+            seen += 1;
+            if !sc.at_eof() {
+                sc.skip_decl();
+            }
+        } else if sc.is("use") || sc.is("mod") || sc.is("type") || sc.is("static") {
+            sc.skip_to_semi();
+        } else {
+            sc.skip_decl();
+        }
+    }
+    println!("items {}", seen);
+}

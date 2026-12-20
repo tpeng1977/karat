@@ -1,0 +1,11 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["lib"]
+
+[deps]
+# None. Formatting an argument is not a numeric problem, so `cli` does not depend on `math`.

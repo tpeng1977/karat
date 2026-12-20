@@ -1,0 +1,223 @@
+//! math — the numeric floor the other crates stand on: a 3-vector, a ray, a scalar
+//! toolbox, and a deterministic PRNG.
+//!
+//! Deliberately concrete: no generics and no traits, because those are the two things
+//! `karat build` refuses by name (`docs/12 § 4`), and a library the compiler cannot lower
+//! is a library only one engine can run. Everything here is `f64`/`i64`, so `karat run`
+//! and the emitted C agree bit for bit.
+//!
+//! Contracts are attached where they earn their keep: `Vec3::scale` and `lerp` carry
+//! `ens` clauses, and `Rng::next_i64` carries the range the caller is allowed to rely on.
+
+#![no_std]
+
+/// A 3-vector. Right-handed, `y` down in screen space only where the caller says so.
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl Vec3 {
+    pub fn new(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3 { x, y, z }
+    }
+
+    pub fn zero() -> Vec3 {
+        Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+
+    pub fn splat(k: f64) -> Vec3 {
+        Vec3 { x: k, y: k, z: k }
+    }
+
+    pub fn add(&self, o: &Vec3) -> Vec3 {
+        Vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }
+    }
+
+    pub fn sub(&self, o: &Vec3) -> Vec3 {
+        Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+    }
+
+    /// Element-wise product, which is what a colour times a colour is.
+    pub fn mul(&self, o: &Vec3) -> Vec3 {
+        Vec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z }
+    }
+
+    pub fn scale(&self, k: f64) -> Vec3
+        req { k == k }
+        ens { result.x == self.x * k && result.y == self.y * k && result.z == self.z * k }
+    {
+        Vec3 { x: self.x * k, y: self.y * k, z: self.z * k }
+    }
+
+    pub fn dot(&self, o: &Vec3) -> f64 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+
+    pub fn cross(&self, o: &Vec3) -> Vec3 {
+        Vec3 {
+            x: self.y * o.z - self.z * o.y,
+            y: self.z * o.x - self.x * o.z,
+            z: self.x * o.y - self.y * o.x,
+        }
+    }
+
+    pub fn length(&self) -> f64 {
+        sqrt(self.dot(self))
+    }
+
+    /// `ens` states the postcondition the ray tracer actually depends on: a unit vector,
+    /// unless the receiver was the zero vector (which has no direction to normalise).
+    pub fn norm(&self) -> Vec3
+        ens { self.length() == 0.0 || abs(result.length() - 1.0) < 1e-9 }
+    {
+        let l = self.length();
+        if l == 0.0 {
+            return Vec3::zero();
+        }
+        Vec3 { x: self.x / l, y: self.y / l, z: self.z / l }
+    }
+
+    /// Mirror a direction about a unit normal: `d - 2(d·n)n`.
+    pub fn reflect(&self, n: &Vec3) -> Vec3 {
+        self.sub(&n.scale(2.0 * self.dot(n)))
+    }
+
+    pub fn neg(&self) -> Vec3 {
+        Vec3 { x: -self.x, y: -self.y, z: -self.z }
+    }
+
+    /// The component the camera looks down: `z` of a vector built by the caller.
+    pub fn max_component(&self) -> f64 {
+        max(max(self.x, self.y), self.z)
+    }
+}
+
+/// A half-line: origin plus direction. `t` is in units of the direction's length.
+pub struct Ray {
+    pub origin: Vec3,
+    pub dir: Vec3,
+}
+
+impl Ray {
+    pub fn new(origin: Vec3, dir: Vec3) -> Ray {
+        Ray { origin, dir }
+    }
+
+    pub fn at(&self, t: f64) -> Vec3 {
+        self.origin.add(&self.dir.scale(t))
+    }
+}
+
+/// A 31-bit Lehmer generator.
+///
+/// Karat's integer arithmetic is checked (`docs/11 § 3`), so a 64-bit multiply would trap
+/// on the first step. 48271 × 2^31-1 fits in `i64` with room to spare, the period is
+/// 2^31-2, and the demo output is reproducible from a seed — which is the property a
+/// renderer needs to be testable.
+pub struct Rng {
+    pub state: i64,
+}
+
+impl Rng {
+    pub fn new(seed: i64) -> Rng {
+        let s = if seed <= 0 { 1 } else { seed % 2147483647 };
+        Rng { state: s }
+    }
+
+    pub fn next_i64(&mut self) -> i64
+        ens { result >= 1 && result < 2147483647 }
+    {
+        let s = (self.state * 48271) % 2147483647;
+        self.state = s;
+        s
+    }
+
+    /// Uniform in `[0, 1)`.
+    pub fn next_f64(&mut self) -> f64 {
+        self.next_i64() as f64 / 2147483647.0
+    }
+
+    pub fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.next_f64()
+    }
+
+    /// A point in the unit disk, by rejection. Returns a `Disk` rather than a tuple
+    /// because the parser has no tuple type (`docs/11 § 2`).
+    pub fn unit_disk(&mut self) -> Disk {
+        let mut x = 0.0;
+        let mut y = 0.0;
+        let mut tries = 0;
+        loop
+            invariant { tries >= 0 }
+            decreases { 1000000 - tries }
+        {
+            x = self.range(-1.0, 1.0);
+            y = self.range(-1.0, 1.0);
+            tries += 1;
+            if x * x + y * y <= 1.0 || tries > 1000000 {
+                break;
+            }
+        }
+        Disk { x, y }
+    }
+}
+
+/// A point in the plane, for lens sampling and jitter.
+pub struct Disk {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Clamp `x` into `[lo, hi]`. `ens` is the pair of bounds, which is what every call site
+/// assumes when it casts a colour channel to `u8`.
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64
+    req { lo <= hi }
+    ens { result >= lo && result <= hi }
+{
+    if x < lo {
+        return lo;
+    }
+    if x > hi {
+        return hi;
+    }
+    x
+}
+
+pub fn lerp(a: f64, b: f64, t: f64) -> f64
+    ens { result == a + (b - a) * t }
+{
+    a + (b - a) * t
+}
+
+pub fn smoothstep(t: f64) -> f64 {
+    let x = clamp(t, 0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Linear to sRGB, the one place a renderer is allowed to be non-linear.
+pub fn gamma(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    pow(clamp(x, 0.0, 1.0), 1.0 / 2.2)
+}
+
+pub fn to_byte(x: f64) -> i64 {
+    (clamp(x, 0.0, 1.0) * 255.0 + 0.5) as i64
+}
+
+/// Degrees to radians, because every demo's camera is written in degrees.
+pub fn rad(deg: f64) -> f64 {
+    deg * 3.141592653589793 / 180.0
+}
+
+pub fn min3(a: f64, b: f64, c: f64) -> f64 {
+    min(min(a, b), c)
+}
+
+/// The one vector stat a physics loop needs and a renderer does not.
+pub fn dist(a: &Vec3, b: &Vec3) -> f64 {
+    a.sub(b).length()
+}

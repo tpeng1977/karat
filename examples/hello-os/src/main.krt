@@ -1,0 +1,116 @@
+//! The smallest thing that is an operating system: serial console, a frame
+//! allocator, and a loop that never returns.
+//!
+//! Every `unsafe` here names the hardware fact that makes it sound, and that
+//! string is what a reviewer sees in the trust report.
+
+#![no_std]
+#![no_main]
+
+use core::arch::x86_64::{hlt, outb, rdtsc};
+use core::fmt;
+
+const COM1: u16 = 0x3F8;
+const PAGE: usize = 4096;
+
+pub struct Frames {
+    next: usize,
+    end: usize,
+}
+
+impl Frames {
+    pub const fn new(start: usize, end: usize) -> Frames {
+        Frames { next: start, end }
+    }
+
+    #[total]
+    pub fn take(&mut self, count: usize) -> Option<usize>
+        req { count > 0 }
+        ens { result.is_some() -> self.next == old(self.next) + count * PAGE }
+        ens { result.is_none() -> unchanged(self) }
+    {
+        let bytes = count * PAGE;
+        if self.end - self.next < bytes {
+            return None;
+        }
+        let base = self.next;
+        self.next += bytes;
+        Some(base)
+    }
+
+    #[total]
+    pub fn free_count(&self) -> usize {
+        (self.end - self.next) / PAGE
+    }
+}
+
+/// A byte sink that knows nothing about allocation, so it is usable in an
+/// interrupt handler.
+#[irq_safe]
+#[no_alloc]
+#[spin]
+fn putb(byte: u8) {
+    // The port is the legacy 16550 UART that every x86 PC still exposes at
+    // 0x3F8; the transmitter is drained by reading the line status register.
+    unsafe(reason: "COM1 is the 16550 UART at 0x3F8 on every x86-64 PC; the board doc pins it")
+    {
+        while inbound() & 0x20 == 0 {}
+        outb(COM1, byte);
+    }
+}
+
+#[irq_safe]
+fn inbound() -> u8 {
+    let mut value: u8 = 0;
+    unsafe(reason: "reading the line status register of the same fixed UART")
+    {
+        core::arch::x86_64::asm!("in al, dx", in("dx") COM1 + 5, out("al") value);
+    }
+    value
+}
+
+struct Console;
+
+impl fmt::Write for Console {
+    #[no_alloc]
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let mut i = 0;
+        while i < s.len()
+            invariant { i <= s.len() }
+            decreases { s.len() - i }
+        {
+            putb(s.as_bytes()[i]);
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+#[entry]
+fn _start(handoff: &Handoff) -> ! {
+    let mut frames = Frames::new(handoff.free_start, handoff.free_end);
+    klog!("karat: booted, {} pages free", frames.free_count());
+
+    let page = match frames.take(1) {
+        Some(base) => base,
+        None => halt("no memory"),
+    };
+    klog!("karat: first page at {:#x}", page);
+
+    loop {
+        hlt()
+    }
+}
+
+#[no_return]
+fn halt(why: &str) -> ! {
+    klog!("karat: fatal: {}", why);
+    loop {
+        hlt()
+    }
+}
+
+pub struct Handoff {
+    pub free_start: usize,
+    pub free_end: usize,
+}

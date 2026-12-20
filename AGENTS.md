@@ -1,0 +1,321 @@
+# AGENTS.md — Karat
+
+You are working on **Karat**: a systems language and toolchain that fuses Rust's ownership
+model, Rattle's machine-checked contracts, and C++'s reach (OS, GUI, GPU, every target).
+The full design is in `docs/`. This file is the operating contract: how to build, what
+you may change, and what "done" means.
+
+Read `docs/00-task.md` before your first change. Read `docs/01-language.md` and
+`docs/02-verification.md` before you touch anything under `tools/`.
+
+## Environment you are given (the development box, not the product)
+
+| | |
+|---|---|
+| Disk | 128 GB (build cache, targets, model snapshots) |
+| RAM | 8 GB — assume you cannot link more than one large target at once |
+| CPU | 4 threads — `-j4` everywhere, one concurrent `cargo` or `bazel` per worktree |
+| Host today | x86-64. ARM, freestanding and GPU targets are cross-only until a runner exists |
+
+These numbers are a **quota on this machine**, and they govern what CI must be able to do
+here. They are not properties of Karat. In production the toolchain is entitled to every core,
+every byte of RAM and every disk the user has; `docs/00-task.md § Budget` is where that
+distinction is written down, and a document that states a dev-box number as a product limit
+is a bug in the document.
+
+Budget rules here: 4 threads is a hard ceiling *on this box*. Never start a second build in
+the same target dir. If a job needs more than 6 GB, stop and open a task instead of swapping.
+
+Never encode this quota into behaviour: no constant `4`, no `-j` default of 4, no artifact
+size limit, no "we only support N crates". The default is what the host reports; CI passes
+`-j4` explicitly. If you catch yourself writing a cap that a user cannot override, you are
+writing the quota into the product.
+
+## Repository map
+
+```
+AGENTS.md              this file
+README.md              what Karat is, in one page, and what v0.2 does not do
+CHANGELOG.md           what changed between deliveries of this repository
+CONTRIBUTING.md        the human version of this file: gates, what gets a change rejected
+docs/00-task.md        the defined task: mission, non-goals, acceptance, milestones
+docs/01-language.md    surface language, ownership, contracts, effects, unsafe, targets
+docs/02-verification.md trust architecture, obligation classes, solver, trust report, backends
+docs/03-targets.md     platform models, OS/self-hosted, network, GUI, GPU, ABI, C++ interop
+docs/04-tooling.md     the `karat` CLI, manifest, lockfile, registry, reproducibility
+docs/05-evidence.md    a captured transcript of the tool against this repository
+docs/06-glossary.md    every term, defined once
+docs/07-review-log.md  review passes over these documents: 21 x 20 comments, plus 22 (runtime), 23 (backend), 24 (self-hosting), 25 (prove-not-check), 26 (the proof audit), 27 (the hardware), 28 (index bounds)
+docs/08-diagnostics.md diagnostic anatomy, the --json contract, code registry and retirement
+docs/09-stdlib.md      the five library crates, their trust levels, and what is not in them
+docs/10-development.md fmt / test / doc / lsp / audit, editions, and the self-hosting plan
+docs/11-runtime.md     `karat run`: the executable subset, its deviations, the window host
+docs/12-backend.md     `karat build`: the `c` backend, what it lowers, refuses, and measures
+examples/              one runnable-shaped crate per domain; all must pass `karat check`
+examples/cli-demo/     the evaluator on the command line: primes, fib, a 5M loop, formatting
+examples/gui-demo/     a real Win32 window from a display list; renders to PNG with --shot
+examples/accel/        one sum from one core, from every core, and from the GPU (`12 § 9`)
+examples/index/        one array read and written three ways: proved, kept-with-assume, out of bounds (`12 § 8.7`)
+examples/compute/      a fixed-point Mandelbrot over one core, every core and the device; runs *and* builds
+examples/raytracer/    spheres, a plane, shadows and mirror bounces — P3 on stdout or the same pixels in a window
+examples/physics/      the figure-eight three-body orbit under RK4: energy drift and closure, measured
+examples/http-demo/    HTTP/1.1 parse + route + serialise over a corpus; the socket is the named missing half
+vendor/                the vendored slice the examples import — two libraries, three declarations
+vendor/math/           Vec3, Ray, Rng, clamp/lerp/gamma: real code, lowered by both engines
+vendor/cli/            arguments, padded rows, rules, scientific notation: real code, `run` only (`[str]`)
+vendor/core/ net/ ui/  item names the OS, service and window crates check against; no bodies (`09 § 10`)
+bootstrap/             compiler stages written in Karat and compiled by `karat build`
+bootstrap/lexer/       the front end written in Karat: two stages, one crate, one exe
+  src/main.krt         stage 0: a lexer whose census is diffed against `karat tokens` (376 lines)
+  src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 19 files, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 143 items, 0 mismatches
+tests/                 negative-path fixtures: crates that must fail, with expected codes and lines
+tools/karat/           the CLI itself (Rust, std only, no dependencies)
+  src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
+  src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,441 lines)
+  src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
+  src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
+  src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
+                       interval + trip-count analysis that emits a plain operator when it can
+                       prove the result fits in `i64`, and a plain load when it can prove
+                       `0 <= i < len`, keeping the check only when it cannot (3,627 lines)
+tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
+                       against binary, asserts named arithmetic shapes, and asserts on the
+                       *emitted C* that a proved index became a plain load — because a deleted
+                       check is only safe if something other than the analysis says so
+```
+
+## Commands
+
+```sh
+# the only supported build today
+cd tools/karat && cargo build --release -j4
+
+# verify the repository's own claims (this is the gate; run it before every handoff)
+cargo run --release -j4 -- check ../../examples ../../vendor --deny-warnings
+
+# verify that the diagnostics still fire on programs that are wrong
+pwsh ../../tests/run.ps1
+
+# inspect what a crate claims about itself
+cargo run --release -- trust ../../examples/gpu-kernel
+cargo run --release -- prove ../../examples/gpu-kernel
+cargo run --release -- check ../../examples --json | Select-String total
+
+# scaffold
+cargo run --release -- new ../../examples/scratch --kind service
+
+# evaluate: the executable core (docs/11)
+cargo run --release -- run ../../examples/cli-demo --time
+cargo run --release -- run ../../examples/gui-demo --frames 120 --shot ../../shots --every 60
+
+# compile: the `c` backend (docs/12), needs a system cc/gcc/clang on PATH
+cargo run --release -- build ../../examples/cli-demo          # -> target/c/cli-demo.exe
+cargo run --release -- build ../../examples/cli-demo --emit c  # the C, and nothing else
+cargo run --release -- build ../../examples/cli-demo --run
+
+# the census `karat build` is diffed against, and the Karat-written lexer itself
+cargo run --release -- tokens ../../examples/cli-demo/src/main.krt
+cargo run --release -- build ../../bootstrap/lexer            # -> bootstrap/lexer/target/c/lexer.exe
+pwsh ../../bootstrap/diff.ps1          # both front ends agree on every token of every .krt file
+cargo run --release -- shape ../../bootstrap/lexer/src/main.krt   # the item census (12 § 7.1)
+pwsh ../../bootstrap/shape.ps1         # both front ends agree on every item, in source order
+
+# audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
+pwsh ../../tests/proofs.ps1 -Fuzz 60
+$env:KARAT_RG_TRACE=1; cargo run --release -- build ../../examples/cli-demo --emit c
+
+# every core, and the device when there is one (docs/12 § 9)
+cargo run --release -- build ../../examples/accel --run -- 200000000 4096
+$env:KARAT_OCL_LOG=1; cargo run --release -- build ../../examples/accel --run -- 4000000
+cargo run --release -- build ../../examples/accel --native --run -- 200000000
+
+# the second obligation: which bounds checks survived, and why (docs/12 § 8.7)
+cargo run --release -- build ../../examples/index                     # index: 5 proved, 1 kept, 1 assumed
+cargo run --release -- build ../../examples/index --run               # same three sums as `karat run`
+cargo run --release -- build ../../examples/index --run -- --trap     # exit 70, E-0700 on stderr
+```
+
+```pwsh
+# a real window, no --frames: close it to exit
+.\target\release\karat.exe run ..\..\examples\gui-demo
+```
+
+All five gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+`vendor/`; `tests/run.ps1` must report every fixture failing exactly as specified;
+`bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
+front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` must report 0
+mismatches, because it is the only check that they agree on what an *item* is — where it starts,
+what it is called, and in what order items appear; and `tests/proofs.ps1` must report 0
+failures, because it is the only check that the overflow checks `docs/12 § 8` *deleted* were not
+doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion independent of ours, and
+compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. A
+non-zero exit with new diagnostics, or a fixture whose codes moved, is a regression unless
+you are changing that diagnostic on purpose, in which case the crate, the expectation and
+the doc line change in the same commit.
+
+The device path has no such gate, because there is nothing to trap: `gpu_run` emits unchecked
+arithmetic (`12 § 9`). What guards it is agreement — `examples/accel` prints the same sum from
+one core, from twelve threads and from the GPU and says `MISMATCH` when they differ, and
+`KARAT_OCL_LOG=1` is how you find out that the answer you got came from the CPU after the device
+compiler said no.
+
+## Baseline, measured 2026-12-20
+
+Not a claim, a transcript: `cargo build --release -j4` finishes in ~8 s; `check
+examples vendor --deny-warnings` exits 0 over 17 crates / 17 files / 136 functions / 102 goals;
+`tests/run.ps1` reports 6 fixtures failing exactly as specified; a deliberately broken crate
+produces `E-0101`, `E-0201`, `E-0202`, `E-0301`, `E-0303`, `E-0401`, `W-0501`, `W-0502` at the
+right lines; `run examples/cli-demo` exits 0 in ~0.9 s (parse 0.6–0.9 ms, 5M-iteration loop
+~720 ms); `run examples/gui-demo --frames 120 --shot …` writes PNGs without a window;
+`build examples/cli-demo` exits 0 and writes a 265 KB `target/c/cli-demo.exe` whose 32 output
+lines are byte-identical to `karat run`'s apart from its three timings (0.44–0.67 s for the
+whole build, 0.054 s for `--emit c`), and reports `arithmetic: 12 op(s) proved in range, 6
+check(s) kept · index: 0 proved, 0 kept, 0 assumed` — the `c` backend proves integer operations in range and emits plain C for them
+instead of a run-time overflow check (`docs/12 § 8`); on a 100M-iteration provable loop that
+puts it at 268 ms median against 269 ms for `gcc -O2` on the same source, 270 ms for the same
+loop with hand-written overflow guards, 331 ms for `rustc -O` and 314 ms for `gcc -O2 -ftrapv`;
+`build examples/gui-demo` exits 3 with `E-0001` and the
+`ui` help line; `build bootstrap/lexer` exits 0 and writes a 271 KB `target/c/lexer.exe` in
+~2 s (two source files, 35 functions, 27 goals) with 44 proved / 63 kept and no indexing,
+`bootstrap/diff.ps1` reports 19 files / 18,250 tokens / 0 mismatches against `karat tokens`
+(1 ms to lex a 113-line file; ~47 ms per process run, ~109 ms for `karat tokens` on the same
+file in the same 200-run loop), and `bootstrap/shape.ps1` reports 19 files / 143 items in the
+same order on both sides / 0 mismatches, with 1 `enum`/`trait`/`extern`/`macro_rules!` form
+outside the census because neither front end lowers it yet (`docs/12 § 7.1`); `tests/proofs.ps1 -Fuzz
+60` reports 137 comparisons / 0 failures (117 at `-Fuzz 40`); `build examples/compute` exits 0
+with 22 proved / 18 kept and its binary prints `116390` from `mandel_chunk`, from 32 chunks and
+from the RTX 3060, then `agree`, while `run examples/physics` closes the figure-eight orbit with
+`max |dE/E| = 1.46e-13` and `closure = 0.000109` after 6,326 RK4 steps in 2.1 s, and
+`run examples/raytracer -- 240 135 3 ppm` traces 97,200 rays into a P3 image in 9.5 s;
+`build examples/accel` exits 0 with 10 proved / 1 kept
+and its binary prints one sum from `seq`, `par_run` and `gpu_run`; `build examples/index` exits 0 with `index: 5 proved, 1 kept, 1 assumed`, its binary and `karat run` both print `by_constant 90 / by_loop 36 / by_argument 12 / total 138`, and `--trap` is the same trap in both engines: `error[E-0700]: index 3 is out of bounds for length 3` and exit 70 from `karat run` and from the binary alike — on the development laptop
+(6 cores / 12 threads, RTX 3060 Laptop) 200,000,000 elements take 236 ms on one core, 47 ms on
+twelve threads and 3 ms on the GPU (`docs/12 § 9`). If your run disagrees with this paragraph, one of
+the two is wrong — say which in your change.
+
+
+## Hard rules
+
+1. **Never weaken a claim to make a check pass.** No deleting an `ens`, no relaxing a
+   `req`, no `#[trusted]`, no `admit`, no lowering `unsafe_budget`, no adding `#[spin]` to
+   quiet a termination warning. If a goal is open, say which goal and why in the task file.
+   This mirrors Rattle's rule for the same reason: a proof tool that lets you lie is worse
+   than no tool.
+2. **Every `unsafe` carries a reason string**, and that string reaches the trust report.
+   `unsafe { .. }` without `unsafe(reason: "..")` is an error, not a warning.
+3. **A trust report is an artifact, not a log.** If you change anything that affects
+   codegen, the platform model, or a trusted crate, regenerate it in the same change.
+4. **Declared capability is enforced.** A `#[no_alloc]` crate that calls an allocating
+   API fails the build; a `#![safety]` crate may not be a dependency of a `#![proved]`
+   crate without an explicit `axiom`.
+5. **No new dependencies in `tools/karat`.** It is deliberately std-only so it can be
+   vendored into an air-gapped build of the OS it compiles.
+6. **Docs are code.** If you change syntax or a diagnostic, update `docs/` and the
+   examples in the same change. `docs/01-language.md` is normative for examples.
+7. **One concern per change.** Cross-cutting rewrites get a task in `docs/00-task.md`
+   first, with an acceptance criterion you can measure.
+8. **A diagnostic and its fixture land together.** Every error code the tool emits has a
+   crate under `tests/fixtures/` that provokes it, and `tests/run.ps1` is green. A code with
+   no fixture is a code nobody has tried since it was written.
+9. **Write the expectation before you run the tool.** An expectation copied from output
+   pins today's behaviour; one written from the spec pins the intended behaviour. When they
+   disagree, the spec wins and the tool is wrong — that has already happened twice.
+10. **The quota is not the product.** A resource number may enter `docs/` only with the label
+    *dev-box* or *hard*. Never compile the 4-thread / 8 GB / 128 GB quota into behaviour: no
+    constant `4`, no `-j` default of 4, no fixed-size pools, no artifact or crate-count caps,
+    no O(n²) justified by "there are only seven crates". Production runs on the user's
+    machine, where the machine's resources are the only limit. A number that a user cannot
+    override is a defect even when it is faster here.
+11. **Versatility is a requirement, not an aspiration.** A C++ capability that Karat cannot
+    reach — natively or through a named bridge — is a defect. `docs/03 § 6` is the list; an
+    implementation that silently narrows it (a refused feature, a `(M8)` row quietly dropped)
+    is a documentation bug in the same change.
+12. **A proof may replace a check, never the other way round.** Two obligations exist today —
+    `+` fitting in `i64` and `0 <= i < len` — and each has exactly one decision point
+    (`int_op`, `index` in `cgen.rs`). Deleting a proof is a performance change; deleting a
+    check without a proof is a miscompile. When you add a third obligation, it gets one
+    function and one counter, and `tests/proofs.ps1` gets a case that fails if the counter
+    moves without the emitted code moving with it.
+13. **The alias stance is written down, not assumed.** `docs/12 § 8.7` rests on `n` being
+    written once in the emitted C — not on the array being immutable: `a[i] = v` is lowered,
+    `.push`/`.pop`/`.clear` are refused by name. That is a *structural* premise, not a borrow
+    checker: do not describe it as one, and do not let a growing array become legal in one
+    engine and not the other without a line in `§ 4`. `krt_assume` hands trusted
+    `req`/`invariant` facts to gcc as `__builtin_unreachable`; a wrong contract becomes UB,
+    which is why the audit gate rebuilds every crate under `-ftrapv` and compares against the
+    interpreter.
+14. **Parity between the two engines is a feature with a list, not a slogan.** `docs/12 § 8.8`
+    is the list of what `karat run` accepts and `karat build` refuses, each row naming what it
+    would take. Adding a builtin or a statement form to the evaluator without lowering it is
+    allowed only if that table gains a row in the same change (that is how `rand` and `a[i] = v`
+    were found missing). "The compiler is as strong as the interpreter" is not a claim to make
+    in prose; the claim is "the same program gives the same answer, or one engine says in one
+    line why it will not run", and `tests/proofs.ps1` is what checks it.
+
+## Reviewing these documents
+
+`docs/07-review-log.md` is the record of twenty-nine review passes (twenty-one at twenty
+comments, then one per delivery). It is
+not a museum: if you disagree with a `kept` item, reopen it there with a new entry rather
+than silently changing the text. When you change a document, the log gets a line, and any
+`moved` item you finish gets its disposition updated from `moved` to `fixed`.
+
+Cadence: one full pass over `docs/` per milestone (M1–M9), attacking a different failure
+mode each time — counts, then spec holes, then examples-vs-spec, then claims, then the
+manifest, then the contract language, then this file, then falsifiability, then coherence,
+then a hostile reader, then *scope*: what the document quietly refuses, and what it mistakes
+for a hardware fact. Twenty-one passes is a lot; the order is why it worked.
+
+## Definition of done for a document change
+
+1. It agrees with `docs/00 § Canonical numbers`, or that table is updated in the same change.
+2. Every claim in it is either measured (with the command that measures it) or marked as a
+   plan with a milestone.
+3. Any diagnostic, flag, file path or command it mentions exists in `tools/karat`, or is
+   explicitly marked "reserved"/"M*n*".
+4. If it is normative for examples, every construct it introduces appears in an example or
+   in `docs/01 § 14`'s coverage-gap paragraph.
+5. `docs/07-review-log.md` gets an entry.
+
+## The loop
+
+1. Read the goal in `docs/00-task.md`; find the smallest step that moves a milestone.
+2. Edit; run `karat check` on the crate you touched, then on `examples/`.
+3. If a diagnostic is wrong, fix the diagnostic — not the test crate. If the *crate* is
+   wrong, fix the crate. Decide explicitly and say which in the change description.
+4. When obligations change, re-run `karat prove` and paste the open goals (they are
+   stable IDs: `crate::fn::ens#2`) into the change description.
+5. Hand off with: what changed, what is now checked, what is still assumed.
+
+## Style
+
+- Contracts are part of the API: write them where a reader looks first, above the body.
+- Prefer `#[total]` over `#[no_panic]` when both hold — it is the stronger claim.
+- Name proof lemmas after the goal they close (`area_ens2`), never `lemma1`.
+- Diagnostics: `error[E-CODE]: problem` / one line of context / one line of "help:".
+  Codes are stable; keep the list in `docs/04-tooling.md` in sync.
+- In prose, prefer measured numbers over adjectives. "1,175,297 lines across 8,002 files"
+  beats "a large codebase".
+
+## When you are stuck
+
+Escalate to the task file rather than working around it. Append an entry to the `## Open`
+section of `docs/00-task.md` using this shape, and nothing else:
+
+```markdown
+### Open — <goal ID>
+Facts:      the exact solver output, quoted, and the command that produced it.
+Tried:      two approaches, each with the reason it failed.
+Options:    (a) … cost … ; (b) … cost …
+Blocked by: … or "nothing but a decision".
+```
+
+Do not silence the goal, do not invent a fact you did not read, and do not "temporarily"
+remove a contract to get a green gate — that turns a blocked milestone into a false claim,
+which is the one failure this project cannot recover from.
+
+
+

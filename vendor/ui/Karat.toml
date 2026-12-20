@@ -1,0 +1,11 @@
+[package]
+name = "ui"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["lib"]
+
+[deps]
+core = { path = "../core" }

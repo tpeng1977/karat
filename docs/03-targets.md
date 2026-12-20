@@ -1,0 +1,356 @@
+# 03 — Targets, the OS, the network, the window, the GPU
+
+A language that cannot be used to write the thing it runs on is a library, not a systems
+language. This document fixes what "runs everywhere" means concretely, and turns "can do
+all things C++ can do" into a table with a decision per row.
+
+## 1. Targets
+
+A target is `(arch, os, env, abi, features)` plus a **platform model** and a syscall
+contract file. Everything the verifier says is relative to that pair, and the pair's hash
+is in the artifact's build id.
+
+| Target | Backend | Model | Use |
+|---|---|---|---|
+| `x86_64-unknown-linux` | llvm, karatver | `x86-64` + Linux 6.18 syscalls | services, GUI, general |
+| `x86_64-pc-windows-msvc` | llvm | `x86-64` + Win32/NT subset | GUI, services |
+| `aarch64-unknown-linux` | llvm | `aarch64` + Linux syscalls | servers, phones |
+| `aarch64-apple-darwin` | llvm | `aarch64` + Mach subset | GUI |
+| `x86_64-unknown-none` | karatver | `x86-64` + our kernel ABI | our OS |
+| `aarch64-none-elf` | karatver | `aarch64` + our kernel ABI | our OS, boot |
+| `riscv64gc-unknown-none-elf` | karatver | `riscv64` + our kernel ABI | our OS, `no_mmu` |
+| `spirv-unknown-vulkan` | `spirv` | SPIR-V 1.6 validator | GPU compute |
+| `nvptx64-nvidia-cuda` | `ptx` | PTX ISA | GPU compute |
+
+Model files live in `models/<name>/` as machine-readable descriptions with a version, a
+hash, and a test corpus of real traces. `karat target add` records the new pair in
+`Karat.lock`; changing a model version invalidates cached proofs for that target only.
+
+Cross-compilation is the default, not a feature: a Linux host builds every row above with
+no toolchain gymnastics beyond the backend's own requirements. GPU and Apple rows need
+their vendor toolchains only at link time.
+
+## 2. Writing an OS
+
+The `freestanding` profile is first class:
+
+```karat
+#![no_std]
+#![no_main]
+// NOT `#![no_unsafe]`: a kernel needs MMIO, so escapes are expected here. What is
+// mandatory is that each one names the hardware fact that makes it sound.
+
+use core::arch::x86_64::{hlt, outb};
+use core::fmt;
+
+#[entry]
+fn _start(handoff: &Handoff) -> ! {
+    let mut frames = Frames::new(handoff.free_start, handoff.free_end);
+    klog!("karat: booted, {} pages free", frames.free_count());
+    match frames.take(1) {
+        Some(base) => klog!("karat: first page at {:#x}", base),
+        None => halt("no memory"),
+    }
+    loop {
+        hlt()
+    }
+}
+
+#[no_return]
+#[spin]
+fn halt(why: &str) -> ! {
+    klog!("karat: fatal: {}", why);
+    loop {
+        hlt()
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! { halt("panic") }
+```
+
+`Handoff` is the kernel ABI's boot struct (`free_start`, `free_end`, and the memory map),
+defined in `models/ours/kernel.abi` — the same file a driver is verified against, which is
+why the type is in scope without an import in the freestanding profile. The full working
+version of this crate is `examples/hello-os/`.
+
+- No runtime, no unwinding, no TLS unless asked for; `#[alloc_error_handler]`,
+  `#[global_allocator]` and `#[panic_handler]` are ordinary items.
+- Interrupts are declared, not discovered: `#[interrupt]` marks a handler, its body must be
+  `#[irq_safe]` (`01 §4`), and the vector table is an ordinary `#[link_section]` array built
+  at comptime. A handler that allocates fails `check` before it fails in an interrupt.
+- The `freestanding` profile forbids `std` and anything that blocks in an interrupt
+  context; `#[irq_safe]` is checked, not advised.
+- `asm!` is typed: operands are constrained, clobbers are declared, and an `asm` block with
+  a contract is verified against it (Rattle's `asm fn` model), otherwise it is an axiom in
+  the report.
+- Our OS's kernel ABI is a versioned interface in `models/ours/kernel.abi`: syscall
+  numbers, register conventions, and the user/kernel boundary's ownership transfer rules.
+  A driver crate can therefore be *proved* against the kernel it runs in, which is the one
+  claim neither Rust nor C++ can make.
+
+The self-hosted milestone is a boot image that gets to a shell: bootloader → paging →
+interrupts → timer → serial console → a small shell, every crate `#[no_alloc]` except the
+shell's one arena, and the shell itself written in Karat.
+
+## 3. Network services
+
+Nothing special is needed: sockets and listeners as in `std::net`, threads plus readiness
+callbacks (`Poll`-style) for concurrency, and contracts on the protocol parser. There is no
+`async`/`await` in v1 (`01 § 12` explains why); a work-stealing executor would be a library
+written in Karat once threads are proved, not a language feature. Two Karat-specific
+advantages:
+
+- `#[no_alloc]` on the hot path is enforced, so a "zero-allocation" claim is a compile
+  error rather than a benchmark note.
+- A parser's contract is a specification a fuzzer can be checked against: `ens { parse
+  rejects iff the grammar rejects }` with `req` on the buffer length. The `net-service`
+  example shows the shape.
+
+```karat
+pub fn parse(buf: &[u8]) -> Result<Request, Error>
+    req { len(buf) <= 16 * 1024 }
+    ens { result.is_ok() == grammar::accepts(buf) }
+    ens { result.is_ok() -> len(result.unwrap().body) <= len(buf) }
+```
+
+## 4. GUI
+
+The language does not ship a toolkit, and should not: GUIs are won by decades of widgets,
+not by a type system. Karat ships the *interface* to the platforms' own stacks:
+
+- `karat-ui` generates bindings for Win32, Cocoa, X11, Wayland and (optionally) a
+  GPU-composited canvas, from declarative interface files, so the bindings are typed,
+  versioned, and safe by construction.
+- An event loop is an ordinary `#[total]`-free function: it blocks, so it is
+  `#[no_alloc]`-checked where it matters and `#[unconfined]` where it prints.
+- The retained-mode widget crate lives outside the language's correctness story: it is a
+  library, and its trust report says so.
+
+```karat
+use ui::{App, Canvas, Color, Exit};
+
+fn main() -> Exit {
+    let app = App::new("hello-gui", 720, 470);
+    app.on_draw(|canvas: &mut Canvas| {
+        canvas.fill(Color::rgb(0x1b, 0x1d, 0x21));
+        canvas.text_centered(canvas.bounds(), "Hello, World!", 44.0, Color::WHITE);
+    });
+    app.run()
+}
+```
+
+That is the honest position: a GUI hello world in Karat is a library call, not a proof, and
+what Karat adds is that the event loop and the buffer handling around it are checked.
+
+## 5. GPU
+
+```karat
+use gpu::{block_id, thread_id, Device};
+
+#[kernel(block = 256, grid = |n| (n + 255) / 256)]
+pub fn saxpy(n: usize, a: f32, x: &Device<f32>, y: &mut Device<f32>)
+    req { len(x) >= n }
+    req { len(y) >= n }
+{
+    let i = block_id() * 256 + thread_id();   // not `thread_id()` alone: every block
+    if i < n {                                // would write the same index
+        y[i] = a * x[i] + y[i];
+    }
+}
+```
+
+Three things in that snippet are the whole GPU story: `block_id() * block + thread_id()`
+is the only correct index expression and the linter has an opinion about it; `Device<T>` is
+a distinct memory space, so a host pointer cannot appear in a kernel at all; and `grid` is a
+`#[logic]`-compatible closure that must be proved to cover `n`, which is the *launch
+contract*. The host side is symmetric:
+
+```karat
+let x = stream.upload(&vec![1.0f32; n])?;
+let mut y = stream.upload(&vec![2.0f32; n])?;
+stream.launch(saxpy, n, 2.0, &x, &mut y)?;
+let out = stream.download(&y)?;
+```
+
+- Every launch is fallible and every transfer is explicit; `upload`/`download` are the only
+  way data crosses the boundary, so a "the kernel saw the host buffer" bug is not
+  expressible. Timing and overlap (streams, events) are library concerns, not proof ones.
+- Backends: SPIR-V 1.6 and PTX, both validated by the vendor's validator as a
+  belt-and-braces check on our own emitter.
+- Numerics inside a kernel are **not** proved: floating point is a `Float` type with
+  documented rounding, contracts over it are allowed but the report marks device code
+  unproved. Proving GPU numerics end-to-end is a research project; claiming it would be
+  dishonest.
+
+**What exists today, and what is still the design above.** The surface in the snippets —
+`#[kernel]`, `Device<T>`, `stream.upload/launch/download`, `block_id()`/`thread_id()`, SPIR-V
+1.6 and PTX — is a *plan*, and `karat build examples/gpu-kernel` still refuses it. What is
+implemented and measured is smaller and real (`12 § 9`): `gpu_run(lo, hi, chunks, work)` hands
+one `i64 → i64` chunk function to the same C emitter in device mode, the result is one OpenCL
+1.2 program with one `__kernel` entry point, and the runtime loads `OpenCL.dll` at run time and
+falls back to `par_run` on any failure. The bottom bullet above — *device numerics are not
+proved* — is the one that also holds for `gpu_run`: it emits unchecked arithmetic, and says so.
+
+**NPU.** There is no NPU path in this design that is anything more than a name, and this
+document will not pretend otherwise: no vendor runtime is targeted, no graph compiler, no
+quantised execution model. What the implementation *does* provide is the place such a device
+would appear — an OpenCL device a driver exposes as `CL_DEVICE_TYPE_ACCELERATOR` is picked by
+the loader's second tier and runs the same kernel path as a GPU. On the machine this was
+developed on, that tier is empty: the box has a discrete GPU and an integrated one, and no NPU.
+A language that claims NPU support without a device to measure it on is writing a brochure, and
+the first thing a reader should ask for is the measurement.
+
+## 6. The C++ parity matrix
+
+"Can do all things C++ can do" is meaningless without a list. Every row has a decision:
+**native** (a language mechanism), **bridge** (reachable through the C ABI with an axiom),
+or **refuse** (deliberately absent, with a reason).
+
+| C++ facility | Karat decision | Mechanism / reason |
+|---|---|---|
+| RAII, deterministic destruction | native | `Drop`, `#[derive(Drop)]`, linear-by-default |
+| Templates, specialization | native | generics + `#[monomorphize]` + `comptime` |
+| `constexpr`/`consteval` | native | `const fn`, `comptime { }`, sandboxed build-time IO |
+| Operator overloading | native | `impl Add`, `impl Index`, explicit only |
+| Custom allocators, arenas | native | `Allocator` trait, `alloc` blocks, `#[no_alloc]` enforcement |
+| Placement new, `aligned_storage` | native | `MaybeUninit`, `ptr::write`, `#[repr(align)]` |
+| Unions, bitfields, packed structs | native | `unsafe(reason:) union`, `#[repr(P)]` bitfields, `#[repr(packed)]` |
+| Multiple inheritance | native (as composition) | traits + named impls + explicit delegation; no vtable diamond |
+| Virtual dispatch / RTTI | native | `dyn Trait`, explicit `TypeId`; no `dynamic_cast` |
+| Function pointers, callbacks | native | `fn(..) -> T` carrying effects in the type; no nullable function value |
+| Threads, TLS, `thread_local` | native | `core::thread`, `#[thread_local]`, TLS model chosen per target |
+| Structured bindings, multiple returns | native | tuples and exhaustive destructuring |
+| Coroutines, `co_await` | native (M8) | `#[coroutine]` + explicit `suspend` points lowered to one state machine that every backend implements; the executor is a library, and nothing allocates unless the coroutine is `#[alloc]` |
+| Dynamic loading, plugins (`dlopen`/`LoadLibrary`) | native (M8) | `unsafe(reason:) lib::open` plus a typed vtable handshake; the plugin's ABI version is the axiom in the receipt |
+| Reflection over declarations | native (M8) | `comptime` over `#[reflect]` metadata; reflection is compile-time only, so no runtime type object exists to be lied to |
+| Extended floats (`long double`, `_Float128`, decimal) | native | `f80`/`f128` only where the target has them, `core::Decimal` otherwise; no silent widening |
+| Process entry, argv/env, exit codes | native | `#[entry] fn main(argv: &[Str]) -> Exit`; no hidden runtime init |
+| C varargs (`...`, `printf`) | bridge | `#[varargs] extern "C"` only; not expressible in a Karat function, so the ABI is where it lives |
+| Exceptions, unwinding | refuse | `Result` + `#[no_panic]`; unwinding breaks the freestanding profile |
+| `setjmp`/`longjmp`, computed `goto` | refuse | `Result` and `#[coroutine]` cover both uses; unstructured jumps make the loop obligations unprovable |
+| `volatile`, MMIO | native | `Volatile<T>`, `unsafe(reason:)` for the window |
+| Inline asm, intrinsics | native | typed `asm!`, SIMD intrinsics, `asm fn` with contracts |
+| SIMD | native | `Simd<T, N>` with lane-wise specs |
+| Linker scripts, sections, symbols | native | `Karat.toml` `[[link]]`, `#[link_section]`, `#[no_mangle]` |
+| Preprocessor macros | native (different) | hygienic `macro` + `comptime`; no textual include |
+| Headers / separate compilation | native | COR interfaces (`.cori`), content-addressed |
+| C ABI interop | native | `extern "C"`, `#[repr(C)]` |
+| C++ ABI interop (classes, templates) | bridge | generated headers + `extern "C++"` shim crate; axiom in report |
+| COM / WinRT | bridge | generated bindings from `karat-ui` interface files |
+| CUDA / HIP | native | `#[kernel]`, `Device<T>`, PTX/SPIR-V backends |
+| `#include`-based build systems | refuse | manifests only; `karat` owns the graph |
+| Undefined behavior as an optimization license | refuse | UB is either proved absent or the block is a reported axiom |
+
+Of the 32 rows: 25 native, 3 bridge, 4 refused for stated reasons (exceptions and unwinding,
+`setjmp`/computed `goto`, `#include`-based build graphs, and UB as an optimisation licence).
+Every refusal names the mechanism that replaces it, because "as versatile as C++" means the
+*use case* is reachable, not that the syntax is copied.
+
+Twenty-two of the 25 native rows are accepted design today; three are marked `(M8)` and are
+design commitments with a milestone, not shipped mechanisms — `00 § Milestones`. A row marked
+`(M8)` that is not native by M8 has to be rewritten as bridge or refuse, in public, with the
+reason. That is the difference between a matrix and a wish list.
+
+The refusals are why Karat can make promises C++ cannot: if UB were allowed to mean anything,
+no contract would be worth writing.
+
+## 7. ABI, FFI, and panics
+
+Everything above is about *reaching* a platform. This section is about what crosses the
+boundary, because "no undefined behaviour" ends where a foreign frame begins.
+
+### 7.1 What is ABI-stable
+
+| Exported or imported | Guarantee |
+|---|---|
+| `#[repr(C)]` structs, unions, enums with `#[repr(C)]`/`#[repr(uN)]` | layout is the platform's C ABI, field by field, and is the same in every Karat edition |
+| `extern "C"` functions with `#[no_mangle]` | name is the symbol name; signature is the C ABI's |
+| `#[repr(bitfields)]` | bit allocation is the target's, stated per target in `§ 1` |
+| everything else (generics, `Str`, `Vec`, `Option<T>` niche encodings, trait objects) | **not stable**, never crosses a library boundary that was not built together |
+
+The niche encodings (`Option<&T>` is one pointer wide) are a documented *representation*
+fact for optimisation, not an ABI promise: code that depends on them at an FFI boundary is
+`E-0603`, a hard error rather than a subtle corruption. A stable niche is exactly the kind of
+guarantee a language should be able to withdraw.
+
+### 7.2 Calling conventions
+
+`extern "C"`, `"C-unwind"`, `"sysv64"`, `"win64"`, `"aapcs64"`, `"fastcall"`, `"vectorcall"`,
+and `"karat"` (the default, unspecified and versioned with the compiler). Each target accepts
+only the set its ABI defines; anything else is `E-0102` at the item, not a linker error.
+
+### 7.3 Mangling
+
+A Karat symbol is `_ZN<crate>$<item>$<hash>` where `hash` covers the item's full signature
+(generic arguments included) and the edition. It is deterministic, documented, and stable
+within an edition — but not across editions, which is why `#[no_mangle]` exists for the cases
+that need it. `karat build --demangle` and the debugger plugins use the same function, so a
+backtrace and a symbol table never disagree.
+
+### 7.4 Panics
+
+| Profile | `panic!` behaviour | `#[no_panic]` |
+|---|---|---|
+| `host` | unwind to the nearest `catch_unwind`, or abort if none | checked, transitively |
+| `freestanding` | abort with a message through the crate's sink | checked, and the check is stronger: no unwinder exists |
+
+An unwind never crosses an `extern "C"` boundary: a panic inside an `extern "C"` function is
+`E-0305` unless the function is declared `"C-unwind"` and the caller proved it catches. That
+is the C++ `noexcept` problem solved by making the exception *visible in the type* instead of
+a promise in a comment.
+
+### 7.5 C and C++ interop, concretely
+
+`karat bind <header.h>` (M5) runs a real C preprocessor, then emits a `.cori` interface plus
+`extern "C"` declarations and a `#[repr(C)]` mirror for every struct it can lay out. What it
+cannot lay out — a struct with a C++ base class, a template it cannot instantiate — becomes a
+declared gap in the interface file, and a call through that gap is `E-0604`. The generated
+file is checked in, so a header change is a reviewable diff rather than a silent rebuild.
+
+For C++ specifically, the bridge is a shim crate: hand-written `extern "C"` functions around
+the C++ objects, compiled by the system's C++ compiler, plus a `.cori` declaration of what
+the shim does. Every shim function is an axiom in the trust report with a hash, because a C++
+constructor can do anything and no amount of declaration changes that.
+
+### 7.6 Dynamic linking and plugins
+
+Static linking is the default on every target. `cdylib` output and `lib::open` (M8) exist for
+plugins, and a loaded library's vtable is checked against the interface hash of the `.cori` it
+claims to implement: a mismatched plugin is refused with `E-0605` before a single function
+pointer is called. That check is the entire reason plugin loading can be offered at all
+without turning the receipt into fiction.
+
+### 7.8 Visibility, position independence, TLS, and stacks
+
+Four things every systems language needs to state and most forget:
+
+- **Symbol visibility.** `pub` is Cargo-style visibility inside a crate, not a symbol
+  attribute. A symbol is exported only if it is `#[no_mangle]`, `pub extern "C"`, or compiled
+  into a `cdylib`; everything else is local to the artifact. `#[visibility(hidden|protected|
+  internal)]` maps to the ELF/COFF/Mach-O category a linker script or a plugin may need.
+- **Position independence.** Artifacts are PIC by default on every target that has it
+  (`-fPIC` equivalent, no knob in v1), so a static library can be linked into a shared object
+  later without a rebuild. `freestanding` kernels may opt into `[[link]] pic = false`, and the
+  receipt records the choice, because a non-PIC kernel is a fact a bootloader cares about.
+- **TLS.** `#[thread_local]` uses the target's model (`local-exec` for static binaries,
+  `initial-exec` otherwise; `global-dynamic` behind the flag). A `freestanding` target without
+  a TLS base register refuses `#[thread_local]` at compile time (`E-0102`) rather than
+  generating a null dereference.
+- **Stacks.** The default main-thread stack size is the platform's (8 MiB on Linux, 1 MiB on
+  Windows). `#[thread(stack = 64 * 1024)]` sets it for spawned threads; a freestanding entry
+  point declares its stack in the linker script, and `karat build` checks that the declared
+  region is at least `stack_usage + redzone` for the whole call graph — a stack overflow in a
+  kernel is not a panic, it is a corrupted frame, so it gets an obligation (`E-0710`'s
+  `invariant` class at M2, `stack` at M1).
+
+None of this is exotic. It is the set of questions a linker will otherwise answer for you,
+silently and differently on each target.
+
+### 7.9 What M8 must not break
+
+Coroutines, plugins and reflection are the three `(M8)` rows of `§ 6`. None of them may add a
+runtime that a `freestanding` crate is forced to link, and none may change the ABI rules in
+`§ 7.1` — a coroutine is a `#[repr(karat)]` struct like any other, and a plugin is a table of
+`extern "C"` pointers with a hash in front of it.
+

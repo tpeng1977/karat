@@ -1,0 +1,5 @@
+fn poke() {
+    unsafe {
+        core::arch::x86_64::outb(0x3F8, 1u8);
+    }
+}

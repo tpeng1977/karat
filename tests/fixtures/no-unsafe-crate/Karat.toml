@@ -1,0 +1,8 @@
+[package]
+name = "no-unsafe-crate"
+version = "0.1.0"
+edition = "2027"
+mode = "proved"
+
+[lib]
+crate-type = ["bin"]

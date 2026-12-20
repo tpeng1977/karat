@@ -1,0 +1,266 @@
+# 00 — The task
+
+## Mission
+
+Build **Karat**, a single language and toolchain in which one codebase can be a boot
+loader, a device driver, a network service, a GUI application, or a GPU kernel — with
+Rust's ownership discipline, Rattle's machine-checked contracts, and C++'s access to
+every target and every ABI.
+
+The deliverable is not a paper. It is a tool you can run: `karat new`, `karat check`,
+`karat prove`, `karat trust`, `karat build`, `karat target`, `karat diff`.
+
+Two constraints shape every decision below, and they are different in kind:
+
+- **Versatility is the point.** Karat must be usable for everything C++ is used for, in the
+  same language: OS kernels, drivers, services, network stacks, GUIs, GPU kernels, plugins.
+  `03 § 6` is the 32-row list that makes "as versatile as C++" checkable instead of
+  rhetorical; a capability C++ has and Karat cannot reach — natively or through a named
+  bridge — is a defect, not a non-goal.
+- **Resources belong to the user, not the design.** The numbers in this document that look
+  like caps are the development box's quota (see `§ Budget`). A shipped toolchain must use
+  every core and every byte the host has.
+
+## Canonical numbers
+
+Every count in this repository comes from this table. If a document disagrees with it, the
+document is wrong; if a measurement disagrees with it, this table is wrong and the
+measurement wins.
+
+| Quantity | Value | Where it is defined |
+|---|---|---|
+| targets | 9 (x86-64 ×3, aarch64 ×3, riscv64 ×1, SPIR-V, PTX) | `03 § 1` |
+| code generators | 3 (`llvm`, `karatver`, `cranelift`) + 2 GPU emitters, plus the shipped `c` backend that emits C for the system compiler | `02 § 4`, `12 § 1` |
+| obligation classes | 11 | `02 § 2` |
+| crate kinds for `new` | 8 (`bin lib os kernel service net gui gpu`) | `04 § 8` |
+| modes | 2 (`safety`, `proved`) | `01 § 10` |
+| dialects | 3 (`safety`, `proved`, `bridge`) | `01 § 10` |
+| C++ parity rows | 32: 25 native, 3 bridge, 4 refuse (3 of the native rows are `(M8)`) | `03 § 6` |
+| diagnostic codes | 35 error codes (10 implemented) + 6 warnings (2 implemented); bands in `04 § 6`, semantics in `08 § 4` | `04 § 6` |
+| `tools/karat` size | 9,521 lines, 10 files, 0 dependencies (front end 3,503 + evaluator, `c` backend with interval, trip-count, index-read/write and thread/device codegen, window host and PNG writer 6,018) | measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 9` |
+| fixture crates | 6, one per implemented error class; each checked in both renderings | `tests/README.md` |
+| example crates | 12, all check-clean; 4 of them (`cli-demo`, `index`, `accel`, `compute`) also build and run natively | measured: `karat check examples`; `12 § 4` |
+| vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 17 crates checked in total, 136 functions, 102 goals | measured: `karat check examples vendor`; `09 § 10` |
+| gates | 4: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `tests/proofs.ps1` | `AGENTS.md`; `12 § 8.6` |
+| elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv` | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
+| documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,102 lines |
+| Karat-written compiler code | 866 lines in two stages in one crate (`bootstrap/lexer`): `main.krt` 376 lines, lexer, 17 functions; `shape.krt` 490 lines, item grammar, 18 functions; 35 functions, 27 goals; compiled by `karat build` into a 271 KB native exe | measured: `karat check bootstrap/lexer`; `12 § 7` |
+| Karat-written front end, token census | matches `karat tokens` on all 19 `.krt` files, 18,250 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, item census | matches `karat shape` on 19 `.krt` files, 143 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
+
+## Why a fourth language
+
+The three we are borrowing from each win one axis and lose the others:
+
+| | Rust | Rattle | C++ |
+|---|---|---|---|
+| Memory safety by default | yes | yes (+ linear) | no |
+| Functional correctness provable | no | yes, to the binary | no |
+| Reaches every platform, ABI, GPU | mostly | x86-64 Linux only | yes |
+| Costs of adopting it | borrowck friction | 4–6 h bootstrap, proofs in a proof assistant | UB, tooling sprawl |
+| Runtime | none | none | none |
+
+No single one is usable as *the* language for a system that spans a kernel, a service, a
+window and a shader. Karat's bet: ownership and contracts are the same mechanism at
+different strengths, so one language can be used at "Rust strength" for the 95% of the
+code that is plumbing, and dialed to "Rattle strength" for the 5% that must not be wrong,
+without leaving the language or the toolchain.
+
+## Scope
+
+**In scope**
+
+- A surface language (`.krt`) with ownership, generics, traits, modules, contracts,
+  effects, required-reason `unsafe`, and an explicitly-bounded comptime.
+- A mid-level IR (`COR`) where contracts attach, so contracts survive every backend.
+- Three code generators — `llvm` (reach and performance), `karatver` (a small verified
+  backend for the safety-critical subset), `cranelift` (dev loop only, never shipped) — plus
+  two GPU emitters, SPIR-V and PTX, which share `karatver`'s obligation model but not its
+  certificate.
+- Verification: SMT-first obligation discharge, induction for loops, separation logic for
+  pointers, and a `by { }` escape hatch with a proof language small enough to trust.
+- A trust report per artifact: platform model hash, backend identity, axioms, trusted
+  crates, every `unsafe` with its reason, proof counts, verdict.
+- Targets: three instruction sets (x86-64, aarch64, riscv64gc) across Linux, Windows,
+  freestanding/`no_std`, our own OS, and SPIR-V/PTX for GPU — nine triples in total, listed
+  once in `docs/03-targets.md § 1` and nowhere else.
+- GUI: generated bindings (Win32, Cocoa, X11, Wayland, and a GPU-composited path) plus a
+  retained-mode widget crate — the language must not get in the way, and does not need to
+  own the toolkit.
+- C++ interop at the C ABI, and a generated-header bridge for the common C++ subset.
+
+**Out of scope (v1)**
+
+- Proving device (GPU) code correct. Kernel-level numerics stay unproved; we prove the
+  *launch contract* and statically separate host and device memory.
+- Exception unwinding, RTTI, and multiple inheritance as language features. C++ code using
+  them is reachable through the bridge, not through Karat.
+- `setjmp`/`longjmp` and computed `goto`. `Result` and `#[coroutine]` reach the same use
+  cases without making loop obligations unprovable.
+- A package registry with a central server. v1 is git + content hashes + vendoring.
+- Windows kernel drivers and macOS kernel extensions. User-mode and freestanding only.
+- Performance parity with hand-written C++ on day one. Parity is a milestone, not a
+  premise.
+
+Note what is *not* on this list any more. `async`/`await`, dynamic loading and reflection
+were refused in an earlier draft because "every backend must implement the lowering first".
+That is a reason to sequence the work, not to drop the capability: C++ reaches all three, so
+refusing them would make "as versatile as C++" false. They are now M8, with the lowering
+named in `03 § 6`. A JIT is the one that stays out, and for the same reason it is not in
+C++: it is a library you link (LLVM ORC, Cranelift), not a language feature.
+
+## Budget — the dev box is not the product
+
+Two different things get called "the budget" in this repository. They must never be
+confused, and a document that states one as the other is a bug.
+
+| | Development quota | Product ceiling |
+|---|---|---|
+| What it is | The machine this repo is developed and gated on: 4 threads, 8 GB RAM, 128 GB disk | Whatever the user's machine has |
+| What it constrains | What CI must be able to finish in 60 s; `-j4`; one build per worktree | Nothing |
+| Where it appears | `AGENTS.md`, timing numbers in `docs/05` | Nowhere — there is no such column |
+
+Rules that follow, and that `AGENTS.md` rule 10 makes binding:
+
+1. No compiled-in cap on threads, artifact size, crate count, or file size. `-j` defaults to
+   the host's thread count; CI passes `-j4` explicitly (`04 § 9`).
+2. Every resource number in `docs/` carries a label: *dev-box* or *hard*. A number with no
+   label is a bug, because the reader cannot tell whether it is a promise about their machine.
+3. Algorithms must be chosen for scale, not for the quota: streaming where streaming is
+   possible, parallelism that grows with cores, no O(n²) that "is fine for seven crates".
+   `02 § 4`'s diff budget is a CI affordability argument, not an algorithmic limit.
+4. Never optimize for the quota in a way that limits production: caching a 128 GB assumption,
+   sharding for exactly four threads, or a fixed-size pool are all defects even though they
+   are faster here.
+
+## Deliverables and acceptance criteria
+
+Each row is checkable. A milestone is done when its row is true and reproducible from a
+clean checkout. The timing half of "done" is measured on the development box (4 threads,
+8 GB, `§ Budget`); the row must be *true* on any machine, and it must not be *false* on a
+bigger one.
+
+| ID | Deliverable | Acceptance criterion | How to check it |
+|---|---|---|---|
+| D1 | `karat` CLI v0.1 | `cargo build -j4` from `tools/karat` succeeds with zero dependencies; `new/check/prove/trust/target` work; `check` exits 0 on all of `examples/` | `cd tools/karat && cargo build --release -j4` then `cargo run --release -- check ../../examples ../../vendor --deny-warnings; echo $?` → 0 |
+| D2 | Language spec | `01` resolves every construct used in `examples/`; no example uses an unlisted form | `01 § 14` construct index, read against `examples/**/*.krt` |
+| D3 | Obligation inventory | `prove` lists every `req`/`ens`/`invariant` as a stable goal ID with a status, never as prose | `cargo run --release -- prove ../../examples --json` — every entry has `id` and `status` |
+| D4 | Trust report | `trust` emits model, backend, axioms, unsafe reasons; a crate with an unreasoned `unsafe` fails `check` | `cargo run --release -- trust ../../examples/hello-os` and `pwsh tests/run.ps1` (fixture `unreasoned-unsafe`) |
+| D5 | Four domain crates | `hello-os`, `net-service`, `gui-app`, `gpu-kernel` all check and report a verdict | `cargo run --release -- check ../../examples --json` → 4 crates, 0 errors |
+| D6 | C++ parity matrix | Every row of the 32-row matrix has a mechanism and a decision (native / bridge / refuse), and every refusal names its replacement | `03 § 6`, counted against `00 § Canonical numbers` |
+| D7 | Reproducibility | Two builds of the same crate on the same target produce byte-identical artifacts; the report records the hash | `karat build --check-repro` (M3) — until then this row is *specified*, not met |
+| D8 | Diagnostic interface | The machine form of a diagnostic carries the fields of `08 § 1`, in the documented order, and agrees with the terminal form on every fixture | `pwsh tests/run.ps1` — each fixture is compared in both renderings; `karat check tests/fixtures/bad-manifest --json` parses with a standard JSON reader |
+
+D1–D5 and D8 ship in this repository today, with the check in the right-hand column runnable on
+a clean checkout. D6 is a table with decisions. D7 is specified and unbuilt; it is the one row
+whose "how to check" command exits 3 today, which is the honest state and why the row says
+so.
+
+**v1 is done when** a stranger can check out the repository on any machine, build the
+tool in under a minute, `karat build` a `#![no_std]` image that boots to a shell on
+`aarch64-none-elf`, and read a receipt that names every assumption standing between them and
+that shell. Everything in this document is either a step toward that sentence or a reason it
+is taking longer than it looks.
+
+### Honesty note on v0.1
+
+`tools/karat` today is a **front end plus an evaluator**. The front end is manifest parsing, a
+real lexer with string- and comment-aware delimiter checking, item extraction,
+contract/effect/unsafe inventory, and trust-report generation. The evaluator is `karat run`
+(`docs/11`): it lexes, parses and tree-walks a subset of the surface language, and it can open
+a window. Neither part typechecks, borrow-checks, generates code, or calls a solver.
+Everything printed by `check`/`prove`/`trust` is a measurement of source text plus declared
+intent, and `prove` says `inventory` — not `proved` — for that reason; everything printed by
+`run` is what a tree-walking interpreter computed, which is evidence that the subset is
+executable and not evidence that the language is verified. M2/M3 replace those statuses with
+real verdicts; until then no document in this repo may describe an artifact as verified.
+
+## Milestones
+
+| M | Goal | Exit criterion | Budget |
+|---|---|---|---|
+| M0 | Front end + repo | D1, D2, D5 green; diagnostics have codes | done |
+| M1 | Types and ownership | `karat check --types` rejects use-after-move, double-drop, unproven bounds; diagnostics cite the loan path | 6 wk × 4 thr |
+| M2 | COR + obligations | Contracts lowered to COR goals; `prove` reports `proved`/`open` with solver-free goals closed by simplification only | 10 wk |
+| M3 | LLVM backend | `karat build` produces ELF/PE/COFF/`no_std` objects; D7 byte-identical; the three lists in the next paragraph exist and are complete. **Today a `c` backend (`12`) produces a native PE on x86-64 Windows; nothing in this row's exit criterion is met by it** | 12 wk |
+| M4 | Solver | SMT (bitvectors + arrays + linear arith) closes ≥90% of goals in `examples/` unaided; induction for loops | 14 wk |
+| M5 | `karatver` backend | A verified subset backend with a per-pass certificate, cross-checked by `karat diff` on 10⁶ inputs | 20 wk |
+| M6 | GPU | `kernel fn` → SPIR-V and PTX; host/device memory separation enforced; launch contract checked | 8 wk |
+| M7 | GUI + our OS | An event loop and one window on Linux and Windows; a boots-to-shell image on `aarch64-none-elf` | 12 wk |
+| M8 | Versatility closure | `#[coroutine]` + one executor works on `llvm` and `karatver`; `lib::open` loads a plugin through a checked vtable; `#[reflect]` metadata readable in `comptime`. The three `(M8)` rows of `03 § 6` become native or are rewritten as bridge/refuse in public | 10 wk |
+| M9 | Developer tooling | `karat fmt --check` is clean on `examples/`; `karat test` runs the three test kinds of `10 § 2` and fails when an assertion fails; `karat doc --open` renders and refuses a broken link (`E-0901`); `karat lsp` answers hover and go-to-definition on `net-service` | 8 wk |
+
+Sums to 100 weeks of serial work, which is about two years at 4 threads if the threads
+parallelize perfectly and longer in practice — the honest figure is "two years, one small
+team". The ordering is chosen so that every milestone leaves a usable tool, which is also
+the reason M0 could ship first. Note that the 4-thread divisor is a scheduling estimate for
+this team's machine, not a property of the compiler: on a 64-core host, the same work
+parallelizes 16× better, and nothing in the design stands in its way.
+
+### What M3 must be able to show
+
+`02 § 4` says every optimization is either covered by a cited result, validated per
+compilation, or listed as assumed. That sentence is only true if the three lists exist, so
+M3's exit criterion includes them:
+
+1. **Cited** — optimizations whose refinement is published, with a citation per entry.
+2. **Validated** — optimizations with a translation-validation obligation emitted per
+   compilation, and the obligation's pass rate.
+3. **Assumed** — optimizations shipped without either, named per target, printed in every
+   receipt that depends on them.
+
+An optimization that is in none of the three lists is a bug in the list, not a free lunch.
+
+## Objections, answered
+
+The ten objections this design gets, with the answer that survives contact with the
+repository. Anything here that is not yet true says which milestone makes it true.
+
+| Objection | Answer |
+|---|---|
+| "This is vaporware with a glossary." | Six of eight acceptance criteria are runnable today (`00 § Deliverables`, the right-hand column); `cargo build` is 3 s, `check` is 283 ms wall time (`docs/05`), and `docs/05` is a real transcript. What does not exist is a typechecker, a solver and a backend — named as M1–M3, with `build` exiting 3 instead of pretending. |
+| "Why not Rust plus Kani/Prusti/Verus?" | Those bolt verification onto Rust's *surface* and inherit its target story: no `no_std` kernel with proved contracts, no GPU, no C++ ABI. Karat's bet is that contracts belong in the IR, so one proof survives every backend — which is what makes nine targets affordable. If that bet is wrong, this project is a slower Rust, and `02 § 7` is where it would show. |
+| "Then why not F\*/Lean/Verus for the verified part?" | Because the 95% that is plumbing would have to be written somewhere else. Karat's contribution is the *same language* at two strengths, with a receipt that says which strength you used on which line. |
+| "Rattle already proved a compiler. This is re-invention." | Rattle proves one target (x86-64 Linux, no libc) and costs 32 GiB and 4–6 hours to bootstrap. Karat borrows the structure (contracts on an IR, trusted frontend, receipts) and spends it on reach and adoption cost. Both can be right. |
+| "Linear by default is unusable." | `#[derive(Drop)]` is one line, `#[derive(Copy)]` is another, and `safety` mode requires no contracts at all. Linearity is the default because kernels leak; it is not the only option because tools leak too. |
+| "Nobody will learn CL." | CL is small on purpose: no recursion without a measure, no `assert!`, SMT-shaped arithmetic, and `by proof` when it is not enough. A contract you cannot read is a comment with better marketing. |
+| "M5 and M7 will never land." | Probably not on this budget, which is why every milestone leaves a usable tool and M0 shipped first. A project that is useful at 20% is a different risk from one that is useful at 100%. |
+| "Your receipt can be forged." | Yes, in the sense that any report can: the CLI is in the receipt's TCB (`02 § 1`). The mitigations are that `trust` regenerates from source every run, `--check-repro` compares reports, and signing is a named M3 addition rather than a claim today. |
+| "Nine targets × three backends is eight documents and one parser." | True, and it is the honest ratio: the docs are the specification, the parser is what can be verified today. The alternative ratio is a parser with no spec, which is how projects get a sixth target that quietly disagrees with the other five. |
+| "The 10⁶-input differential test proves nothing." | Correct — it finds bugs, it does not prove equivalence, and `02 § 4` says so in the same sentence that describes it. It is a cheap net under a prover, not a substitute for one. |
+| "GPU support is a marketing bullet." | The launch contract is checkable and the numerics are explicitly unproved (`03 § 5`). If the claim were "GPU code is verified", it would be marketing; it is "the boundary is checked and the rest is labelled". |
+
+## Risks
+
+Each risk has a trigger — the observation that means it is happening — because a risk without
+a trigger is a worry.
+
+| Risk | Trigger | Consequence | Mitigation |
+|---|---|---|---|
+| Contracts make the language unusable for plumbing | a crate in `safety` mode needs a contract to compile | Nobody adopts it; the verified 5% never gets written because the 95% got abandoned | `safety` mode is the default: Rust parity, zero contracts, same syntax. Contracts are opt-in per crate. |
+| Solver brittleness | more than 30 s crate-wide, or a goal open after tier 2 + tier 3 | Proof work becomes a second job | Every goal is visible with its facts; `by { }` is always available; the tool prints the two facts that would close it. |
+| Verified backend too small to matter | a domain crate cannot be lowered to `karatver` | Theorems about a language nobody ships | Two backends + `karat diff`; certificates optional per pass; the receipt says exactly what the theorem covers. |
+| Platform models rot | a model whose trace corpus is older than the last kernel release | Proofs describe a machine that no longer exists | Model per target with version + hash in every receipt; `karat model crosscheck` (M4) diffs model against recorded traces. |
+| C++ parity is a tar pit | a matrix row that has been "native (in progress)" for two milestones | Years spent re-implementing an ABI | Parity is the 32-row matrix, row by row, with an explicit "bridge" or "refuse" for each; a row that cannot land gets demoted to bridge. |
+| 4 threads / 8 GB | `check` on `examples/` over 60 s, or a build that needs a swap file | Builds thrash, progress is invisible in CI | Per-function fingerprints; one target dir; `-j` capped at 4; the budget is 60 s and the measurement is 283 ms wall time for the whole suite (241 ms of which is process start on a scanning machine), so there is room for the typechecker to be slow later — and the 4-thread cap is still untested, since nothing yet parallelises. |
+| Documentation outruns the tool | a doc claims a flag, code or path that `tools/karat` does not have | The receipt becomes the marketing it was built to avoid | `00 § Canonical numbers`, the review log, and rule 6 ("docs are code") — plus a review pass per milestone. |
+
+## Open
+
+Blocked work goes here, in the shape `AGENTS.md` prescribes. Empty is the current state, and
+an entry here is not a failure — a silent workaround is.
+
+## Definition of done for any change
+
+1. `karat check` green on `examples/`.
+2. Trust report regenerated if claims moved.
+3. `docs/` updated if syntax, diagnostics, or normative behavior moved.
+4. The change description states: what is now checked, what is still assumed.
+
+
+
+
+
+
+
+

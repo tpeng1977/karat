@@ -1,0 +1,67 @@
+//! A window abstraction with no per-platform code in the user's crate.
+//!
+//! `karat-ui` generates Win32 / Cocoa / X11 / Wayland bindings at build time and
+//! keeps the buffer operations inside the checked region, so an app never writes
+//! `unsafe` to draw a rectangle. See docs/03-targets.md § GUI.
+
+pub struct Color {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+impl Color {
+    pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };
+
+    pub fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color { r, g, b }
+    }
+}
+
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub struct Canvas {
+    rect: Rect,
+}
+
+impl Canvas {
+    pub fn bounds(&self) -> Rect {
+        self.rect
+    }
+
+    pub fn fill(&mut self, _c: Color) {}
+
+    pub fn text_centered(&mut self, _r: Rect, _s: &str, _size: f32, _c: Color) {}
+}
+
+pub struct Exit;
+
+pub struct App {
+    title: &'static str,
+    w: u32,
+    h: u32,
+}
+
+impl App {
+    pub fn new(title: &'static str, w: u32, h: u32) -> App {
+        App { title, w, h }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+
+    pub fn on_draw<F: Fn(&mut Canvas)>(&self, f: F) {
+        let mut canvas = Canvas { rect: Rect { x: 0, y: 0, w: self.w, h: self.h } };
+        f(&mut canvas);
+    }
+
+    pub fn run(&self) -> Exit {
+        Exit
+    }
+}

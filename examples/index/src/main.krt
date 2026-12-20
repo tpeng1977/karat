@@ -1,0 +1,76 @@
+//! index: the same arrays, indexed by all three engines.
+//!
+//! `a[i]` is the obligation Rust spends a branch on. Here it is the obligation the compiler
+//! tries to discharge: if the intervals prove `0 <= i < len`, the C is a plain load; if they
+//! do not, the C is one branch that names the two numbers when it fires (`docs/12 § 8.7`).
+//!
+//! Run it three ways and compare the digits:
+//!
+//!     karat run   examples/index
+//!     karat build examples/index --run
+//!     karat run   examples/index -- --trap      (must exit 70, from `build`)
+//!
+//! The three sums below are the same array read three ways: a literal length the compiler
+//! knows, a loop whose bound *is* that length, and an index the analysis cannot bound.
+
+/// Sum of a fixed table read with a constant index: every access is proved.
+fn by_constant() -> i64 {
+    let t = [10, 20, 30, 40, 50];
+    let mut s = 0;
+    s += t[0];
+    s += t[2];
+    s += t[4];
+    s
+}
+
+/// The canonical case: the loop bound is the array's length, so `i < len` is the trip count
+/// the analysis already computes. `xs[i]` needs no branch.
+fn by_loop() -> i64 {
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8];
+    let mut s = 0;
+    for i in 0..len(xs) {
+        s += xs[i];
+    }
+    s
+}
+
+/// An index the analysis cannot bound: the access keeps its check, and the half that is proved
+/// (`i >= 0`) is handed to the C compiler as an `assume`.
+fn by_argument(n: i64) -> i64
+    req { 0 <= n }
+    req { n < 8 }
+{
+    let ys = [1, 1, 2, 3, 5, 8, 13, 21];
+    let mut s = 0;
+    let mut i = 0;
+    while i <= n
+        invariant { 0 <= i }
+        decreases { 9 - i }
+    {
+        s += ys[i];
+        i += 1;
+    }
+    s
+}
+
+/// Deliberately out of bounds: `karat run` refuses it, and so does the binary, with `E-0700`.
+fn out_of_bounds() -> i64 {
+    let z = [7, 8, 9];
+    let k = 3;
+    z[k]
+}
+
+fn main() {
+    let a = by_constant();
+    let b = by_loop();
+    let c = by_argument(4);
+    println!("by_constant  {}", a);
+    println!("by_loop      {}", b);
+    println!("by_argument  {}", c);
+    println!("total        {}", a + b + c);
+
+    // `--trap` shows the check that was *kept* doing its job.
+    if arg(0) == "--trap" {
+        println!("trap         {}", out_of_bounds());
+    }
+}

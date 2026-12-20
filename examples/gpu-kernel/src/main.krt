@@ -1,0 +1,63 @@
+//! One kernel, two GPU backends, and a host side whose only obligation is the
+//! launch contract. Device numerics stay unproved, and the trust report says so
+//! in as many words rather than implying otherwise.
+
+use core::mem::{len, size_of};
+use gpu::{block_id, thread_id, Device, Stream};
+
+pub const BLOCK: u32 = 256;
+
+/// `y = a * x + y`, the hello world of GPU compute.
+///
+/// The `req` is the launch contract: it is checked on the host, once, and it is
+/// the *only* thing a kernel proves. A device pointer cannot appear on the host
+/// side and a host reference cannot appear here, so the memory-space boundary is
+/// a type error rather than a runtime crash.
+#[kernel(block = BLOCK, grid = grid_for)]
+pub fn saxpy(n: usize, a: f32, x: &Device<f32>, y: &mut Device<f32>)
+    req { len(x) >= n }
+    req { len(y) >= n }
+    req { len(x) == len(y) }
+    ens { unchanged(x) }
+{
+    let i = block_id() * BLOCK + thread_id();
+    if i < n {
+        y[i] = a * x[i] + y[i];
+    }
+}
+
+#[logic]
+#[total]
+pub fn grid_for(n: usize) -> u32
+    req { n > 0 }
+    ens { result as usize * BLOCK as usize >= n }
+{
+    ((n + BLOCK as usize - 1) / BLOCK as usize) as u32
+}
+
+/// A reduction over thousands of shapes, on the host, with the same source
+/// compiled for the CPU when no device is present.
+#[total]
+pub fn reduce_sum(values: &[f32]) -> f32
+    req { len(values) > 0 }
+    ens { result >= 0.0 }
+{
+    let mut total = 0.0f32;
+    let mut i = 0;
+    while i < len(values)
+        invariant { i <= len(values) }
+        decreases { len(values) - i }
+    {
+        total = total + values[i];
+        i += 1;
+    }
+    total
+}
+
+pub fn run(stream: &Stream, n: usize) -> Result<f32, gpu::Error> {
+    let x = stream.upload(&vec![1.0f32; n])?;
+    let mut y = stream.upload(&vec![2.0f32; n])?;
+    stream.launch(saxpy, n, 2.0, &x, &mut y)?;
+    let out = stream.download(&y)?;
+    Ok(reduce_sum(&out))
+}

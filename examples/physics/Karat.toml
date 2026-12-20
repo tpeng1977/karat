@@ -1,0 +1,12 @@
+[package]
+name = "physics"
+version = "0.1.0"
+edition = "2027"
+mode = "proved"
+
+[lib]
+crate-type = ["bin"]
+
+[deps]
+math = { path = "../../vendor/math" }
+cli = { path = "../../vendor/cli" }

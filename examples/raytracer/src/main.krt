@@ -1,0 +1,290 @@
+//! raytracer: a small sphere-and-plane ray tracer, in Karat, over the `math` crate.
+//!
+//! It is the demo that uses the most of the language at once — structs of structs, an
+//! array of them, methods on `&self`, recursion with a depth budget, floating-point
+//! arithmetic, a deterministic PRNG — and it produces a file you can look at:
+//!
+//!   karat run examples/raytracer -- ppm > scene.ppm        # a P3 image on stdout
+//!   karat run examples/raytracer -- window                 # the same pixels in a window
+//!   karat run examples/raytracer -- window --shot shots --frames 2   # …or a PNG
+//!
+//! Pixels are rendered once, before the display list exists, so a frame costs a `fill_rect`
+//! per pixel and the renderer's clock is the only thing the window shows.
+
+use math::{Vec3, Rng, clamp, gamma, to_byte};
+use ui::{App, Canvas, Color, Rect, Exit};
+
+const DEFAULT_W: i64 = 168;
+const DEFAULT_H: i64 = 96;
+const DEFAULT_SAMPLES: i64 = 2;
+const MAX_DEPTH: i64 = 3;
+const SCALE: i64 = 3;
+
+/// A sphere: centre, radius, albedo, and how much of the incoming ray it mirrors.
+struct Sph {
+    pub c: Vec3,
+    pub r: f64,
+    pub alb: Vec3,
+    pub shiny: f64,
+}
+
+/// The nearest thing a ray hit, and what.
+struct Hit {
+    pub t: f64,
+    pub idx: i64,
+    pub n: Vec3,
+}
+
+fn miss() -> Hit {
+    Hit { t: -1.0, idx: -1, n: Vec3::zero() }
+}
+
+/// Ray-sphere, with the nearest positive root. `rd` is a unit vector, so `t` is distance.
+fn hit_sphere(s: &Sph, ro: &Vec3, rd: &Vec3) -> f64
+    ens { result == -1.0 || result > 0.0 }
+{
+    let oc = ro.sub(&s.c);
+    let b = oc.dot(rd);
+    let c = oc.dot(&oc) - s.r * s.r;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return -1.0;
+    }
+    let sq = sqrt(disc);
+    let t0 = (0.0 - b) - sq;
+    if t0 > 0.001 {
+        return t0;
+    }
+    let t1 = (0.0 - b) + sq;
+    if t1 > 0.001 {
+        return t1;
+    }
+    -1.0
+}
+
+/// The ground: `y = -1`, a checkerboard, so the reflection has something to show.
+fn hit_plane(ro: &Vec3, rd: &Vec3) -> f64 {
+    if abs(rd.y) < 1e-9 {
+        return -1.0;
+    }
+    let t = (0.0 - 1.0 - ro.y) / rd.y;
+    if t > 0.001 {
+        return t;
+    }
+    -1.0
+}
+
+fn plane_albedo(p: &Vec3) -> Vec3 {
+    let u = floor(p.x) as i64;
+    let v = floor(p.z) as i64;
+    if (u + v) % 2 == 0 {
+        return Vec3::new(0.78, 0.76, 0.72);
+    }
+    Vec3::new(0.32, 0.34, 0.38)
+}
+
+/// Nearest hit across the whole scene. A linear scan of four spheres: at this size a BVH
+/// would cost more in allocations than it saves in intersections, and the interpreter is
+/// the bottleneck either way.
+fn nearest(scene: [Sph], ro: &Vec3, rd: &Vec3) -> Hit {
+    let mut best = miss();
+    let mut i = 0;
+    while i < len(scene)
+        invariant { 0 <= i }
+        decreases { len(scene) - i }
+    {
+        let t = hit_sphere(&scene[i], ro, rd);
+        if t > 0.0 && (best.t < 0.0 || t < best.t) {
+            best = Hit { t, idx: i, n: ro.add(&rd.scale(t)).sub(&scene[i].c).scale(1.0 / scene[i].r).norm() };
+        }
+        i += 1;
+    }
+    let tp = hit_plane(ro, rd);
+    if tp > 0.0 && (best.t < 0.0 || tp < best.t) {
+        let p = ro.add(&rd.scale(tp));
+        best = Hit { t: tp, idx: -2, n: Vec3::new(0.0, 1.0, 0.0) };
+    }
+    best
+}
+
+fn sky(rd: &Vec3) -> Vec3 {
+    let t = 0.5 * (rd.y + 1.0);
+    let top = Vec3::new(0.24, 0.34, 0.55);
+    let bottom = Vec3::new(0.86, 0.90, 0.96);
+    bottom.scale(1.0 - t).add(&top.scale(t))
+}
+
+fn light_dir() -> Vec3 {
+    Vec3::new(0.6, 0.8, 0.35).norm()
+}
+
+/// Direct light, one shadow ray, one ambient term. `depth` counts mirror bounces.
+fn shade(scene: [Sph], ro: &Vec3, rd: &Vec3, depth: i64) -> Vec3
+    req { depth >= 0 }
+    req { depth <= MAX_DEPTH }
+{
+    let h = nearest(scene, ro, rd);
+    if h.t < 0.0 {
+        return sky(rd);
+    }
+    let p = ro.add(&rd.scale(h.t));
+    let alb = if h.idx == -2 {
+        plane_albedo(&p)
+    } else {
+        scene[h.idx].alb
+    };
+    let l = light_dir();
+    let mut n = h.n;
+    if n.dot(rd) > 0.0 {
+        n = n.neg();
+    }
+    // Shadow: one ray to the light, and nothing between.
+    let shadow_ro = p.add(&n.scale(0.002));
+    let sh = nearest(scene, &shadow_ro, &l);
+    let mut lit = 1.0;
+    if sh.t > 0.0 {
+        lit = 0.15;
+    }
+    let diff = clamp(n.dot(&l), 0.0, 1.0);
+    let mut col = alb.scale(lit * (0.25 + 0.75 * diff));
+
+    if h.idx != -2 && depth < MAX_DEPTH {
+        let shin = scene[h.idx].shiny;
+        if shin > 0.0 {
+            let refl = rd.reflect(&n).norm();
+            let bounce = shade(scene, &shadow_ro, &refl, depth + 1);
+            col = col.scale(1.0 - shin).add(&bounce.scale(shin));
+        }
+    }
+    col
+}
+
+/// One pixel: stratified samples over the pixel square, averaged.
+fn pixel(scene: [Sph], rng: &mut Rng, x: i64, y: i64, w: i64, h: i64, samples: i64) -> Vec3 {
+    let aspect = w as f64 / h as f64;
+    // A 2×0.45 half-height at unit distance: about 48° horizontally, which is the framings a
+    // still camera with a 35 mm lens gives.
+    let half = 0.42;
+    let mut acc = Vec3::zero();
+    let mut s = 0;
+    while s < samples
+        invariant { 0 <= s }
+        decreases { samples - s }
+    {
+        let jx = rng.next_f64();
+        let jy = rng.next_f64();
+        let u = ((x as f64 + jx) / w as f64 * 2.0 - 1.0) * aspect * half;
+        let v = (1.0 - (y as f64 + jy) / h as f64 * 2.0) * half;
+        let eye = Vec3::new(0.0, 0.55, 3.6);
+        let rd = Vec3::new(u, v - 0.05, -1.0).norm();
+        acc = acc.add(&shade(scene, &eye, &rd, 0));
+        s += 1;
+    }
+    acc.scale(1.0 / samples as f64)
+}
+
+fn scene() -> [Sph] {
+    [
+        Sph { c: Vec3::new(0.0, -0.2, 0.0), r: 0.85, alb: Vec3::new(0.85, 0.24, 0.20), shiny: 0.05, },
+        Sph { c: Vec3::new(1.55, -0.45, -0.6), r: 0.60, alb: Vec3::new(0.95, 0.80, 0.25), shiny: 0.85, },
+        Sph { c: Vec3::new(-1.45, -0.55, -0.35), r: 0.45, alb: Vec3::new(0.25, 0.55, 0.90), shiny: 0.55, },
+        Sph { c: Vec3::new(-0.35, -0.68, 1.35), r: 0.32, alb: Vec3::new(0.92, 0.92, 0.95), shiny: 0.95, },
+    ]
+}
+
+fn to_color(v: &Vec3) -> Color {
+    Color::rgb(to_byte(gamma(v.x)), to_byte(gamma(v.y)), to_byte(gamma(v.z)))
+}
+
+fn main() -> Exit {
+    let mut w = DEFAULT_W;
+    let mut h = DEFAULT_H;
+    let mut samples = DEFAULT_SAMPLES;
+    let a = arg(0);
+    if len(a) > 0 {
+        w = a.parse();
+    }
+    let b = arg(1);
+    if len(b) > 0 {
+        h = b.parse();
+    }
+    let c = arg(2);
+    if len(c) > 0 {
+        samples = c.parse();
+    }
+    let mode = arg_or_mode();
+
+    let sc = scene();
+    let mut rng = Rng::new(20261220);
+    let mut img = [];
+    let t0 = now_ms();
+    let mut y = 0;
+    while y < h
+        invariant { 0 <= y }
+        decreases { h - y }
+    {
+        let mut x = 0;
+        while x < w
+            invariant { 0 <= x }
+            decreases { w - x }
+        {
+            img.push(pixel(sc, &mut rng, x, y, w, h, samples));
+            x += 1;
+        }
+        y += 1;
+        if y % 12 == 0 {
+            eprintln!("  rendered {}/{} rows", y, h);
+        }
+    }
+    let ms = now_ms() - t0;
+
+    if mode == "ppm" {
+        print!("P3\n{} {}\n255\n", w, h);
+        let mut k = 0;
+        while k < len(img)
+            invariant { 0 <= k }
+            decreases { len(img) - k }
+        {
+            let v = img[k];
+            print!("{} {} {} ", to_byte(gamma(v.x)), to_byte(gamma(v.y)), to_byte(gamma(v.z)));
+            if (k + 1) % w == 0 {
+                print!("\n");
+            }
+            k += 1;
+        }
+        eprintln!("{}x{} · {} sample(s) · {} rays traced · {} ms", w, h, samples, w * h * samples, ms);
+        return Exit::Close();
+    }
+
+    let canvas_w = w * SCALE;
+    let canvas_h = h * SCALE;
+    let app = App::new("karat raytracer · sphere + plane", canvas_w, canvas_h);
+    app.on_draw(|canvas: &mut Canvas| {
+        let mut j = 0;
+        while j < len(img)
+            invariant { 0 <= j }
+            decreases { len(img) - j }
+        {
+            let gx = j % w;
+            let gy = j / w;
+            canvas.fill_rect(Rect::new(gx * SCALE, gy * SCALE, SCALE, SCALE), to_color(&img[j]));
+            j += 1;
+        }
+        canvas.text_at(10, canvas_h - 24, "karat raytracer · " + w.to_string() + "x" + h.to_string(), 13, Color::rgb(20, 24, 30));
+    });
+    eprintln!("rendered {}x{} in {} ms; opening a window", w, h, ms);
+    app.run()
+}
+
+/// `ppm` prints an image and exits; anything else draws it. Kept out of `main` so the
+/// branch is a function call and not a mode flag threaded through the renderer.
+fn arg_or_mode() -> str {
+    let s = arg(3);
+    if len(s) == 0 {
+        return "ppm";
+    }
+    s
+}
+
+
+

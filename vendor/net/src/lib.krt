@@ -1,0 +1,53 @@
+//! The socket and request surface the `net-service` example is written against.
+
+pub struct Error {
+    pub offset: usize,
+    pub code: u16,
+}
+
+pub struct Request<'a> {
+    pub method: &'a [u8],
+    pub path: &'a [u8],
+    pub body: &'a [u8],
+}
+
+pub struct Conn {
+    id: u32,
+}
+
+impl Conn {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn is_open(&self) -> bool {
+        true
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        Ok(buf.len())
+    }
+
+    pub fn respond(&mut self, _request: &Request<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl<'a> Request<'a> {
+    pub fn parse(_buf: &'a [u8]) -> Result<Request<'a>, Error> {
+        Ok(Request { method: b"GET", path: b"/", body: b"" })
+    }
+}
+
+pub mod grammar {
+    /// The specification the parser's contract is written against: a request is
+    /// accepted exactly when this says so.
+    #[logic]
+    #[total]
+    pub fn accepts(_buf: &[u8]) -> bool;
+
+    pub fn parse(buf: &[u8], offset: usize) -> Result<super::Request<'_>, super::Error> {
+        let _ = offset;
+        super::Request::parse(buf)
+    }
+}

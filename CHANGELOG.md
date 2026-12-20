@@ -1,0 +1,401 @@
+# Changelog
+
+Karat is pre-1.0 and says so everywhere. This file records what changed *between deliveries
+of this repository*, in the order the documents and the tool changed. It is not a promise
+about the language; the language's own stability rules are `04 § 2` (editions) and
+`03 § 7.1` (ABI).
+
+## v0.9 (this repository state)
+
+**Stage 1 of self-hosting, `substr`, and `len(str)` becomes bytes for real**
+
+- **`bootstrap/lexer/src/shape.krt` (490 lines) — the item grammar, in Karat.** The second stage
+  after the lexer: it scans the same bytes a second time and prints the *item census* a front end
+  has after parsing — `kind name line` for every top-level `fn`, `struct`, `impl` and `const`, in
+  source order, then `items <n>`. It is the same crate as the lexer (`Manifest::sources` merges
+  `src/*.krt`), so one `karat build` produces one exe with two modes: `<file>` for the token
+  census, `--shape <file>` for the item census.
+- **`karat shape <file>` is the Rust side of that diff**, and `bootstrap/shape.ps1` is the fifth
+  gate: it builds the crate, runs both front ends over every `.krt` file under `examples/`,
+  `vendor/` and `bootstrap/`, and requires the two censuses to be equal line for line — **19
+  files, 143 items, 0 mismatches**. `parse.rs` grew the `line` field on `StructDecl`/`ImplBlock`/
+  `ConstDecl` and a `Program::shape()` that sorts the per-category vectors back into source order,
+  because an item census is not a per-category one.
+- **`substr(s, from, to) -> str`** in both engines — byte offsets, clamped. It exists because a
+  front end that reports a name needs the bytes it saw, and the language had no way to get them:
+  `byte_at` reads one byte, `split` needs a separator. `12 § 2` and `11 § 4` list it; `12 § 7.1`
+  is where it is argued for.
+- **`len(str)` is bytes in the interpreter too.** It counted characters while the `c` backend
+  used `strlen`, which the lexer diff had already caught (`12 § 7`, finding 2) and the
+  interpreter had not been fixed for. Stage 1 could not agree across engines on a source file
+  containing `—` until the interpreter changed rather than the test: the spec already said bytes,
+  so the engine was wrong.
+- **What is still not self-hosted, stated as a number.** The census stops at item bodies: they
+  are skipped by brace balance, not parsed. The parser proper needs `enum` and generics lowered,
+  the checker needs a symbol table and `Vec<..>`-shaped storage, and `cgen` has neither
+  (`12 § 6`, `§ 8.8`). One `enum`/`trait`/`extern`/`macro_rules!` form in the repository sits
+  outside the census for that reason, and both gates print the count instead of hiding it.
+
+## v0.8
+
+**Two libraries, four demos, and a `[deps]` that resolves**
+
+- **`[deps] path` now contributes sources.** Until this delivery the table was parsed and
+  validated (`E-0601` on a missing path) and then ignored, which made `vendor/` documentation.
+  `source_closure` in `main.rs` walks `path` dependencies depth-first, dependencies first, with a
+  visited set, and splices every `src/*.krt` into the one flat namespace both engines already use.
+  `karat check` deliberately still uses `Manifest::sources`, so a dependency's goals are not
+  counted twice and `00 § Canonical numbers` stays comparable. No lockfile, no hash, no version
+  negotiation: `04 § 3` now says exactly that in a paragraph instead of implying more.
+- **Two vendor crates are real code.** `vendor/math` (29 functions: `Vec3`, `Ray`, `Rng`,
+  `Disk`, `clamp`, `lerp`, `smoothstep`, `gamma`, `to_byte`, `rad`, `dist`) and `vendor/cli`
+  (12: `arg_or`, `int_arg`, `pad_left/right`, `rule`, `row`, `num`, `fixed`, `sci`, `color`,
+  `bold`, `bar`). The PRNG is a 31-bit Lehmer generator on purpose: Karat's integer arithmetic is
+  checked, so a 64-bit multiply would trap on the first step (`11 § 3`). `vendor/core`, `net`
+  and `ui` remain declarations, and `09 § 10` is the table that says which is which and what
+  each is allowed to become.
+- **`examples/compute`** — a fixed-point Mandelbrot (integer only, because the device dialect has
+  no floating point) run through `mandel_chunk` on one core, on 32 chunks via `par_run`, and on
+  the device via `gpu_run`. It **builds and runs**: the binary prints `116390` from all three
+  engines on this box and then `agree`; the GPU column is an RTX 3060 and 16 ms against 1 ms on
+  twelve threads for 4,608 pixels, which is the honest shape of a 4,608-pixel problem rather
+  than a bandwidth claim. Timing is behind `-- 32 timing` and goes to stderr, because
+  `tests/proofs.ps1` compares the interpreter's output with the `-ftrapv` binary's line for line
+  and a clock in the answer stream would make every engine disagree by design.
+- **`examples/raytracer`** — four spheres and a checkerboard plane, one shadow ray per hit, up to
+  three mirror bounces, stratified samples, gamma at the end. `-- 240 135 3 ppm` writes a P3
+  image on stdout (97,200 rays, 9.5 s); `--frames 3 --shot shots -- 120 68 1 window` draws the
+  same pixels as 3×3 rects through `ui`, which is the only way a renderer is testable without a
+  desktop. `karat build` refuses it — an array of structs is a layout the backend does not have
+  (`12 § 4`) — and the crate says so in its own header.
+- **`examples/physics`** — the Chenciner–Montgomery figure-eight, RK4 at `dt = 0.001`. After one
+  period (6,326 steps, 2.1 s) the energy has moved by `1.46e-13` relative and the bodies are back
+  within `1.09e-4`. Those are printed, not asserted; a demo of an integrator that did not print
+  its energy would be a demo of a line of code.
+- **`examples/http-demo`** — HTTP/1.1 request parsing, a three-route router, response
+  serialisation, over a corpus of eight requests including a bad version, a missing body, an
+  unknown method and a malformed header. It is the protocol half of a service; the four builtins
+  a socket layer needs are named in `09 § 10`, and none of them exist, so nothing here pretends
+  to listen.
+- **A parser fix found by writing the demos.** `take_type` did not stop at `}`, so a struct whose
+  last field had no trailing comma consumed the closing brace as part of the type and reported
+  the *next* `{`. One token added to the stop set (`parse.rs`), and `struct S { c: i64, r: f64 }`
+  now parses the way `01` writes it.
+- Gates re-run: `check` **17 crates / 17 files / 136 fn / 102 goals, 0 error / 0 warning**;
+  `tests/run.ps1` **6 fixtures failed exactly as specified**; `bootstrap/diff.ps1` **18 files /
+  15,454 tokens / 0 mismatches**; `tests/proofs.ps1 -Fuzz 30` **108 comparisons / 0 failures over
+  6 crates** (`physics` and `raytracer` are skipped as refused, which is a row the gate prints).
+  `tools/karat` is 9,521 lines, 10 files, 0 dependencies.
+
+## v0.7 (this repository state)
+
+**The name: Cairn → Karat, `.cai` → `.krt`, and everything derived from either**
+
+- One rename, applied to source, documents, scripts and fixtures in the same pass, because a
+  name that is right in `README` and wrong in `tests/proofs.ps1` is a gate that tests the old
+  thing. Six tokens moved: `Cairn` → `Karat` (169), `cairn` → `karat` (460), `CAIRN_` → `KARAT_`
+  (26, the four environment variables `CC`, `JOBS`, `OCL_LOG`, `RG_TRACE`), `.cai` → `.krt` (74),
+  `cairnver` → `karatver` (39, the backend name in `03`/`04`/`12` and in three `[target.*]`
+  tables), and `car_` → `krt_` (526) — the emitted C's runtime prefix, which was derived from the
+  name and would otherwise be an acronym nobody could decode. 18 `.krt` files, 18 `Karat.toml`
+  manifests, `tools/cairn` → `tools/karat`, 47 text files rewritten, 0 occurrences of any old
+  spelling left anywhere outside this paragraph and the historical sections below.
+- `bootstrap/lexer` is compiled by `karat build` and its census still equals the Rust front end's,
+  which is the point: the lexer reads `.krt` files by extension and the gate enumerates the tree,
+  so nothing in the differential test was hand-listed and nothing had to be.
+- **What this does not mean.** No semantics changed, no diagnostic code changed, no count in a
+  historical section was rewritten: `v0.3`'s "10 files, 6,533 tokens" is what that delivery
+  measured, and the stale copy of it in `README` was the one place a present-tense claim had
+  outlived its receipt — it now says 12 files / 7,296 tokens, which is what `diff.ps1` prints.
+- Gates re-run, not assumed: `check` **11 crates / 11 files / 61 fn / 46 goals, 0 error / 0
+  warning**; `tests/run.ps1` **6 fixtures failed exactly as specified**; `bootstrap/diff.ps1`
+  **12 files / 7,296 tokens / 0 mismatches**; `tests/proofs.ps1` **137 comparisons / 0 failures**
+  over 5 crates at `-Fuzz 60`, including section D's assertions on the *emitted C*, where
+  `krt_get_i64` and `krt_assume` are now the strings the gate requires.
+- `karat.exe` 912 KB, still 0 dependencies. The old `cairn.exe` in `target/release` was deleted
+  rather than left beside it, because a stale binary with the old name is exactly the thing
+  someone runs by accident.
+- The working copy directory is now `karat` too — it was the last place the old name survived. The
+  pre-rename tree was first copied out (82 files, no `target/`) and then archived as one file,
+  `cairn-pre-rename-2026-12-20.zip`, one level above the repository, so the rollback point is a
+  single archive instead of a live second copy of the tree. This repository has no VCS, so that
+  archive is the only record of the state before the rename.
+- Gates re-run from the new path after the move, because a relative path that only worked in the
+  old directory would have been the interesting failure: `check` 11 crates / 11 files, 0 error /
+  0 warning; `tests/run.ps1` 6 fixtures; `bootstrap/diff.ps1` 12 files / 7,296 tokens / 0
+  mismatches; `tests/proofs.ps1 -Fuzz 15` 92 comparisons / 0 failures.
+
+## v0.6 (previous delivery)
+
+**The second obligation: `a[i]` (`12 § 8.7`)**
+
+- `a[i]` is lowered by the `c` backend. The interpreter already evaluated it, so until now a
+  program was legal under `karat run` and refused by `karat build` — a divergence with no test
+  behind it. `examples/index` now prints the same three sums from both engines and from the
+  device, and the fourth gate rebuilds it under `-ftrapv` like every other crate.
+- The bounds check is a *decision*, not a fixed branch: `index()` proves `0 <= i < len` in the
+  same interval domain that proves `+` cannot overflow, and emits a plain load when it can, one
+  checked load when it cannot. Builds report both tallies:
+  `arithmetic: 1 op(s) proved …, 7 check(s) kept · index: 5 proved, 1 kept, 1 assumed`.
+- The length is known only where the compiler can see it: an array literal, or a binding
+  initialised from one. The map is keyed by the *declared* name (so shadowing cannot inherit a
+  neighbour's length) and dropped on assignment. `for i in 0..len(xs) { xs[i] }` is therefore
+  proved with no new theory — it reuses § 8.3's trip count.
+- A half-proved bound is not thrown away: `krt_assume(c)` — `((c) ? (void)0 :
+  (__builtin_unreachable(), (void)0))` — hands the fact to gcc. This is the cheap version of
+  owning a backend: the optimiser inherits the proof instead of re-deriving it, for one macro.
+- The growing methods (`.push`, `.pop`, `.clear`) are refused by name, and `12 § 8.7` says why
+  in the terms the request asked for: an array whose length can move under a proof is an array
+  whose bounds proofs are conditional, and without a borrow model the honest move is to keep
+  the *length* out of the emitted backend and refuse the rest. A program that grows an array is
+  accepted by `karat run` and refused by `karat build`, with a line.
+- `a[i] = v` is lowered, and `a[i] += v` with it. A store cannot change the length, so it does
+  not disturb the premise the index proof rests on: proved stores become a plain `=` through
+  the buffer, kept ones become `krt_set_i64`, with the same `E-0700` and the same exit 70 as a
+  read. This also fixed an interpreter crash (`a[0] = 9` aborted with `RefCell already
+  borrowed`, no diagnostic at all) and removed the last refusal that hid it.
+- `rand` exists in the compiler. It was documented as a builtin of both engines (`11 § 4`) and
+  had never been lowered; `krt_rand()` is now the evaluator's xorshift64\* with the same seed
+  and the same shift, so both engines print the same numbers — which is what makes it testable.
+- `12 § 8.8` is new: the list of what `karat run` accepts and `karat build` refuses (closures,
+  `.push`/`.pop`/`.clear`, the `ui` module and effects), each row naming what it would take.
+- The trap is the same trap in both engines: `karat run` now prints `error[E-0700]: index 3 is out
+  of bounds for length 3` and exits 70, matching `krt_get_i64`. Before this, `$?` in a script
+  could tell which engine it had run (`11 § 3`, `08 § Bands`).
+- `12 § 8.7` is new; `§ 4` gained two rows; `§ 8.4` and `§ 8.6` carry the new receipts;
+  `docs/07` has Pass 28. Gate: **137 comparisons, 0 failures** over 5 crates, 12 files /
+  7,296 tokens in `diff.ps1`, 11 crates / 61 functions / 46 goals under `check`.
+
+## v0.5 (previous delivery)
+
+**Every core, and the device when there is one (`12 § 9`, `03 § 5`)**
+
+- Four names join the language surface the backend lowers: `par_run(lo, hi, chunks, work)` runs
+  a chunk function over `chunks` pieces of `[lo, hi)` on every core the host reports,
+  `gpu_run(lo, hi, chunks, work)` runs the same pieces as OpenCL work-items, `cores()` is what
+  the host reports, and `gpu_device()` is the device the loader picked. `arg(i)` reads one
+  command-line argument without indexing an array, which `cgen` still refuses. `work` is a path,
+  not a value: the language has no first-class functions the device could carry, so the callee
+  is resolved at compile time on both sides.
+- The split is `lo + (hi-lo)*i/chunks` in 128-bit arithmetic, computed by the same expression in
+  the interpreter, in the thread runtime and on the host side of the dispatch — so the
+  decomposition is a property of the program, not of the machine, and `karat run` and the binary
+  still agree byte for byte on a crate that uses all of it.
+- The device program is a translation unit, not a function: the emitter translates the chunk
+  function and everything it reaches, in `dev` mode (plain operators, no runtime, `long` instead
+  of `long long`, since OpenCL C has none). Recursion is refused by name — OpenCL has none — and
+  so is a kernel that touches `println`, the clock or the heap. The runtime loads `OpenCL.dll` at
+  run time, picks GPU → ACCELERATOR → CPU, and **falls back to `par_run` on any failure**: a
+  program that can run on the CPU never fails because a driver was missing.
+- `examples/accel` sums 200,000,000 Lehmer-ish values three ways and prints one number from all
+  three: **236 ms** on one core, **47 ms** on twelve threads (5.0×; the body is three dependent
+  multiplies, so twelve hyper-threads on six cores is not twelve times one), **3 ms** on the RTX
+  3060 (~79×), identical digits everywhere. `--native` compiles with `-O3 -march=native` and is
+  off by default, because a default that only runs on the machine that built it is not a default.
+  No NPU is claimed: there is none on the box, the loader's ACCELERATOR tier is where one would
+  appear, and `03 § 5` says exactly that.
+- A new interval rule, paid for by three cases in the fourth gate: `a & m` with a non-negative
+  mask is in `[0, m]`, which is what makes the arithmetic *after* a mask provable. `accel` went
+  6 proved / 5 kept → **10 / 1**; the one remaining check is the sum accumulator.
+- Two silent device bugs were caught by this work, both of the same shape: the device emitter
+  first wrote `2147483647LL` (OpenCL C has no `long long`) and left `krt_missing_return`
+  undeclared, so `clBuildProgram` failed — and a failed build is a *fallback*, so the program
+  printed the right answer, on the CPU, while printing the GPU's name. `KARAT_OCL_LOG=1` prints
+  the device compiler's own log, because silent fallback is the right behaviour and the wrong
+  diagnosis.
+- `tools/karat` grew 8,430 → 9,048 lines (`cgen.rs` 2,789 → 3,334, `interp.rs` 1,371 → 1,438,
+  `main.rs` 1,035 → 1,041); `karat.exe` 839 → 894 KB; still zero dependencies. Fourth gate:
+  **129 comparisons, 0 failures** over 38 named shapes and 6 engine shapes. `bootstrap/diff.ps1` now counts 11 files
+  / 6,994 tokens, because `examples/accel` is a `.krt` file too.
+
+## v0.4 (delivery before that)
+
+**The overflow checks that `v0.3` deleted are now audited by something other than the analysis
+(`12 § 8.6`)**
+
+- New fourth gate, `tests/proofs.ps1`. It does not read the analysis; it forms an independent
+  opinion of it. The emitted C of `examples/cli-demo` and `bootstrap/lexer` is recompiled with
+  `gcc -O2 -ftrapv` — which aborts on any signed overflow, including the ones the analysis
+  claimed away — and run: if one elided check was load-bearing, the process dies where the
+  shipped binary would have printed a number. It also diffs `karat run` against the binary on
+  60 generated programs, and asserts 35 named shapes, each declared `trap` or `agree` and each
+  also built under `-ftrapv`. `-Fuzz 60` → **117 comparisons, 0 failures** in about two and a half minutes.
+- The gate immediately found **five real silent miscompiles**, all now fixed and named as cases:
+  a plain `x = …` that never rebound the analysed interval (so `v = 9e18; v = v + v` was
+  "proved" and wrapped to `-446744073709551616`); `match` leaking its last arm's interval past
+  the `match`; `krt_div`/`krt_rem` checking only for a zero divisor when `i64::MIN / -1` is the
+  one quotient `i64` cannot hold (gcc lowers `a / -1` to a negation, so it wrapped silently);
+  `assume` reading the emitter's current environment instead of the candidate one, letting a
+  stale operand justify a bound; and — found only because the two runtimes disagreed, since
+  `-ftrapv` does not watch shifts — `<<` emitted raw, so `1 << 70` printed `0` from the binary
+  against `64` from `karat run`. Shifts, unary `-` and `abs` are now written in the well-defined
+  wrapping form (`(int64_t)((uint64_t)a << (b & 63))`, `(int64_t)(0 - (uint64_t)x)`), which is
+  what `11 § 2` always said they meant.
+- Three proof-strength changes, each paid for by a case in the gate: division and remainder by a
+  constant are now *exact* (truncation is monotone, or anti-monotone when the divisor is
+  negative), `%` is bounded by the dividend rather than by the divisor, and loops get a
+  three-stage treatment — 12 join rounds, then directional widening on whichever side moved
+  (so a counter keeps its floor), then **narrowing**: `e' = e ∩ F(e)`, sound by monotonicity of
+  `F`, at most 8 descending iterations. Narrowing is what proves `x = (x * 3) % 1000000007`
+  stays in range, so the § 5 hot loop now emits `x = ((x * 3) % 1000000007);` with no helper.
+- A **trip-count** rule bounds an accumulator by `n·e` when the loop has exactly one
+  unconditional `c = c + k` (k > 0) and the addend is not written in the body and does not read
+  the accumulator. `s += i` over 5M iterations is proved from `(hi-lo)/k + 1` and then folded by
+  gcc to a closed form — 48 ms of checking goes to 0 ms.
+- Tally moved accordingly: `examples/cli-demo` 11 proved / 7 kept → **12 / 6**; the § 5 loop
+  crate 0 / 4 → **4 / 0**; `bootstrap/lexer` unchanged at 23 / 31 (its residue is parameters and
+  hash mixing). The 100M-iteration loop now runs 268 ms median against 269 ms for `gcc -O2`,
+  270 ms for hand-written `__builtin_*_overflow`, 331 ms for `rustc -O`, 314 ms for `-ftrapv`.
+- `KARAT_RG_TRACE=1` prints the interval the analysis holds at every loop head — the debugging
+  handle that produced this round's fixes, kept because the next one will need it.
+- `tools/karat` grew 7,963 → 8,430 lines (all of it in `cgen.rs`, 2,322 → 2,789); `karat.exe`
+  805 → 839 KB; still zero dependencies.
+
+## v0.3 (two deliveries back)
+
+**`karat build` produces a native executable (`docs/12`)**
+
+- New `src/cgen.rs`: the AST is lowered to one readable C translation unit with a fixed C
+  runtime embedded at its top, and the system C compiler (`cc`/`gcc`/`clang`, or `--cc`,
+  or `KARAT_CC`) assembles and links it. No Cargo dependency was added: the backend is a
+  string emitter, not a link to LLVM.
+- `karat build <crate>` writes `<crate>/target/c/<name>.c` and `<crate>/target/c/<name>.exe`;
+  `--emit c` stops after the C, `--out` moves the exe, `--run` executes it, and the exit status
+  is `karat`'s.
+- Integers stay checked in the emitted code — **unless the check is proved redundant**. Range
+  analysis (`12 § 8`) tracks an interval per local, narrows it with `if` conditions, loop
+  invariants and `req`, and emits a plain `+ - * / %` when the result provably fits in `i64`;
+  otherwise the `__builtin_*_overflow` helper stays and aborts on overflow. Both `build` and
+  `--emit c` print the tally: `arithmetic: 11 op(s) proved in range, 7 check(s) kept` for
+  `examples/cli-demo`, `23 / 31` for `bootstrap/lexer`. `karat run` and the compiled binary
+  still agree on every edge case, and the deliberate-overflow probe still traps in both.
+- The safety tax moved from run time to compile time. On a 100M-iteration loop where every
+  operation is provable, `karat build` now runs at 286 ms median against 280 ms for `gcc -O2`
+  on the same source, 290 ms for the same loop with hand-written overflow guards (what Karat
+  emitted before), 334 ms for `rustc -O` and 337 ms for `gcc -O2 -ftrapv`. **Recursion is not
+  claimed**: `fib` from Karat and `fib` by hand differ 12× in gcc's inliner, which measures
+  brace placement, not the language (`12 § 5`).
+- Format strings are compiled to fixed `fputs`/`krt_put_i64`/`krt_put_s` call sequences; there
+  is no varargs formatter and no run-time format parser in the output.
+- Refused by name, with `E-0001` and a `help:` line: closures, indexing, the `ui` host,
+  `asm!`, unknown macros, and any expression whose type cannot be inferred.
+- Measured (this box, `cc -O2`): compile 0.44–0.67 s end to end (0.054 s for `--emit c`),
+  against 3.5 s for a `cargo build --release` of a 12-line crate. `karat.exe` is 805 KB; no
+  language with the same algorithm and optimiser beats `-O2` C, and the documents say so.
+
+**Parser and front end**
+
+- `parse.rs` now keeps parameter, return and field types (`take_type()`), which the backend
+  needs to give every C variable a type.
+
+**Stage 0 of self-hosting: a lexer written in Karat, compiled by Karat (`12 § 7`)**
+
+- New crate `bootstrap/lexer` (364 lines of Karat): skips whitespace, `//` and nested `/* */`,
+  reads strings with escapes, numbers on four radixes with `_`, fractions, exponents and type
+  suffixes, identifiers, and every multi-character operator. `karat build bootstrap/lexer`
+  produces a 265 KB `bootstrap/lexer/target/c/lexer.exe` in ~0.7 s.
+- New gate `pwsh bootstrap/diff.ps1`: the Karat lexer and the Rust front end must print the same
+  census line for every `.krt` file in `examples/`, `vendor/` and `bootstrap/` — 10 files,
+  6,533 tokens, 0 mismatches.
+- New commands and builtins, added because a lexer needs them: `karat tokens <file>` (the Rust
+  census, as the diff oracle), `read_file(path)`, `byte_at(s, i)`, `args()`, and `--` argument
+  pass-through in `karat run` / `karat build --run`.
+- `len(str)` is bytes in both runtimes. It was characters in the evaluator and `strlen` in C,
+  and the diff found it: one `───` literal made the two lexers disagree by one token.
+- Language fact produced by the diff: `'` is punctuation, not a char literal. The Rust front end
+  has no `Char` token, so the Karat lexer drops that branch and agrees with it.
+- What this does **not** mean: "Karat compiles Karat" holds at the token level and stops there.
+  The parser needs `enum` lowering in `cgen.rs`; `12 § 6` lists the rest.
+
+## v0.2 (previous delivery)
+
+**The executable core (`karat run`)**
+
+- `karat run <crate>` lexes, parses and **evaluates** a `.krt` crate: `fn`/recursion, `let`,
+  `if` as statement and expression, `while`/`loop`/`for`, `match`, `struct`+`impl`+`&mut self`,
+  `const` (including `Color::rgb(..)` assoc consts), closures, `as` casts with width masking,
+  arrays, strings, and the `println!/format!/vec!/assert!/panic!` macro set with
+  `{}`/`{name}`/`{:>10}`/`{:<12}`/`{:^9}`/`{:.2}` specs.
+- Integers are computed with `checked_*` and report overflow; division by zero is an error.
+- Diagnostics are skipped at run time and still enforced by `check`: item bodies for
+  `enum`/`trait`/`extern`/`macro_rules!`, `#[attr]`, `req`/`ens`, `where` and doc comments are
+  parsed and dropped.
+- `--time` prints `parsed in X ms, ran in Y ms`; `--ast` dumps the merged AST.
+- Measured (release, this box): parse 0.6–0.9 ms; `fib(25)` ≈ 165 ms (242,785 calls);
+  5M `while` iterations ≈ 720 ms (≈6.9M iter/s); whole `cli-demo` ≈ 0.9 s.
+- Optimisation that produced that number: a scope is a `Vec` with linear search instead of a
+  `HashMap`, and a `for`/`while` body reuses one scope per loop instead of allocating per
+  iteration (measured: 5M loop 1,174 → 720 ms).
+- Found by running the repository's own examples, and fixed:
+  `fn f() -> T req { … }` lost its body — `skip_type` stopped at `{` but not at `req`, so the
+  contract block became the function (this is why `gui-app` returned a `bool` where a `Rect`
+  was expected); `0xfebc2e` was read as a float because `e` is a hex digit and also an
+  exponent marker; `& 0x20 == 0` failed to parse because `& | ^ << >>` were missing from the
+  precedence table; `unsafe(reason: "…") { … }` was parsed as a call; `karat run … | head`
+  panicked on the closed pipe instead of stopping; a runtime error inside `on_draw` said
+  "expected a Rect" without naming the method.
+
+**The window host (`ui`)**
+
+- The language emits a display list (`Fill`, `FillRect`, `VGrad`, `RoundRect`, `Circle`,
+  `Ring`, `Line`, `Text`); `ui.rs` renders it either into a real Win32 window (`CreateWindowExW`
+  + `AdjustWindowRect` + 32-bpp DIB + one `BitBlt` per frame, message pump at 60 Hz) or
+  offscreen.
+- `--shot DIR [--frames N] [--every K]` renders frames without a window and writes
+  `frame_%04d.png` through `png.rs`, an 84-line PNG encoder (CRC-32, Adler-32, stored deflate).
+  The GUI is therefore testable without a desktop.
+- GDI brushes, pens and fonts are cached per colour/size and released on drop.
+
+**Examples**
+
+- `examples/cli-demo`: primes ≤ 200 in ten columns, `fib(25)`, a 5M-iteration contracted loop,
+  string formatting, `match` as an expression, `300 as u8 == 44`, a three-column table.
+- `examples/gui-demo`: a 780×500 window — gradient background, title, three cards, two rings,
+  a three-body orbit, two sine waves, frame/fps footer, a 120-frame progress bar.
+- `examples/gui-app` (already in the tree) now evaluates as well, so three of the six example
+  crates run and the other three stop with a `help:` line naming `docs/11`.
+
+**Documents**
+
+- `docs/11-runtime.md`: the executable subset, the semantics where the evaluator is smaller
+  than the spec, the two hosts, the measurements, and what this does not change.
+- `docs/04 § 1`, `docs/10 § 8`: `run` is no longer reserved.
+- `00 § Canonical numbers`: `tools/karat` is now 5,027 lines / 9 files / 0 dependencies.
+
+## v0.1 (previous repository state)
+
+**Tool (`tools/karat`, 1,887 lines, zero dependencies)**
+
+- `new`, `check`, `prove`, `trust`, `target list` work; `build` and everything needing a
+  backend exits 3 with `E-0001`.
+- `check --json` is a stable interface: crates, `jobs`, `diagnostics` (the documented
+  machine form of `08 § 2`), totals. Diagnostic order is deterministic.
+- `-j`/`--jobs`/`KARAT_JOBS`: default is the host's thread count, clamped with a note.
+- `prove --json` lists goals with stable IDs; every status is `inventory`.
+- Fixed during review: `E-0102` lost its line number; a stray manifest key produced two
+  diagnostics; `E-0201` had no fixture; `-j4` was rejected as an unknown flag; a Windows
+  absolute path was parsed as a file name with a line number glued on; crate names in
+  `--json` were not escaped.
+
+**Documents**
+
+- `docs/00`–`docs/10`: task, language, verification, targets, tooling, evidence, glossary,
+  review log (21 passes, 420 comments), diagnostics, standard library, development.
+- `docs/00 § Budget` separates the development quota from the product ceiling; `AGENTS.md`
+  rules 10 and 11 make that and versatility reviewable.
+- `docs/03 § 6` is a 32-row C++ parity matrix: 25 native, 3 bridge, 4 refuse, 3 `(M8)`.
+- `docs/03 § 7` adds the ABI, FFI, mangling and panic policy that "no UB" requires.
+- `docs/01 § 15–17` add the lexicon, pattern/exhaustiveness rules, and the explicit list of
+  constructs the language does not have.
+
+**Fixtures**
+
+- 6 negative-path crates, each checked in both renderings (terminal and `--json`); the gate
+  is `pwsh tests/run.ps1`.
+
+## Pre-0.1 drafts
+
+Not recorded. The review log (`docs/07`) is the record of how the documents got here, and it
+is deliberately more detailed than a changelog: a changelog says what shipped, the log says
+what was wrong and why.
+

@@ -1,0 +1,6 @@
+#[total]
+fn area(w: u32, h: u32) -> u32
+    ens { result as u64 == w as u64 * h as u64 }
+{
+    admit;
+}

@@ -1,0 +1,42 @@
+//! The parts of `core` these examples use. In a real tree this is the
+//! verified core library; here it is the slice of it the examples compile
+//! against, with the contracts they rely on.
+
+#![no_std]
+
+pub mod mem {
+    /// `#[logic]` functions are the only ones a contract may call.
+    #[logic]
+    #[total]
+    pub fn len<T>(_: &[T]) -> usize;
+
+    #[logic]
+    #[total]
+    pub fn size_of<T>() -> usize;
+}
+
+pub mod arch {
+    pub mod x86_64 {
+        pub fn outb(_port: u16, _value: u8) {}
+
+        pub fn hlt() -> ! {
+            loop {}
+        }
+
+        pub fn rdtsc() -> u64 {
+            0
+        }
+
+        pub mod asm {
+            pub fn run() {}
+        }
+    }
+}
+
+pub mod fmt {
+    pub struct Result;
+
+    pub trait Write {
+        fn write_str(&mut self, s: &str) -> Result;
+    }
+}

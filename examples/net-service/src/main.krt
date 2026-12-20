@@ -1,0 +1,71 @@
+//! A request parser and a steady-state handler whose contract is a
+//! specification a fuzzer can be checked against, and whose hot path is proved
+//! allocation-free.
+//!
+//! `mode = "proved"` in the manifest: every `pub` item owes `req` and `ens`.
+
+use core::mem::len;
+use net::{Conn, Error, Request};
+
+/// The largest request we accept, so a single buffer never grows.
+pub const LIMIT: usize = 16 * 1024;
+
+pub struct Parser<'a> {
+    buf: &'a [u8],
+}
+
+impl<'a> Parser<'a> {
+    #[total]
+    pub fn new(buf: &'a [u8]) -> Parser<'a>
+        req { len(buf) <= LIMIT }
+        ens { len(result.buf) == len(buf) }
+    {
+        Parser { buf }
+    }
+
+    /// Accept exactly the inputs the grammar accepts, and nothing else.
+    /// The second clause is what stops a "successful" parse from reading past
+    /// the buffer it was given.
+    #[total]
+    pub fn parse(&self) -> Result<Request<'a>, Error>
+        ens { result.is_ok() == grammar::accepts(self.buf) }
+        ens { result.is_ok() -> len(result.unwrap().body) <= len(self.buf) }
+        ens { result.is_err() -> result.unwrap_err().offset <= len(self.buf) }
+    {
+        let mut i = 0;
+        while i < len(self.buf)
+            invariant { i <= len(self.buf) }
+            decreases { len(self.buf) - i }
+        {
+            if self.buf[i] == b"\r\n\r\n"[0] {
+                break;
+            }
+            i += 1;
+        }
+        grammar::parse(self.buf, i)
+    }
+}
+
+/// The steady state loop: no allocation on the hot path is a *type* property
+/// here, checked by the effect system, not a benchmark someone ran once.
+#[no_alloc]
+#[no_panic]
+pub fn serve(conn: &mut Conn, parser_buf: &mut [u8]) -> Result<u64, Error>
+    req { len(parser_buf) >= 1024 }
+    ens { result.is_ok() -> result.unwrap() >= 1 }
+{
+    let mut served: u64 = 0;
+    while conn.is_open()
+        invariant { served <= u64::MAX }
+        decreases { u32::MAX - conn.id() }
+    {
+        let n = conn.read(parser_buf)?;
+        if n == 0 {
+            break;
+        }
+        let request = Parser::new(&parser_buf[..n]).parse()?;
+        conn.respond(&request)?;
+        served += 1;
+    }
+    Ok(served)
+}

@@ -1,0 +1,12 @@
+[package]
+name = "compute"
+version = "0.1.0"
+edition = "2027"
+mode = "proved"
+
+[lib]
+crate-type = ["bin"]
+
+[deps]
+# None. `cli` would put a `[str]` parameter in front of the `c` backend, which refuses it
+# (`docs/12 § 4`), so this demo formats its own two cells.

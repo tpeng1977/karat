@@ -1,0 +1,172 @@
+# Karat
+
+A systems language and toolchain that tries to keep three things that have never been kept
+together: Rust's ownership, Rattle's machine-checked contracts, and C++'s reach.
+
+**The name.** A karat is the number an assay reports: 24 of 24 is fine gold, 14 is not, and the
+number is what a buyer acts on. That is what `karat trust` prints — how much of a crate is
+proved, how much is kept as a run-time check, and how much is assumed. The language is named
+after the reading, not the metal, which is why the receipt is the product.
+
+Status: **v0.3 has a front end, an executable core, a real backend, and one compiler stage
+written in Karat.** It parses manifests, tokenizes source, checks structure, inventories every
+claim a crate makes, writes a trust report that says `inventory` because nothing has been
+proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
+executable**: the AST is lowered to readable C, and the system C compiler does the last mile
+(assembly, link). Both paths share one AST, so a program that runs also compiles.
+
+Self-hosting has started where it is cheapest to verify, and is gated twice. `bootstrap/lexer` is
+written in Karat; `karat build` compiles it to a native exe with two modes. Stage 0 is the lexer:
+`bootstrap/diff.ps1` requires its token census to equal `karat tokens` on every `.krt` file in the
+repository — **19 files, 18,250 tokens, 0 mismatches**. Stage 1 is the item grammar
+(`src/shape.krt`): `bootstrap/shape.ps1` requires its item census to equal `karat shape` — **19
+files, 143 items, in the same order, 0 mismatches**. That is the front end up to item *bodies*,
+not the whole compiler; `12 § 7` and `§ 7.1` say exactly how far it goes and what the parser still
+needs.
+
+```
+karat new      scaffold one of 8 crate kinds
+karat check    diagnostics + inventory, exit 0/1/2
+karat run      parse and evaluate a crate (--time, --ast, --frames, --shot)
+karat build    lower to C and produce a native executable (--emit c, --out, --cc, --run, --)
+karat tokens   the front end's token census of one file (the self-hosting diff oracle)
+karat prove    every goal with a stable ID, all `inventory`
+karat trust    text and JSON report -> target/<target>/<mode>/trust-report.json
+karat target   9 targets, 4 ISAs, 5 backends
+```
+
+## Why a fourth language
+
+| | Rust | C++ | Rattle | Karat |
+|---|---|---|---|---|
+| Memory safety without GC | yes | no | partial | yes (linear + loans) |
+| Machine-checked functional correctness | no | no | **yes** | yes, as a tier |
+| Reach: OS, GUI, GPU, every ABI | partial | **yes** | no | yes |
+| Compiler feedback an agent can act on | **yes** | no | partial | yes |
+| Cost to adopt today | — | — | 32 GiB / 4–6 h bootstrap | one `cargo build` |
+
+Each parent wins one axis and loses the others. Karat's bet is that the axes are separable:
+own the reach the way C++ does always, own the safety the way Rust does by default, and make
+proof an **opt-in tier with a visible trust report** instead of a separate universe.
+
+## The shape of the thing
+
+- **Language** (`docs/01-language.md`): `.krt`, `Karat.toml`, linear ownership with escape
+  analysis, contracts attached to a canonical IR rather than to source, declared effects
+  (`#[total] #[no_panic] #[no_alloc] #[no_block] #[irq_safe] #[thread_safe] #[unconfined]
+  #[spin]`), and `unsafe(reason: "…")` as mandatory syntax — a bare `unsafe` is `E-0301`.
+- **Verification** (`docs/02-verification.md`): 11 obligation classes, three discharge
+  levels (Simplify → SMT with a 2 s budget → a CL proof), per-function certificates from
+  `karatver`, translation validation for `llvm`, and `karat diff` against a corpus.
+- **Targets** (`docs/03-targets.md`): 9 triples. `x86_64-unknown-none`, `aarch64-none-elf`
+  and `riscv64gc-unknown-none-elf` are freestanding (no libc, `#[entry]`, `asm!`);
+  `spirv-unknown-vulkan` and `nvptx64-nvidia-cuda` cover GPUs; GUI comes from generated
+  Win32/Cocoa/X11/Wayland bindings (`karat-ui`), so an app writes no `unsafe` to draw.
+  A 32-row matrix maps C++ features to native (25) / bridge (3) / refuse (4); the refusals
+  are exceptions and unwinding, `setjmp`/computed `goto`, `#include`-driven build graphs,
+  and "undefined behaviour as an optimisation licence" — each with the mechanism that
+  replaces it. Three native rows (coroutines, plugin loading, reflection) are `(M8)`:
+  sequenced, not dropped, because C++ has them and "as versatile as C++" is the requirement.
+- **Library** (`docs/09-stdlib.md`): five crates with different trust levels — `core` (the
+  freestanding floor), `alloc`, `net`, `ui`, `gpu`. Nothing is in the library that could be a
+  crate, and there is no `std` to select.
+- **Diagnostics** (`docs/08-diagnostics.md`): the `--json` form is the primary interface, with
+  a stable field set, deterministic ordering, and a code registry that retires codes instead
+  of reusing them.
+- **Developer tooling** (`docs/10-development.md`): `fmt` (one canonical style, no config),
+  `test` (unit, integration, kernel), `doc`, `lsp`, `audit` — reserved with milestones until
+  they exist, refused only where a second opinion would hurt.
+- **Toolchain** (`docs/04-tooling.md`): one binary, std-only Rust, no dependencies, so it
+  can be vendored into the OS it compiles. Exit codes are part of the interface.
+- **Executable core** (`docs/11-runtime.md`): `karat run` — a lexer, a recursive-descent
+  parser and a tree-walking evaluator in ~3,100 lines, plus a Win32/GDI window host and a PNG
+  encoder that the tool writes itself. No backend, no solver, no dependencies.
+- **Resources** (`docs/00-task.md § Budget`): 4 threads / 8 GB / 128 GB is the *development
+  box* this repo is gated on, never a product limit. `-j` defaults to the host's thread
+  count, and there is no compiled-in cap on threads, artifact size or crate count.
+
+## Quickstart
+
+```sh
+cd tools/karat && cargo build --release -j4
+
+cargo run --release -- check ../../examples ../../vendor --deny-warnings
+pwsh ../../tests/run.ps1                 # every fixture must fail, exactly as specified
+pwsh ../../bootstrap/diff.ps1            # the Karat-written lexer and the Rust front end agree
+pwsh ../../bootstrap/shape.ps1           # … and agree on every item, in source order
+pwsh ../../tests/proofs.ps1 -Fuzz 60     # the deleted overflow checks, re-tested by -ftrapv
+cargo run --release -- build ../../examples/cli-demo --run
+cargo run --release -- run   ../../examples/cli-demo --time
+cargo run --release -- run   ../../examples/gui-demo            # a window; close it to exit
+cargo run --release -- run   ../../examples/gui-demo --frames 120 --shot ../../shots --every 60
+cargo run --release -- prove ../../examples/net-service
+cargo run --release -- trust ../../examples/hello-os
+cargo run --release -- new   ../../examples/scratch --kind os
+
+cargo run --release -- run   ../../examples/compute        # every engine, and a Mandelbrot
+cargo run --release -- build ../../examples/compute --run
+cargo run --release -- run   ../../examples/raytracer -- 240 135 3 ppm > scene.ppm
+cargo run --release -- run   ../../examples/physics        # figure-eight, one period
+cargo run --release -- run   ../../examples/http-demo      # parse, route, serialise
+```
+
+Reading order: `docs/06-glossary.md` for the vocabulary, `docs/00-task.md` for the task and
+its acceptance criteria, `docs/08-diagnostics.md` and `docs/09-stdlib.md` for the two
+interfaces a user actually touches, `docs/05-evidence.md` for what the tool really prints,
+and `docs/07-review-log.md` for the 400 review comments that shaped these documents.
+
+`examples/` holds one crate per domain, all of which check clean:
+
+| crate | what it shows |
+|---|---|
+| `cli-demo` | `karat run` **and** `karat build`: primes with a contracted loop, `fib(25)`, 5M iterations, string spec, `match`, casts |
+| `gui-demo` | `karat run`: a 780×500 window, gradients, rings, orbits and a sine wave — also renders to PNG headless |
+| `hello-os` | freestanding x86-64, UART via `unsafe(reason: …)`, a `Frames` allocator with `req`/`ens` |
+| `net-service` | `mode = "proved"`, a parser whose contract *is* the grammar, `#[no_alloc] #[no_panic]` serve path |
+| `gui-app` | one window, three targets, no per-platform code |
+| `gpu-kernel` | `#[kernel(block = 256)]` SAXPY plus a host launch with a checked contract — the *design*; `karat build` still refuses it (`03 § 5`) |
+| `index` | `karat run` **and** `karat build`: one array read three ways — a constant index, a counted loop whose bound is the length, and an index the `req` bounds but the intervals do not — with `index: 5 proved, 1 kept, 1 assumed` printed by the build (`12 § 8.7`) |
+| `accel` | `karat build` **and** `karat run`: one sum computed on one core, on every core (`par_run`), and on the GPU (`gpu_run` → OpenCL), all three printed and compared — 236 ms / 47 ms / 3 ms on 200M elements (`12 § 9`) |
+| `compute` | `karat run` **and** `karat build`: a fixed-point Mandelbrot over the same three engines, with the set drawn as ASCII — the compiled binary prints `116390` from one core, from 32 chunks and from the RTX 3060, and says `agree` |
+| `raytracer` | `karat run`: spheres and a checkerboard plane, shadows, mirror bounces, stratified samples — a P3 image on stdout, or the same pixels in a window (`--shot` writes PNG) |
+| `physics` | `karat run`: the figure-eight three-body orbit integrated with RK4 — one period in 2.1 s, energy held to `1.5e-13` relative, closure `1.1e-4` |
+| `http-demo` | `karat run`: an HTTP/1.1 request parsed, routed and serialised, over a corpus that includes the malformed requests — the protocol half of a service, with the socket named as the missing half |
+
+The two crates under `vendor/` that are **libraries** rather than declarations — `math` and
+`cli` — are imported by those three demos through `[deps] path`, which `karat run` and
+`karat build` resolve by splicing sources (`04 § 3`, `09 § 10`). `vendor/core`, `net` and `ui`
+are still checked slices with no bodies.
+
+## What v0.5 does not do
+
+- No typecheck and no borrow check: `check` is structure. `karat build` is a **real** compiler
+  to native code, but only over the subset in `docs/12 § 2` — closures, indexing, generics and
+  the `ui` host are refused by name (`E-0001`) rather than miscompiled.
+- No solver. `prove` still reports `inventory`; the contracts are checked structurally, not
+  proved. The `c` backend *reads* `req` and `invariant` as assumptions it may use to elide an
+  overflow check (`12 § 8`) — trusted, not verified, which is the trust boundary that section
+  states in one paragraph rather than hiding. What *is* checked is the consequence: every check
+  the analysis deletes is re-tested by C's own `-ftrapv` build, 60 generated programs and 38
+  named shapes (`tests/proofs.ps1`, `12 § 8.6`), which is how five silent miscompiles were found
+  in the first place.
+- No NPU path. `gpu_run` reaches an OpenCL device at run time and falls back to `par_run` if the
+  driver says no; a device exposed as `CL_DEVICE_TYPE_ACCELERATOR` would take the same kernel
+  path, but there is no NPU on the box this was built on, so nothing about one is claimed
+  (`03 § 5`).
+- No integration with Rattle's `.rt`/`.antt` artefacts; the design borrows the idea, not the
+  code, and the parent's own trusted base is narrower than its marketing.
+- No sockets, and therefore no server. `vendor/net` is a checked declaration and
+  `examples/http-demo` is the protocol half of a service — parse, route, serialise — with the
+  four builtins a socket layer needs named in `09 § 10`. Dependencies are paths only: `[deps]`
+  with a `path` is spliced into the build, and nothing resolves a version, a git revision or a
+  registry yet (`04 § 3`).
+- No claim that `examples/` build for real hardware. `hello-os` and `gpu-kernel` are refused by
+  `karat build` at the first construct the backend cannot lower, with a `file:line`.
+- The trust report is a measurement of source, not a theorem about a binary.
+- Karat does not compile itself yet — only its front end, through items. `bootstrap/lexer` is real
+  and gated (lexer and item grammar, 0 mismatches on both censuses), but a self-hosted parser
+  needs `enum` lowering in `cgen.rs`, and a self-hosted checker needs a symbol table. `12 § 7`
+  and `§ 7.1` are the honest scoreboard.
+
+Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, and
+`AGENTS.md` for the rules that keep the claims from drifting.

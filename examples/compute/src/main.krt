@@ -1,0 +1,215 @@
+//! compute — one workload, every engine the toolchain has: one core, every core, the device.
+//!
+//! The workload is a fixed-point Mandelbrot escape count. Integer only, because the device
+//! path has no floating point in this dialect (`docs/12 § 9`), and a function of the *index*
+//! rather than of the pixel before it, because a chained computation cannot be cut into
+//! chunks and then called parallel.
+//!
+//!   karat run examples/compute                 # 96×48, all three engines, and the picture`n//!   karat run examples/compute -- 32 timing    # also print the clock, to stderr
+//!   karat run examples/compute -- 128          # more chunks
+//!   karat build examples/compute --run      # the same program, native
+//!
+//! The three sums must agree. When they do, the line at the bottom says so; when they do
+//! not, it says which pair disagreed, because a silent mismatch is the one result a parallel
+//! demo must never print.
+
+const MAX_ITER: i64 = 96;
+
+/// 2^20. Everything below is in this fixed-point unit, so a coordinate is a whole number and
+/// the products stay inside `i64`.
+const ONE: i64 = 1048576;
+
+/// The grid is a constant and not an argument: a device kernel cannot call `arg`, and a
+/// kernel that read its own size from the host would be a different program per run — the
+/// one thing `docs/12 § 9` refuses to let a measurement hide.
+const GRID_W: i64 = 96;
+const GRID_H: i64 = 48;
+
+/// Sum of `escape` over `[lo, hi)`. This is the function the device runs, so it uses only
+/// what a device kernel keeps in this dialect: operators, `abs`, `min`, `max`, `while`, `if`.
+/// No `println!`, no methods, no struct, no allocation — a call that touched the runtime is
+/// refused at the call site rather than silently falling back to the CPU (`docs/12 § 4`).
+fn mandel_chunk(lo: i64, hi: i64) -> i64
+    req { 0 <= lo }
+    req { lo <= hi }
+    ens { 0 <= result }
+{
+    let mut acc = 0;
+    let mut i = lo;
+    while i < hi
+        invariant { lo <= i }
+        invariant { 0 <= acc }
+        decreases { hi - i }
+    {
+        acc = acc + escape(i);
+        i = i + 1;
+    }
+    acc
+}
+
+/// The per-pixel escape count. Split out so the kernels and the ASCII map below are literally
+/// the same arithmetic and cannot drift apart.
+fn escape(i: i64) -> i64
+    req { 0 <= i }
+    ens { 0 <= result && result <= MAX_ITER }
+{
+    let x = i % GRID_W;
+    let y = i / GRID_W;
+    // cx in [-2, 1), cy in [-1.2, 1.2), scaled to ONE.
+    let cx = (x * 3 * ONE) / GRID_W - 2 * ONE;
+    let cy = (y * 24 * ONE) / (GRID_H * 10) - (12 * ONE) / 10;
+    let mut zx = 0;
+    let mut zy = 0;
+    let mut n = 0;
+    let mut alive = true;
+    while n < MAX_ITER && alive
+        invariant { 0 <= n && n <= MAX_ITER }
+        decreases { MAX_ITER - n }
+    {
+        let zx2 = (zx * zx) / ONE;
+        let zy2 = (zy * zy) / ONE;
+        if zx2 + zy2 > 4 * ONE {
+            alive = false;
+        } else {
+            zy = (2 * zx * zy) / ONE + cy;
+            zx = zx2 - zy2 + cx;
+            n = n + 1;
+        }
+    }
+    n
+}
+
+fn main() {
+    let w = GRID_W;
+    let h = GRID_H;
+    let n = w * h;
+    let mut chunks = 32;
+    let c = arg(0);
+    if len(c) > 0 {
+        chunks = c.parse();
+    }
+    if chunks < 1 {
+        chunks = 1;
+    }
+    if chunks > n {
+        chunks = n;
+    }
+
+    // Warm the device once: the first `gpu_run` compiles the kernel, and that cost belongs to
+    // the device's start-up, not to the measurement below.
+    let warm = gpu_run(0, chunks, chunks, mandel_chunk);
+
+    let t0 = now_ms();
+    let seq = mandel_chunk(0, n);
+    let ms_seq = now_ms() - t0;
+
+    let t1 = now_ms();
+    let par = par_run(0, n, chunks, mandel_chunk);
+    let ms_par = now_ms() - t1;
+
+    let t2 = now_ms();
+    let gpu = gpu_run(0, n, chunks, mandel_chunk);
+    let ms_gpu = now_ms() - t2;
+
+    println!("");
+    println!("  karat compute · fixed-point Mandelbrot · {}x{} = {} pixels", w, h, n);
+    println!("  ==============================================================");
+    println!("  {:<10}{:>14}", "engine", "escape sum");
+    println!("  ------------------------------");
+    println!("  {:<10}{:>14}", "one core", seq);
+    println!("  {:<10}{:>14}", "all cores", par);
+    println!("  {:<10}{:>14}", "device", gpu);
+    println!("  ------------------------------");
+    if seq == par && seq == gpu {
+        println!("  agree: one answer from {} pieces, three engines", chunks);
+    } else {
+        if seq != par {
+            println!("  MISMATCH cores: {seq} != {par}");
+        }
+        if seq != gpu {
+            println!("  MISMATCH device: {seq} != {gpu}");
+        }
+    }
+    // Timing is a measurement, and a measurement is opt-in: `-- timing` turns it on. The
+    // default answer stream is identical between `karat run` and the compiled binary, because
+    // `tests/proofs.ps1` compares them line for line and a clock would make every engine
+    // disagree by design (`12 § 8.6`).
+    let measure = arg(1);
+    if len(measure) > 0 {
+        eprintln!(
+            "timing: one core {} ms · all cores {} ms · device {} ms · {} pixels/ms on one core",
+            ms_seq,
+            ms_par,
+            ms_gpu,
+            rate(n, ms_seq)
+        );
+        eprintln!("cores {} · chunks {} · device {} · warm-up {}", cores(), chunks, gpu_device(), warm);
+    }
+
+    println!("");
+    println!("  the set, one character per pixel (the same `escape` the engines ran):");
+    println!("");
+    let mut y = 0;
+    while y < h
+        invariant { 0 <= y }
+        decreases { h - y }
+    {
+        let mut line = "";
+        let mut x = 0;
+        while x < w
+            invariant { 0 <= x }
+            decreases { w - x }
+        {
+            line = line + ramp(escape(y * w + x));
+            x += 1;
+        }
+        println!("  {}", line);
+        y += 1;
+    }
+    println!("");
+}
+
+/// Pixels per millisecond, with a floor of one so a rounded-down zero says "under one" rather
+/// than "1".
+fn rate(n: i64, ms: i64) -> i64 {
+    if ms <= 0 {
+        return n;
+    }
+    n / ms
+}
+
+/// The character for an escape count: `@` for the set, then a coarse ramp.
+fn ramp(n: i64) -> str {
+    if n >= MAX_ITER {
+        return "@";
+    }
+    let k = n * 9 / MAX_ITER;
+    if k <= 0 {
+        return ".";
+    }
+    if k == 1 {
+        return ":";
+    }
+    if k == 2 {
+        return "-";
+    }
+    if k == 3 {
+        return "=";
+    }
+    if k == 4 {
+        return "+";
+    }
+    if k == 5 {
+        return "*";
+    }
+    if k == 6 {
+        return "#";
+    }
+    if k == 7 {
+        return "%";
+    }
+    "&"
+}
+
+
+

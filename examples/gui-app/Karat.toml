@@ -1,0 +1,21 @@
+[package]
+name = "gui-app"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+
+[deps]
+core = { path = "../../vendor/core" }
+ui = { path = "../../vendor/ui" }
+
+[target.x86_64-unknown-linux]
+backend = "llvm"
+
+[target.x86_64-pc-windows-msvc]
+backend = "llvm"
+
+[target.aarch64-apple-darwin]
+backend = "llvm"

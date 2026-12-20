@@ -1,0 +1,156 @@
+//! cli-demo: the executable core on the command line.
+//!
+//! Everything below runs today with `karat run examples/cli-demo`: the toolchain parses
+//! this file and evaluates it. No compiler, no code generator, no dependency.
+
+const LIMIT: i64 = 200;
+const RULE: str = "──────────────────────────────────────────────────────────";
+
+/// A struct with methods, so `self.field += n` has somewhere to happen.
+struct Stats {
+    count: i64,
+    sum: i64,
+}
+
+impl Stats {
+    fn new() -> Stats {
+        Stats { count: 0, sum: 0 }
+    }
+
+    fn add(&mut self, n: i64) {
+        self.count += 1;
+        self.sum += n;
+    }
+
+    fn mean(&self) -> f64 {
+        if self.count == 0 { 0.0 } else { self.sum as f64 / self.count as f64 }
+    }
+}
+
+/// A `while` with the invariant and measure the language asks for. The runtime skips the
+/// clauses; `karat check` is what stops a loop from existing without them.
+fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    if n < 4 {
+        return true;
+    }
+    let mut d = 2;
+    while d * d <= n
+        invariant { d >= 2 && d * d <= n + 1 }
+        decreases { n - d }
+    {
+        if n % d == 0 {
+            return false;
+        }
+        d += 1;
+    }
+    true
+}
+
+/// Recursion, and `if` used as a value.
+fn fib(n: i64) -> i64 {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn pad_left(s: str, width: i64) -> str {
+    let n = len(s);
+    if n >= width {
+        return s;
+    }
+    return " ".repeat(width - n) + s;
+}
+
+fn pad_right(s: str, width: i64) -> str {
+    let n = len(s);
+    if n >= width {
+        return s;
+    }
+    return s + " ".repeat(width - n);
+}
+
+/// `match` as an expression: the function body is the match, each arm yields the label.
+fn classify(n: i64) -> str {
+    match n {
+        0 => { "zero" }
+        1 => { "unit" }
+        _ => {
+            if is_prime(n) { "prime" } else { "composite" }
+        }
+    }
+}
+
+fn main() {
+    println!("");
+    println!("  karat run — the executable core");
+    println!("  {RULE}");
+
+    // 1. integers, recursion, and a loop with a contract.
+    let primes = Stats::new();
+    let mut row = "";
+    let mut shown = 0;
+    let t_prime = now_ms();
+    for n in 2..=LIMIT {
+        if is_prime(n) {
+            primes.add(n);
+            row = row + pad_left(n.to_string(), 5);
+            shown += 1;
+            if shown % 10 == 0 {
+                println!("  {row}");
+                row = "";
+            }
+        }
+    }
+    if shown % 10 != 0 {
+        println!("  {row}");
+    }
+    println!("  {RULE}");
+    println!(
+        "  primes <= {LIMIT}: {} found, sum {}, mean {:.2}   ({} ms)",
+        primes.count,
+        primes.sum,
+        primes.mean(),
+        now_ms() - t_prime
+    );
+
+    // 2. Recursion is a real call, not an inlined loop.
+    let t_fib = now_ms();
+    let f = fib(25);
+    println!("  fib(25)            = {f}   (recursive, {} ms)", now_ms() - t_fib);
+
+    // 3. The interpreter's steady state: 5M iterations of a two-statement loop.
+    let t_loop = now_ms();
+    let mut acc = 0;
+    let mut i = 0;
+    while i < 5000000
+        invariant { i <= 5000000 }
+        decreases { 5000000 - i }
+    {
+        acc += i;
+        i += 1;
+    }
+    let loop_ms = now_ms() - t_loop;
+    println!("  sum 0..5,000,000   = {acc}   ({loop_ms} ms)");
+
+    // 4. Strings, arrays and the formatting spec.
+    let words = ["lexer", "parser", "evaluator", "window host"];
+    println!("  pipeline           = {}", words.join(" -> "));
+    println!("  pad_right(karat)   = [{}]", pad_right("karat", 14));
+    println!("  cast 300 as u8     = {}", 300 as u8);
+
+    // 5. `match` and a function whose body is an `if` expression.
+    println!("  classify(2)        = {}", classify(2));
+    println!("  classify(91)       = {}", classify(91));
+
+    // 6. A table, because that is what a CLI demo is for.
+    println!("");
+    println!("  {:<12}{:>10}{:>14}", "sample", "n", "is_prime(n)");
+    println!("  {RULE}");
+    for n in 97..=109 {
+        println!("  {:<12}{:>10}{:>14}", classify(n), n, is_prime(n).to_string());
+    }
+    println!("");
+    println!("  parsed, checked and evaluated by one 0-dependency binary.");
+    println!("");
+}

@@ -1,0 +1,1479 @@
+//! The core evaluator: values, scopes, calls, and the native `ui` surface.
+//!
+//! This is a tree-walking interpreter over the AST `parse.rs` produces. It is small on
+//! purpose — one file, no passes, no IR — because the point of `karat run` is to make the
+//! language executable today, not to be a compiler. `docs/11-runtime.md` states exactly
+//! which semantics are real here and which are still the front end's business.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write;
+use std::rc::Rc;
+use std::time::Instant;
+
+use crate::parse::{Block, Expr, FnDecl, Pat, Program, Stmt};
+use crate::ui::{self, Cmd, Color, Rect, UiOpts};
+
+// ---- control flow ------------------------------------------------------------------
+
+pub enum Ctl {
+    Err(String),
+    Ret(Value),
+    Brk,
+    Cont,
+}
+
+pub type R<T> = Result<T, Ctl>;
+
+fn err<T>(msg: impl Into<String>) -> R<T> {
+    Err(Ctl::Err(msg.into()))
+}
+
+// A runtime fault that has a published diagnostic code (`docs/08`). The process exits with the
+// same status the emitted binary uses for that fault, so a trap is distinguishable from a usage
+// error in either engine (`docs/11 § 4`).
+fn coded<T>(code: &str, msg: impl Into<String>) -> R<T> {
+    Err(Ctl::Err(format!("{code}: {}", msg.into())))
+}
+
+// ---- values ------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub enum Value {
+    Unit,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Rc<String>),
+    Arr(Rc<RefCell<Vec<Value>>>),
+    Obj(Rc<ObjVal>),
+    Closure(Rc<ClosureVal>),
+    Native(Native),
+}
+
+pub struct ObjVal {
+    pub name: String,
+    pub fields: RefCell<Vec<(String, Value)>>,
+}
+
+impl ObjVal {
+    pub fn get(&self, name: &str) -> Option<Value> {
+        self.fields.borrow().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+    pub fn set(&self, name: &str, v: Value) {
+        let mut f = self.fields.borrow_mut();
+        if let Some(slot) = f.iter_mut().find(|(k, _)| k == name) {
+            slot.1 = v;
+        } else {
+            f.push((name.to_string(), v));
+        }
+    }
+}
+
+pub struct ClosureVal {
+    pub params: Vec<String>,
+    pub body: Block,
+    pub env: Env,
+}
+
+#[derive(Clone)]
+pub enum Native {
+    App(Rc<RefCell<AppState>>),
+    Canvas(Rc<RefCell<CanvasState>>),
+}
+
+pub struct AppState {
+    pub title: String,
+    pub w: i32,
+    pub h: i32,
+    pub draw: Option<Rc<ClosureVal>>,
+}
+
+pub struct CanvasState {
+    pub cmds: Vec<Cmd>,
+    pub rect: Rect,
+    pub frame: u64,
+    pub fps: f64,
+}
+
+impl Value {
+    pub fn render(&self) -> String {
+        match self {
+            Value::Unit => "()".to_string(),
+            Value::Int(n) => n.to_string(),
+            Value::Float(f) => fmt_float(*f),
+            Value::Bool(b) => b.to_string(),
+            Value::Str(s) => (**s).clone(),
+            Value::Arr(a) => {
+                let items: Vec<String> = a.borrow().iter().map(|v| v.render()).collect();
+                format!("[{}]", items.join(", "))
+            }
+            Value::Obj(o) => {
+                let fs: Vec<String> = o
+                    .fields
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", v.render()))
+                    .collect();
+                format!("{} {{ {} }}", o.name, fs.join(", "))
+            }
+            Value::Closure(_) => "<closure>".to_string(),
+            Value::Native(Native::App(a)) => format!("<app {}>", a.borrow().title),
+            Value::Native(Native::Canvas(_)) => "<canvas>".to_string(),
+        }
+    }
+
+    pub fn as_int(&self) -> R<i64> {
+        match self {
+            Value::Int(n) => Ok(*n),
+            Value::Float(f) => Ok(*f as i64),
+            Value::Bool(b) => Ok(*b as i64),
+            other => err(format!("expected a number, found {}", other.type_name())),
+        }
+    }
+
+    pub fn as_f64(&self) -> R<f64> {
+        match self {
+            Value::Int(n) => Ok(*n as f64),
+            Value::Float(f) => Ok(*f),
+            other => err(format!("expected a number, found {}", other.type_name())),
+        }
+    }
+
+    pub fn as_bool(&self) -> R<bool> {
+        match self {
+            Value::Bool(b) => Ok(*b),
+            other => err(format!("expected a condition, found {}", other.type_name())),
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::Unit => "()",
+            Value::Int(_) => "i64",
+            Value::Float(_) => "f64",
+            Value::Bool(_) => "bool",
+            Value::Str(_) => "str",
+            Value::Arr(_) => "array",
+            Value::Obj(_) => "struct",
+            Value::Closure(_) => "closure",
+            Value::Native(_) => "ui",
+        }
+    }
+}
+
+/// Floats print shortest-round-trip with at most three decimals removed, so a table of
+/// measurements lines up without the caller doing string surgery.
+fn fmt_float(f: f64) -> String {
+    if f == f.trunc() && f.abs() < 1e15 {
+        return format!("{f:.1}");
+    }
+    let s = format!("{f}");
+    s
+}
+
+fn eqv(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Unit, Value::Unit) => true,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x == y,
+        (Value::Int(x), Value::Float(y)) | (Value::Float(y), Value::Int(x)) => (*x as f64) == *y,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Arr(x), Value::Arr(y)) => Rc::ptr_eq(x, y),
+        (Value::Obj(x), Value::Obj(y)) => Rc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+// ---- scopes ------------------------------------------------------------------------
+
+pub type Env = Rc<RefCell<Scope>>;
+
+/// A scope is a small vector, not a map: a function has a handful of locals, and linear
+/// search over a 4-entry Vec beats hashing — measurably, on the 5M-iteration loop in
+/// `examples/cli-demo`, which is the workload the runtime is tuned against.
+pub struct Scope {
+    vars: Vec<(String, Rc<RefCell<Value>>)>,
+    parent: Option<Env>,
+}
+
+/// Part `i` of `n` over `[lo, hi)`, in 128-bit arithmetic so a span near `2^63` times `n`
+/// cannot wrap, truncating toward zero. `cgen`'s `krt_chunk` is the same expression in C.
+pub fn chunk_bounds(lo: i64, hi: i64, n: i64, i: i64) -> (i64, i64) {
+    let span = hi as i128 - lo as i128;
+    let a = lo as i128 + span * i as i128 / n as i128;
+    let b = lo as i128 + span * (i as i128 + 1) / n as i128;
+    (a as i64, b as i64)
+}
+
+fn new_env(parent: Option<Env>) -> Env {
+    Rc::new(RefCell::new(Scope { vars: Vec::new(), parent }))
+}
+
+pub fn env_get(env: &Env, name: &str) -> Option<Rc<RefCell<Value>>> {
+    let s = env.borrow();
+    for (k, v) in s.vars.iter().rev() {
+        if k == name {
+            return Some(v.clone());
+        }
+    }
+    match &s.parent {
+        Some(p) => env_get(p, name),
+        None => None,
+    }
+}
+
+pub fn env_declare(env: &Env, name: &str, v: Value) {
+    let mut s = env.borrow_mut();
+    for (k, cell) in s.vars.iter_mut().rev() {
+        if k == name {
+            *cell.borrow_mut() = v;
+            return;
+        }
+    }
+    s.vars.push((name.to_string(), Rc::new(RefCell::new(v))));
+}
+
+// ---- the interpreter ---------------------------------------------------------------
+
+pub struct Interp {
+    fns: HashMap<String, Rc<FnDecl>>,
+    methods: HashMap<(String, String), Rc<FnDecl>>,
+    assoc: HashMap<(String, String), Rc<FnDecl>>,
+    consts: HashMap<String, Value>,
+    pub globals: Env,
+    depth: usize,
+    start: Instant,
+    rng: u64,
+    pub ui_opts: UiOpts,
+    /// Arguments after -- on the command line; rgs() sees these.
+    pub argv: Vec<String>,
+}
+
+impl Interp {
+    pub fn new(prog: &Program, ui_opts: UiOpts) -> Interp {
+        let mut it = Interp {
+            fns: HashMap::new(),
+            methods: HashMap::new(),
+            assoc: HashMap::new(),
+            consts: HashMap::new(),
+            globals: new_env(None),
+            depth: 0,
+            start: Instant::now(),
+            rng: 0x2545F4914F6CDD1D,
+            argv: Vec::new(),
+            ui_opts,
+        };
+        for f in &prog.fns {
+            it.fns.insert(f.name.clone(), Rc::new(f.clone()));
+        }
+        for imp in &prog.impls {
+            for f in &imp.fns {
+                if f.self_param {
+                    it.methods.insert((imp.ty.clone(), f.name.clone()), Rc::new(f.clone()));
+                } else {
+                    it.assoc.insert((imp.ty.clone(), f.name.clone()), Rc::new(f.clone()));
+                }
+            }
+        }
+        it
+    }
+
+    pub fn run(&mut self, prog: &Program) -> Result<(), String> {
+        let globals = self.globals.clone();
+        for (name, e) in &prog.consts {
+            let v = self.eval(e, &globals).map_err(|c| self.describe(c))?;
+            self.consts.insert(name.clone(), v);
+        }
+        let Some(main) = self.fns.get("main").cloned() else {
+            return Err("no `fn main()` in this crate".to_string());
+        };
+        self.call_decl(&main, Vec::new(), None).map_err(|c| self.describe(c))?;
+        Ok(())
+    }
+
+    fn describe(&self, c: Ctl) -> String {
+        match c {
+            Ctl::Err(m) => m,
+            Ctl::Ret(_) => "`return` outside a function".to_string(),
+            Ctl::Brk => "`break` outside a loop".to_string(),
+            Ctl::Cont => "`continue` outside a loop".to_string(),
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
+    // ---- calls ---------------------------------------------------------------------
+
+    fn call_decl(&mut self, f: &Rc<FnDecl>, args: Vec<Value>, selfv: Option<Value>) -> R<Value> {
+        if self.depth > 2000 {
+            return err(format!("call depth exceeded in `{}` (2000 frames)", f.name));
+        }
+        let globals = self.globals.clone();
+        let scope = new_env(Some(globals));
+        if f.self_param {
+            env_declare(&scope, "self", selfv.unwrap_or(Value::Unit));
+        }
+        for (i, p) in f.params.iter().enumerate() {
+            env_declare(&scope, p, args.get(i).cloned().unwrap_or(Value::Unit));
+        }
+        self.depth += 1;
+        let r = self.block(&f.body, &scope);
+        self.depth -= 1;
+        match r {
+            Ok(v) => Ok(v),
+            Err(Ctl::Ret(v)) => Ok(v),
+            Err(other) => Err(other),
+        }
+    }
+
+    fn call_closure(&mut self, c: &Rc<ClosureVal>, args: Vec<Value>) -> R<Value> {
+        if self.depth > 2000 {
+            return err("call depth exceeded in a closure (2000 frames)");
+        }
+        let scope = new_env(Some(c.env.clone()));
+        for (i, p) in c.params.iter().enumerate() {
+            env_declare(&scope, p, args.get(i).cloned().unwrap_or(Value::Unit));
+        }
+        self.depth += 1;
+        let r = self.block(&c.body, &scope);
+        self.depth -= 1;
+        match r {
+            Ok(v) => Ok(v),
+            Err(Ctl::Ret(v)) => Ok(v),
+            Err(other) => Err(other),
+        }
+    }
+
+    // ---- accelerator entry points --------------------------------------------------------
+    //
+    // `par_run(lo, hi, chunks, work)` and `gpu_run(lo, hi, chunks, work)`: split `[lo, hi)`
+    // into `chunks` pieces, call `work` on each, sum the results. The interpreter evaluates
+    // them one after another — it has no threads and no device — but it uses *this* split, the
+    // same 128-bit expression the C runtime uses, so a program's answer does not depend on
+    // which runtime produced it. That is the whole reason `chunks` is an argument instead of
+    // "as many as the machine has": a decomposition nobody can reproduce is not a contract.
+    fn accel(&mut self, which: &str, args: &[Expr], env: &Env) -> R<Value> {
+        if args.len() != 4 {
+            return err(format!("`{which}` takes (lo, hi, chunks, work)"));
+        }
+        let lo = self.eval(&args[0], env)?.as_int()?;
+        let hi = self.eval(&args[1], env)?.as_int()?;
+        let n = self.eval(&args[2], env)?.as_int()?;
+        let name = match &args[3] {
+            Expr::Path(p) if p.len() == 1 => p[0].clone(),
+            _ => return err(format!("the last argument of `{which}` must be a function name")),
+        };
+        let Some(f) = self.fns.get(&name).cloned() else {
+            return err(format!("`{which}` names `{name}`, which this crate does not define"));
+        };
+        if n <= 0 {
+            return Ok(Value::Int(0));
+        }
+        // The same shape the backend demands, checked here too: a chunk function is
+        // `(i64, i64) -> i64`, and an interpreter that accepted another shape would disagree
+        // with the compiled binary about which programs exist (`12 § 9`).
+        if f.params.len() != 2 {
+            return err(format!("`{name}` must take (chunk_lo, chunk_hi): two `i64` parameters"));
+        }
+        let mut total: u64 = 0;
+        for i in 0..n {
+            let (a, b) = chunk_bounds(lo, hi, n, i);
+            let v = self.call_decl(&f, vec![Value::Int(a), Value::Int(b)], None)?;
+            total = total.wrapping_add(v.as_int()? as u64);
+        }
+        Ok(Value::Int(total as i64))
+    }
+
+    fn call_path(&mut self, path: &[String], args: Vec<Value>, env: &Env) -> R<Value> {
+        if path.len() == 1 {
+            let name = path[0].as_str();
+            if let Some(f) = self.fns.get(name).cloned() {
+                return self.call_decl(&f, args, None);
+            }
+            if let Some(v) = env_get(env, name) {
+                let v = v.borrow().clone();
+                if let Value::Closure(c) = v {
+                    return self.call_closure(&c, args);
+                }
+                return err(format!("`{name}` is not callable"));
+            }
+            return self.builtin(name, args);
+        }
+        let ty = path[..path.len() - 1].join("::");
+        let name = path[path.len() - 1].clone();
+        if let Some(v) = self.native_assoc(&ty, &name, &args)? {
+            return Ok(v);
+        }
+        if let Some(f) = self.assoc.get(&(ty.clone(), name.clone())).cloned() {
+            return self.call_decl(&f, args, None);
+        }
+        if let Some(f) = self.methods.get(&(ty.clone(), name.clone())).cloned() {
+            return self.call_decl(&f, args, None);
+        }
+        err(format!("no function `{ty}::{name}`"))
+    }
+
+    // ---- builtins ------------------------------------------------------------------
+
+    fn builtin(&mut self, name: &str, args: Vec<Value>) -> R<Value> {
+        let a0 = args.first().cloned().unwrap_or(Value::Unit);
+        match name {
+            "len" => match &a0 {
+                // Bytes, not chars: a `str` is a UTF-8 byte sequence, `byte_at` indexes it by
+                // byte, and the `c` backend's `len` is `strlen`. One meaning, two runtimes.
+                Value::Str(s) => Ok(Value::Int(s.len() as i64)),
+                Value::Arr(v) => Ok(Value::Int(v.borrow().len() as i64)),
+                other => err(format!("`len` needs a string or an array, found {}", other.type_name())),
+            },
+            "abs" => match a0 {
+                Value::Int(n) => Ok(Value::Int(n.abs())),
+                Value::Float(f) => Ok(Value::Float(f.abs())),
+                other => err(format!("`abs` needs a number, found {}", other.type_name())),
+            },
+            "sqrt" => Ok(Value::Float(a0.as_f64()?.sqrt())),
+            "sin" => Ok(Value::Float(a0.as_f64()?.sin())),
+            "cos" => Ok(Value::Float(a0.as_f64()?.cos())),
+            "tan" => Ok(Value::Float(a0.as_f64()?.tan())),
+            "atan2" => Ok(Value::Float(a0.as_f64()?.atan2(args.get(1).cloned().unwrap_or(Value::Int(0)).as_f64()?))),
+            "floor" => Ok(Value::Float(a0.as_f64()?.floor())),
+            "ceil" => Ok(Value::Float(a0.as_f64()?.ceil())),
+            "round" => Ok(Value::Float(a0.as_f64()?.round())),
+            "pow" => Ok(Value::Float(a0.as_f64()?.powf(args.get(1).cloned().unwrap_or(Value::Int(2)).as_f64()?))),
+            "min" => {
+                let b = args.get(1).cloned().unwrap_or(Value::Unit);
+                if matches!(a0, Value::Int(_)) && matches!(b, Value::Int(_)) {
+                    Ok(Value::Int(a0.as_int()?.min(b.as_int()?)))
+                } else {
+                    Ok(Value::Float(a0.as_f64()?.min(b.as_f64()?)))
+                }
+            }
+            "max" => {
+                let b = args.get(1).cloned().unwrap_or(Value::Unit);
+                if matches!(a0, Value::Int(_)) && matches!(b, Value::Int(_)) {
+                    Ok(Value::Int(a0.as_int()?.max(b.as_int()?)))
+                } else {
+                    Ok(Value::Float(a0.as_f64()?.max(b.as_f64()?)))
+                }
+            }
+            "now_ms" => Ok(Value::Int(self.elapsed_ms() as i64)),
+            // The three builtins a compiler component needs before it can be written in Karat:
+            // read a source file, get the byte at an offset, and see the command line.
+            "read_file" => {
+                let Value::Str(path) = &a0 else {
+                    return err(format!("`read_file` needs a path, found {}", a0.type_name()));
+                };
+                match std::fs::read_to_string(&**path) {
+                    Ok(s) => Ok(Value::Str(Rc::new(s))),
+                    Err(e) => err(format!("cannot read `{path}`: {e}")),
+                }
+            }
+            "byte_at" => {
+                let Value::Str(s) = &a0 else {
+                    return err(format!("`byte_at` needs a string, found {}", a0.type_name()));
+                };
+                let i = args.get(1).cloned().unwrap_or(Value::Int(0)).as_int()?;
+                if i < 0 {
+                    return Ok(Value::Int(0));
+                }
+                let b = s.as_bytes().get(i as usize).copied().unwrap_or(0);
+                Ok(Value::Int(b as i64))
+            }
+            "substr" => {
+                let Value::Str(s) = &a0 else {
+                    return err(format!("`substr` needs a string, found {}", a0.type_name()));
+                };
+                let from = args.get(1).cloned().unwrap_or(Value::Int(0)).as_int()?;
+                let to = args.get(2).cloned().unwrap_or(Value::Int(0)).as_int()?;
+                let bytes = s.as_bytes();
+                let n = bytes.len() as i64;
+                let f = from.clamp(0, n);
+                let t = to.clamp(f, n);
+                let piece = &bytes[f as usize..t as usize];
+                Ok(Value::Str(Rc::new(String::from_utf8_lossy(piece).into_owned())))
+            }
+            "args" => Ok(Value::Arr(Rc::new(RefCell::new(
+                self.argv.iter().cloned().map(|a| Value::Str(Rc::new(a))).collect(),
+            )))),
+            "arg" => {
+                let i = a0.as_int()?;
+                let s = if i >= 0 {
+                    self.argv.get(i as usize).cloned().unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                Ok(Value::Str(Rc::new(s)))
+            }
+            "sleep_ms" => {
+                std::thread::sleep(std::time::Duration::from_millis(a0.as_int()?.max(0) as u64));
+                Ok(Value::Unit)
+            }
+            // The interpreter has no device of its own; it reports what it is. `par_run` and
+            // `gpu_run` never reach here — `Expr::Call` resolves them, because their last
+            // argument is a function *name* rather than a value (`12 § 9`).
+            "cores" => Ok(Value::Int(
+                std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1),
+            )),
+            "gpu_device" => Ok(Value::Str(Rc::new("none (interpreter)".to_string()))),
+            "rand" => {
+                // xorshift64*: deterministic, so a demo looks the same twice.
+                self.rng ^= self.rng >> 12;
+                self.rng ^= self.rng << 25;
+                self.rng ^= self.rng >> 27;
+                let v = self.rng.wrapping_mul(0x2545F4914F6CDD1D);
+                Ok(Value::Int((v >> 11) as i64))
+            }
+            other => err(format!("unknown function `{other}`")),
+        }
+    }
+
+    /// `Type::name(..)` for the native `ui` types. `Ok(None)` means "not mine".
+    fn native_assoc(&mut self, ty: &str, name: &str, args: &[Value]) -> R<Option<Value>> {
+        let v = match (ty, name) {
+            ("Color", "rgb") => {
+                let (r, g, b) = (args.first(), args.get(1), args.get(2));
+                match (r, g, b) {
+                    (Some(r), Some(g), Some(b)) => Some(color_value(Color {
+                        r: r.as_int()? as u8,
+                        g: g.as_int()? as u8,
+                        b: b.as_int()? as u8,
+                    })),
+                    _ => return err("`Color::rgb` needs three components"),
+                }
+            }
+            ("Color", "rgb_u24") => match args.first() {
+                Some(v) => {
+                    let n = v.as_int()? as u32;
+                    Some(color_value(Color { r: (n >> 16) as u8, g: (n >> 8) as u8, b: n as u8 }))
+                }
+                None => return err("`Color::rgb_u24` needs one value"),
+            },
+            ("Color", "gray") => match args.first() {
+                Some(v) => {
+                    let n = v.as_int()? as u8;
+                    Some(color_value(Color { r: n, g: n, b: n }))
+                }
+                None => return err("`Color::gray` needs one value"),
+            },
+            ("Rect", "new") => {
+                let mut n = [0i64; 4];
+                for (i, slot) in n.iter_mut().enumerate() {
+                    *slot = args.get(i).cloned().unwrap_or(Value::Int(0)).as_int()?;
+                }
+                Some(rect_value(Rect { x: n[0] as i32, y: n[1] as i32, w: n[2] as i32, h: n[3] as i32 }))
+            }
+            ("App", "new") => {
+                let title = match args.first() {
+                    Some(Value::Str(s)) => (**s).clone(),
+                    Some(other) => other.render(),
+                    None => "karat".to_string(),
+                };
+                let w = args.get(1).cloned().unwrap_or(Value::Int(720)).as_int()? as i32;
+                let h = args.get(2).cloned().unwrap_or(Value::Int(470)).as_int()? as i32;
+                Some(Value::Native(Native::App(Rc::new(RefCell::new(AppState {
+                    title,
+                    w,
+                    h,
+                    draw: None,
+                })))))
+            }
+            ("Exit", _) => Some(Value::Unit),
+            _ => None,
+        };
+        Ok(v)
+    }
+
+    // ---- statements ----------------------------------------------------------------
+
+    fn block(&mut self, b: &Block, env: &Env) -> R<Value> {
+        let n = b.stmts.len();
+        for (i, st) in b.stmts.iter().enumerate() {
+            let is_last = i + 1 == n;
+            if let Stmt::Expr(e, false) = st {
+                if is_last {
+                    return self.eval(e, env);
+                }
+            }
+            if let Some(v) = self.stmt(st, env)? {
+                if is_last {
+                    return Ok(v);
+                }
+            }
+        }
+        Ok(Value::Unit)
+    }
+
+    /// Runs one statement. `Some(v)` ends the block with that value.
+    fn stmt(&mut self, st: &Stmt, env: &Env) -> R<Option<Value>> {
+        match st {
+            Stmt::Let(name, e) => {
+                let v = self.eval(e, env)?;
+                env_declare(env, name, v);
+                Ok(None)
+            }
+            Stmt::Assign(target, op, e) => {
+                let rhs = self.eval(e, env)?;
+                match target {
+                    Expr::Path(p) if p.len() == 1 => {
+                        let slot = env_get(env, &p[0]);
+                        let Some(slot) = slot else {
+                            return err(format!("assignment to undeclared `{}`", p[0]));
+                        };
+                        let newv = match op {
+                            Some(o) => {
+                                let cur = slot.borrow().clone();
+                                self.binop(o, cur, rhs)?
+                            }
+                            None => rhs,
+                        };
+                        *slot.borrow_mut() = newv;
+                        Ok(None)
+                    }
+                    Expr::Field(obj, name) => {
+                        let o = self.eval(obj, env)?;
+                        if let Value::Obj(o) = o {
+                            let newv = match op {
+                                Some(o_) => {
+                                    let cur = o.get(name).unwrap_or(Value::Unit);
+                                    self.binop(o_, cur, rhs)?
+                                }
+                                None => rhs,
+                            };
+                            o.set(name, newv);
+                            Ok(None)
+                        } else {
+                            err("field assignment needs a struct")
+                        }
+                    }
+                    Expr::Index(arr, idx) => {
+                        let a = self.eval(arr, env)?;
+                        let i = self.eval(idx, env)?.as_int()?;
+                        if let Value::Arr(a) = a {
+                            // Every borrow of the cell is scoped to one statement here: reading the
+                            // old value, computing the new one and writing it back must not overlap,
+                            // or `RefCell` panics instead of the language reporting anything. The
+                            // first version held `borrow_mut()` across the `op == None` branch and
+                            // aborted the process on `a[i] = v` — a crash, and the one construct
+                            // the `c` backend refuses by name.
+                            let newv = {
+                                let v = a.borrow();
+                                if i < 0 || i as usize >= v.len() {
+                                    return coded(
+                                        "E-0700",
+                                        format!("index {i} is out of bounds for length {}", v.len()),
+                                    );
+                                }
+                                let cur = v[i as usize].clone();
+                                drop(v);
+                                match op {
+                                    Some(o_) => self.binop(o_, cur, rhs)?,
+                                    None => rhs,
+                                }
+                            };
+                            let len = a.borrow().len();
+                            if i < 0 || i as usize >= len {
+                                return coded(
+                                    "E-0700",
+                                    format!("index {i} is out of bounds for length {len}"),
+                                );
+                            }
+                            a.borrow_mut()[i as usize] = newv;
+                            Ok(None)
+                        } else {
+                            err("index assignment needs an array")
+                        }
+                    }
+                    _ => err("cannot assign to this expression"),
+                }
+            }
+            Stmt::Expr(e, _) => {
+                self.eval(e, env)?;
+                Ok(None)
+            }
+            Stmt::Block(b) => {
+                let scope = new_env(Some(env.clone()));
+                Ok(Some(self.block(b, &scope)?))
+            }
+            Stmt::If(cond, then, els) => {
+                if self.eval(cond, env)?.as_bool()? {
+                    let scope = new_env(Some(env.clone()));
+                    Ok(Some(self.block(then, &scope)?))
+                } else if let Some(e) = els {
+                    self.stmt(e, env)
+                } else {
+                    Ok(Some(Value::Unit))
+                }
+            }
+            Stmt::While(cond, body, _inv) => {
+                loop {
+                    if !self.eval(cond, env)?.as_bool()? {
+                        break;
+                    }
+                    match self.block(body, env) {
+                        Ok(_) => {}
+                        Err(Ctl::Brk) => break,
+                        Err(Ctl::Cont) => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(None)
+            }
+            Stmt::Loop(body, _inv) => {
+                loop {
+                    match self.block(body, env) {
+                        Ok(_) => {}
+                        Err(Ctl::Brk) => break,
+                        Err(Ctl::Cont) => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(None)
+            }
+            Stmt::For(name, iter, body) => {
+                // One scope per loop, not per iteration: rebinding a cell is a write,
+                // where a fresh scope would be an allocation on the hot path.
+                let scope = new_env(Some(env.clone()));
+                if let Expr::Range(a, b, inclusive) = iter {
+                    let mut i = self.eval(a, env)?.as_int()?;
+                    let end = self.eval(b, env)?.as_int()?;
+                    while if *inclusive { i <= end } else { i < end } {
+                        env_declare(&scope, name, Value::Int(i));
+                        match self.block(body, &scope) {
+                            Ok(_) => {}
+                            Err(Ctl::Brk) => break,
+                            Err(Ctl::Cont) => {}
+                            Err(e) => return Err(e),
+                        }
+                        i += 1;
+                    }
+                    return Ok(None);
+                }
+                let v = self.eval(iter, env)?;
+                let items: Vec<Value> = match &v {
+                    Value::Arr(a) => a.borrow().clone(),
+                    Value::Str(s) => s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect(),
+                    other => return err(format!("`for` needs an array or a range, found {}", other.type_name())),
+                };
+                for item in items {
+                    env_declare(&scope, name, item);
+                    match self.block(body, &scope) {
+                        Ok(_) => {}
+                        Err(Ctl::Brk) => break,
+                        Err(Ctl::Cont) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(None)
+            }
+            Stmt::Return(e) => {
+                let v = match e {
+                    Some(e) => self.eval(e, env)?,
+                    None => Value::Unit,
+                };
+                Err(Ctl::Ret(v))
+            }
+            Stmt::Break => Err(Ctl::Brk),
+            Stmt::Continue => Err(Ctl::Cont),
+            Stmt::Match(scrut, arms) => {
+                let v = self.eval(scrut, env)?;
+                for (pat, body) in arms {
+                    let scope = new_env(Some(env.clone()));
+                    let hit = match pat {
+                        Pat::Wild => true,
+                        Pat::Lit(e) => {
+                            let lit = self.eval(e, env)?;
+                            eqv(&v, &lit)
+                        }
+                        Pat::Name(n) => {
+                            env_declare(&scope, n, v.clone());
+                            true
+                        }
+                    };
+                    if hit {
+                        let v = self.block(body, &scope)?;
+                        return Ok(Some(v));
+                    }
+                }
+                err("no `match` arm matched")
+            }
+        }
+    }
+
+    // ---- expressions ---------------------------------------------------------------
+
+    pub fn eval(&mut self, e: &Expr, env: &Env) -> R<Value> {
+        match e {
+            Expr::Unit => Ok(Value::Unit),
+            Expr::Int(n) => Ok(Value::Int(*n)),
+            Expr::Float(f) => Ok(Value::Float(*f)),
+            Expr::Str(s) => Ok(Value::Str(Rc::new(s.clone()))),
+            Expr::Bool(b) => Ok(Value::Bool(*b)),
+            Expr::Array(items) => {
+                let mut v = Vec::with_capacity(items.len());
+                for it in items {
+                    v.push(self.eval(it, env)?);
+                }
+                Ok(Value::Arr(Rc::new(RefCell::new(v))))
+            }
+            Expr::Path(path) => {
+                if path.len() == 1 {
+                    if let Some(slot) = env_get(env, &path[0]) {
+                        return Ok(slot.borrow().clone());
+                    }
+                    if let Some(v) = self.consts.get(&path[0]) {
+                        return Ok(v.clone());
+                    }
+                    // A bare function name used as a value is not supported; say so clearly.
+                    if self.fns.contains_key(&path[0]) {
+                        return err(format!("`{}` is a function; call it with `()`", path[0]));
+                    }
+                    return err(format!("undefined name `{}`", path[0]));
+                }
+                let joined = path.join("::");
+                if let Some(v) = self.consts.get(&joined) {
+                    return Ok(v.clone());
+                }
+                match joined.as_str() {
+                    "Color::WHITE" => Ok(color_value(Color { r: 255, g: 255, b: 255 })),
+                    "Color::BLACK" => Ok(color_value(Color { r: 0, g: 0, b: 0 })),
+                    "Color::GRAY" => Ok(color_value(Color { r: 128, g: 128, b: 128 })),
+                    _ => err(format!("undefined name `{joined}`")),
+                }
+            }
+            Expr::Closure(params, body) => Ok(Value::Closure(Rc::new(ClosureVal {
+                params: params.clone(),
+                body: body.clone(),
+                env: env.clone(),
+            }))),
+            Expr::Unary(op, x) => {
+                let v = self.eval(x, env)?;
+                match op.as_str() {
+                    "-" => match v {
+                        Value::Int(n) => Ok(Value::Int(-n)),
+                        Value::Float(f) => Ok(Value::Float(-f)),
+                        other => err(format!("cannot negate {}", other.type_name())),
+                    },
+                    "!" => Ok(Value::Bool(!v.as_bool()?)),
+                    _ => Ok(v),
+                }
+            }
+            Expr::Binary(op, a, b) => {
+                if op == "&&" {
+                    let l = self.eval(a, env)?.as_bool()?;
+                    return if l { Ok(Value::Bool(self.eval(b, env)?.as_bool()?)) } else { Ok(Value::Bool(false)) };
+                }
+                if op == "||" {
+                    let l = self.eval(a, env)?.as_bool()?;
+                    return if l { Ok(Value::Bool(true)) } else { Ok(Value::Bool(self.eval(b, env)?.as_bool()?)) };
+                }
+                let l = self.eval(a, env)?;
+                let r = self.eval(b, env)?;
+                self.binop(op, l, r)
+            }
+            Expr::Cast(x, ty) => {
+                let v = self.eval(x, env)?;
+                cast(v, ty)
+            }
+            Expr::StructLit(name, fields) => {
+                let mut fs = Vec::with_capacity(fields.len());
+                for (n, e) in fields {
+                    fs.push((n.clone(), self.eval(e, env)?));
+                }
+                Ok(Value::Obj(Rc::new(ObjVal { name: name.clone(), fields: RefCell::new(fs) })))
+            }
+            Expr::Field(x, name) => {
+                let v = self.eval(x, env)?;
+                match v {
+                    Value::Obj(o) => o.get(name).ok_or_else(|| Ctl::Err(format!("`{}` has no field `{name}`", o.name))),
+                    other => err(format!("{} has no fields", other.type_name())),
+                }
+            }
+            Expr::Index(x, i) => {
+                let v = self.eval(x, env)?;
+                let idx = self.eval(i, env)?.as_int()?;
+                match v {
+                    Value::Arr(a) => {
+                        let a = a.borrow();
+                        if idx < 0 || idx as usize >= a.len() {
+                            return coded("E-0700", format!("index {idx} is out of bounds for length {}", a.len()));
+                        }
+                        Ok(a[idx as usize].clone())
+                    }
+                    Value::Str(s) => {
+                        let cs: Vec<char> = s.chars().collect();
+                        if idx < 0 || idx as usize >= cs.len() {
+                            return coded("E-0700", format!("index {idx} is out of bounds for length {}", cs.len()));
+                        }
+                        Ok(Value::Str(Rc::new(cs[idx as usize].to_string())))
+                    }
+                    other => err(format!("cannot index {}", other.type_name())),
+                }
+            }
+            Expr::Call(f, args) => {
+                if let Expr::Path(path) = &**f {
+                    if path.len() == 1 && (path[0] == "par_run" || path[0] == "gpu_run") {
+                        return self.accel(&path[0], args, env);
+                    }
+                }
+                let mut argv = Vec::with_capacity(args.len());
+                for a in args {
+                    argv.push(self.eval(a, env)?);
+                }
+                match &**f {
+                    Expr::Path(path) => self.call_path(path, argv, env),
+                    other => {
+                        let v = self.eval(other, env)?;
+                        match v {
+                            Value::Closure(c) => self.call_closure(&c, argv),
+                            other => err(format!("{} is not callable", other.type_name())),
+                        }
+                    }
+                }
+            }
+            Expr::Method(recv, name, args) => {
+                let r = self.eval(recv, env)?;
+                let mut argv = Vec::with_capacity(args.len());
+                for a in args {
+                    argv.push(self.eval(a, env)?);
+                }
+                self.method(r, name, argv)
+            }
+            Expr::Range(..) => err("a range is only valid in a `for` head"),
+            Expr::If(cond, then, els) => {
+                if self.eval(cond, env)?.as_bool()? {
+                    self.block(then, env)
+                } else {
+                    self.block(els, env)
+                }
+            }
+            Expr::Macro(name, args) => {
+                let mut argv = Vec::with_capacity(args.len());
+                for a in args {
+                    argv.push(self.eval(a, env)?);
+                }
+                self.macro_call(name, argv, env)
+            }
+        }
+    }
+
+    fn get_indexed(&self, v: &Value, i: i64) -> R<Value> {
+        match v {
+            Value::Arr(a) => {
+                let a = a.borrow();
+                if i < 0 || i as usize >= a.len() {
+                    return coded("E-0700", format!("index {i} is out of bounds for length {}", a.len()));
+                }
+                Ok(a[i as usize].clone())
+            }
+            _ => err("not indexable"),
+        }
+    }
+
+    fn method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> R<Value> {
+        match recv {
+            Value::Native(n) => self.native_method(n, name, args),
+            Value::Obj(o) => {
+                let key = (o.name.clone(), name.to_string());
+                if let Some(f) = self.methods.get(&key).cloned() {
+                    return self.call_decl(&f, args, Some(Value::Obj(o.clone())));
+                }
+                err(format!("`{}` has no method `{name}`", o.name))
+            }
+            Value::Arr(a) => match name {
+                "len" => Ok(Value::Int(a.borrow().len() as i64)),
+                "push" => {
+                    a.borrow_mut().push(args.into_iter().next().unwrap_or(Value::Unit));
+                    Ok(Value::Unit)
+                }
+                "pop" => Ok(a.borrow_mut().pop().unwrap_or(Value::Unit)),
+                "clear" => {
+                    a.borrow_mut().clear();
+                    Ok(Value::Unit)
+                }
+                "get" => {
+                    let i = args.first().cloned().unwrap_or(Value::Int(0)).as_int()?;
+                    self.get_indexed(&Value::Arr(a), i)
+                }
+                "join" => {
+                    let sep = match args.first() {
+                        Some(Value::Str(s)) => (**s).clone(),
+                        _ => ", ".to_string(),
+                    };
+                    let parts: Vec<String> = a.borrow().iter().map(|v| v.render()).collect();
+                    Ok(Value::Str(Rc::new(parts.join(&sep))))
+                }
+                other => err(format!("arrays have no method `{other}`")),
+            },
+            Value::Str(s) => match name {
+                // Bytes, not chars: `12 § 2` says an offset computed from `len` indexes the
+                // same byte in both runtimes, and the `c` backend has only `strlen`. The
+                // interpreter was the outlier, and a front end written in Karat found it.
+                "len" => Ok(Value::Int(s.len() as i64)),
+                "to_string" => Ok(Value::Str(s.clone())),
+                "to_upper" => Ok(Value::Str(Rc::new(s.to_uppercase()))),
+                "to_lower" => Ok(Value::Str(Rc::new(s.to_lowercase()))),
+                "trim" => Ok(Value::Str(Rc::new(s.trim().to_string()))),
+                "repeat" => {
+                    let n = args.first().cloned().unwrap_or(Value::Int(1)).as_int()?;
+                    Ok(Value::Str(Rc::new(s.repeat(n.max(0) as usize))))
+                }
+                "contains" => {
+                    let needle = args.first().map(|v| v.render()).unwrap_or_default();
+                    Ok(Value::Bool(s.contains(&needle)))
+                }
+                "starts_with" => Ok(Value::Bool(s.starts_with(&args.first().map(|v| v.render()).unwrap_or_default()))),
+                "split" => {
+                    let sep = args.first().map(|v| v.render()).unwrap_or_default();
+                    let parts: Vec<Value> = s.split(&sep).map(|p| Value::Str(Rc::new(p.to_string()))).collect();
+                    Ok(Value::Arr(Rc::new(RefCell::new(parts))))
+                }
+                "parse" => s
+                    .trim()
+                    .parse::<i64>()
+                    .map(Value::Int)
+                    .map_err(|_| Ctl::Err(format!("`{s}` is not an integer"))),
+                other => err(format!("strings have no method `{other}`")),
+            },
+            Value::Int(n) => match name {
+                "to_string" => Ok(Value::Str(Rc::new(n.to_string()))),
+                "abs" => Ok(Value::Int(n.abs())),
+                other => err(format!("integers have no method `{other}`")),
+            },
+            Value::Float(f) => match name {
+                "to_string" => Ok(Value::Str(Rc::new(fmt_float(f)))),
+                "to_fixed" => {
+                    let d = args.first().cloned().unwrap_or(Value::Int(2)).as_int()?.clamp(0, 10) as usize;
+                    Ok(Value::Str(Rc::new(format!("{f:.d$}"))))
+                }
+                "abs" => Ok(Value::Float(f.abs())),
+                "floor" => Ok(Value::Float(f.floor())),
+                other => err(format!("floats have no method `{other}`")),
+            },
+            Value::Bool(b) => match name {
+                "to_string" => Ok(Value::Str(Rc::new(b.to_string()))),
+                other => err(format!("booleans have no method `{other}`")),
+            },
+            other => err(format!("{} has no method `{name}`", other.type_name())),
+        }
+    }
+
+    fn macro_call(&mut self, name: &str, args: Vec<Value>, env: &Env) -> R<Value> {
+        let short = name.rsplit("::").next().unwrap_or(name);
+        match short {
+            "println" => {
+                let s = self.format_args(&args, env)?;
+                // Write, ignore the error: `karat run … | head` closes the pipe, and panic-
+                // ing on that would be a worse answer than a truncated program.
+                let _ = writeln!(std::io::stdout(), "{s}");
+                Ok(Value::Unit)
+            }
+            "print" => {
+                let s = self.format_args(&args, env)?;
+                let _ = write!(std::io::stdout(), "{s}");
+                let _ = std::io::stdout().flush();
+                Ok(Value::Unit)
+            }
+            "eprintln" => {
+                let s = self.format_args(&args, env)?;
+                let _ = writeln!(std::io::stderr(), "{s}");
+                Ok(Value::Unit)
+            }
+            "format" => Ok(Value::Str(Rc::new(self.format_args(&args, env)?))),
+            "vec" => Ok(Value::Arr(Rc::new(RefCell::new(args)))),
+            "assert" => {
+                let ok = args.first().map(|v| matches!(v, Value::Bool(true))).unwrap_or(false);
+                if ok {
+                    Ok(Value::Unit)
+                } else {
+                    let msg = args.get(1).map(|v| v.render()).unwrap_or_else(|| "assertion failed".to_string());
+                    err(format!("assertion failed: {msg}"))
+                }
+            }
+            "assert_eq" => {
+                let a = args.first().cloned().unwrap_or(Value::Unit);
+                let b = args.get(1).cloned().unwrap_or(Value::Unit);
+                if eqv(&a, &b) {
+                    Ok(Value::Unit)
+                } else {
+                    err(format!("assertion failed: {} != {}", a.render(), b.render()))
+                }
+            }
+            "panic" => {
+                let msg = args.first().map(|v| v.render()).unwrap_or_else(|| "panicked".to_string());
+                err(format!("panic: {msg}"))
+            }
+            other => err(format!("unknown macro `{other}!`")),
+        }
+    }
+
+    /// `{}` fills from the arguments in order; `{name}` reads a name from the caller's
+    /// scope (Rust 2021-style captured identifiers, which is what a demo wants to write).
+    /// A spec may carry a width and an alignment: `{:<12}`, `{:>8}`, `{:.3}`.
+    fn format_args(&self, args: &[Value], env: &Env) -> R<String> {
+        if args.is_empty() {
+            return Ok(String::new());
+        }
+        let fmt = match &args[0] {
+            Value::Str(s) => (**s).clone(),
+            other => return err(format!("a format string is needed, found {}", other.type_name())),
+        };
+        let rest = &args[1..];
+        let mut out = String::with_capacity(fmt.len() + 16);
+        let chars: Vec<char> = fmt.chars().collect();
+        let mut i = 0;
+        let mut next = 0usize;
+        while i < chars.len() {
+            if chars[i] == '{' {
+                if chars.get(i + 1) == Some(&'{') {
+                    out.push('{');
+                    i += 2;
+                    continue;
+                }
+                let mut j = i + 1;
+                let mut spec = String::new();
+                while j < chars.len() && chars[j] != '}' {
+                    spec.push(chars[j]);
+                    j += 1;
+                }
+                if j >= chars.len() {
+                    return err("unterminated `{` in a format string");
+                }
+                // `{:<12}` carries a Rust-style colon; the spec after it is what matters.
+                let spec = spec.strip_prefix(':').map(|s| s.to_string()).unwrap_or(spec);
+                let named = !spec.is_empty()
+                    && spec.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && !spec.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
+                let v = if named {
+                    match env_get(env, &spec) {
+                        Some(cell) => cell.borrow().clone(),
+                        None => self.consts.get(&spec).cloned().unwrap_or(Value::Unit),
+                    }
+                } else {
+                    let v = rest.get(next).cloned().unwrap_or(Value::Unit);
+                    next += 1;
+                    v
+                };
+                let width = spec
+                    .trim_start_matches(['>', '<', '^'])
+                    .parse::<usize>()
+                    .unwrap_or(0);
+                let mut s = if let Some(prec) = spec.strip_prefix('.') {
+                    let d = prec.parse::<usize>().unwrap_or(2);
+                    let f = v.as_f64()?;
+                    format!("{f:.d$}")
+                } else {
+                    v.render()
+                };
+                let vis = s.chars().count();
+                if width > vis {
+                    let pad = " ".repeat(width - vis);
+                    if spec.starts_with('<') {
+                        s.push_str(&pad);
+                    } else if spec.starts_with('^') {
+                        let half = pad.len() / 2;
+                        s = format!("{}{}{}", &pad[..half], s, &pad[half..]);
+                    } else {
+                        s = format!("{pad}{s}");
+                    }
+                }
+                out.push_str(&s);
+                i = j + 1;
+            } else if chars[i] == '}' && chars.get(i + 1) == Some(&'}') {
+                out.push('}');
+                i += 2;
+            } else {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    fn binop(&mut self, op: &str, a: Value, b: Value) -> R<Value> {
+        use Value::*;
+        if op == "+" {
+            if let Str(x) = &a {
+                return Ok(Str(Rc::new(format!("{}{}", x, b.render()))));
+            }
+            if let Str(x) = &b {
+                return Ok(Str(Rc::new(format!("{}{}", a.render(), x))));
+            }
+        }
+        if op == "==" {
+            return Ok(Bool(eqv(&a, &b)));
+        }
+        if op == "!=" {
+            return Ok(Bool(!eqv(&a, &b)));
+        }
+        if matches!(op, "<" | ">" | "<=" | ">=") {
+            if let (Str(x), Str(y)) = (&a, &b) {
+                let ord = x.cmp(y);
+                return Ok(Bool(match op {
+                    "<" => ord.is_lt(),
+                    ">" => ord.is_gt(),
+                    "<=" => ord.is_le(),
+                    _ => ord.is_ge(),
+                }));
+            }
+        }
+        // Numeric path.
+        let both_int = matches!(a, Int(_)) && matches!(b, Int(_));
+        if both_int {
+            let (x, y) = (a.as_int()?, b.as_int()?);
+            return match op {
+                "+" => x.checked_add(y).map(Int).ok_or_else(|| Ctl::Err("integer overflow in `+`".into())),
+                "-" => x.checked_sub(y).map(Int).ok_or_else(|| Ctl::Err("integer overflow in `-`".into())),
+                "*" => x.checked_mul(y).map(Int).ok_or_else(|| Ctl::Err("integer overflow in `*`".into())),
+                "/" => {
+                    if y == 0 {
+                        err("division by zero")
+                    } else {
+                        Ok(Int(x / y))
+                    }
+                }
+                "%" => {
+                    if y == 0 {
+                        err("division by zero")
+                    } else {
+                        Ok(Int(x % y))
+                    }
+                }
+                "&" => Ok(Int(x & y)),
+                "^" => Ok(Int(x ^ y)),
+                "|" => Ok(Int(x | y)),
+                "<<" => Ok(Int(x.wrapping_shl(y as u32 & 63))),
+                ">>" => Ok(Int(x.wrapping_shr(y as u32 & 63))),
+                "<" => Ok(Bool(x < y)),
+                ">" => Ok(Bool(x > y)),
+                "<=" => Ok(Bool(x <= y)),
+                ">=" => Ok(Bool(x >= y)),
+                other => err(format!("unknown operator `{other}`")),
+            };
+        }
+        let (x, y) = (a.as_f64()?, b.as_f64()?);
+        match op {
+            "+" => Ok(Float(x + y)),
+            "-" => Ok(Float(x - y)),
+            "*" => Ok(Float(x * y)),
+            "/" => Ok(Float(x / y)),
+            "%" => Ok(Float(x % y)),
+            "<" => Ok(Bool(x < y)),
+            ">" => Ok(Bool(x > y)),
+            "<=" => Ok(Bool(x <= y)),
+            ">=" => Ok(Bool(x >= y)),
+            other => err(format!("unknown operator `{other}`")),
+        }
+    }
+
+    // ---- native ui -----------------------------------------------------------------
+
+    fn native_method(&mut self, n: Native, name: &str, args: Vec<Value>) -> R<Value> {
+        // The method name is the one fact a runtime error about `fill_rect` is missing, so
+        // it is added here rather than repeated at thirty `?` sites.
+        let label = name.to_string();
+        self.native_method_inner(n, name, args).map_err(|c| match c {
+            Ctl::Err(m) => Ctl::Err(format!("in `{label}`: {m}")),
+            other => other,
+        })
+    }
+
+    fn native_method_inner(&mut self, n: Native, name: &str, args: Vec<Value>) -> R<Value> {
+        match n {
+            Native::App(app) => match name {
+                "on_draw" => {
+                    let f = match args.first() {
+                        Some(Value::Closure(c)) => c.clone(),
+                        Some(other) => return err(format!("`on_draw` needs a closure, found {}", other.type_name())),
+                        None => return err("`on_draw` needs a closure"),
+                    };
+                    app.borrow_mut().draw = Some(f);
+                    Ok(Value::Unit)
+                }
+                "size" => {
+                    let a = app.borrow();
+                    Ok(Value::Arr(Rc::new(RefCell::new(vec![Value::Int(a.w as i64), Value::Int(a.h as i64)]))))
+                }
+                "title" => Ok(Value::Str(Rc::new(app.borrow().title.clone()))),
+                "run" => self.run_app(app.clone()),
+                other => err(format!("App has no method `{other}`")),
+            },
+            Native::Canvas(cv) => {
+                let (w, h) = {
+                    let c = cv.borrow();
+                    (c.rect.w, c.rect.h)
+                };
+                let mut c = cv.borrow_mut();
+                match name {
+                    "frame" => return Ok(Value::Int(c.frame as i64)),
+                    "fps" => return Ok(Value::Float(c.fps)),
+                    "width" => return Ok(Value::Int(w as i64)),
+                    "height" => return Ok(Value::Int(h as i64)),
+                    "bounds" => return Ok(rect_value(c.rect)),
+                    _ => {}
+                }
+                let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Unit);
+                match name {
+                    "fill" => c.cmds.push(Cmd::Fill(color_of(&arg(0))?)),
+                    "fill_rect" => c.cmds.push(Cmd::FillRect(rect_of(&arg(0))?, color_of(&arg(1))?)),
+                    "clear" => c.cmds.push(Cmd::Fill(color_of(&arg(0))?)),
+                    "vgrad" => c.cmds.push(Cmd::VGrad(rect_of(&arg(0))?, color_of(&arg(1))?, color_of(&arg(2))?)),
+                    "round_rect" => c.cmds.push(Cmd::RoundRect(rect_of(&arg(0))?, arg(1).as_int()? as i32, color_of(&arg(2))?)),
+                    "circle" => c.cmds.push(Cmd::Circle {
+                        x: arg(0).as_int()? as i32,
+                        y: arg(1).as_int()? as i32,
+                        r: arg(2).as_int()? as i32,
+                        c: color_of(&arg(3))?,
+                    }),
+                    "ring" => c.cmds.push(Cmd::Ring {
+                        x: arg(0).as_int()? as i32,
+                        y: arg(1).as_int()? as i32,
+                        r: arg(2).as_int()? as i32,
+                        w: arg(3).as_int()? as i32,
+                        c: color_of(&arg(4))?,
+                    }),
+                    "line" => c.cmds.push(Cmd::Line {
+                        x1: arg(0).as_int()? as i32,
+                        y1: arg(1).as_int()? as i32,
+                        x2: arg(2).as_int()? as i32,
+                        y2: arg(3).as_int()? as i32,
+                        w: args.get(5).map(|v| v.as_int()).transpose()?.unwrap_or(1) as i32,
+                        c: color_of(&arg(4))?,
+                    }),
+                    "text" => c.cmds.push(Cmd::Text {
+                        rect: rect_of(&arg(0))?,
+                        s: arg(1).render(),
+                        size: arg(2).as_int()? as i32,
+                        c: color_of(&arg(3))?,
+                        centered: false,
+                    }),
+                    "text_centered" => c.cmds.push(Cmd::Text {
+                        rect: rect_of(&arg(0))?,
+                        s: arg(1).render(),
+                        size: arg(2).as_int()? as i32,
+                        c: color_of(&arg(3))?,
+                        centered: true,
+                    }),
+                    "text_at" => c.cmds.push(Cmd::Text {
+                        rect: Rect {
+                            x: arg(0).as_int()? as i32,
+                            y: arg(1).as_int()? as i32,
+                            w: 0,
+                            h: 0,
+                        },
+                        s: arg(2).render(),
+                        size: arg(3).as_int()? as i32,
+                        c: color_of(&arg(4))?,
+                        centered: false,
+                    }),
+                    other => return err(format!("Canvas has no method `{other}`")),
+                }
+                Ok(Value::Unit)
+            }
+        }
+    }
+
+    fn run_app(&mut self, app: Rc<RefCell<AppState>>) -> R<Value> {
+        let (title, w, h, draw) = {
+            let a = app.borrow();
+            (a.title.clone(), a.w, a.h, a.draw.clone())
+        };
+        let opts = self.ui_opts.clone();
+        let mut frame: u64 = 0;
+        let me = self;
+        let res = ui::run_window(&title, w, h, &opts, &mut |fps: f64| {
+            let canvas = Rc::new(RefCell::new(CanvasState {
+                cmds: Vec::new(),
+                rect: Rect { x: 0, y: 0, w, h },
+                frame,
+                fps,
+            }));
+            if let Some(cl) = &draw {
+                if let Err(c) = me.call_closure(cl, vec![Value::Native(Native::Canvas(canvas.clone()))]) {
+                    eprintln!("error in `on_draw`: {}", me.describe(c));
+                }
+            }
+            let out = canvas.borrow().cmds.clone();
+            frame += 1;
+            out
+        });
+        match res {
+            Ok(()) => Ok(Value::Unit),
+            Err(m) => err(m),
+        }
+    }
+}
+
+// ---- helpers -----------------------------------------------------------------------
+
+pub fn color_value(c: Color) -> Value {
+    Value::Obj(Rc::new(ObjVal {
+        name: "Color".to_string(),
+        fields: RefCell::new(vec![
+            ("r".to_string(), Value::Int(c.r as i64)),
+            ("g".to_string(), Value::Int(c.g as i64)),
+            ("b".to_string(), Value::Int(c.b as i64)),
+        ]),
+    }))
+}
+
+pub fn rect_value(r: Rect) -> Value {
+    Value::Obj(Rc::new(ObjVal {
+        name: "Rect".to_string(),
+        fields: RefCell::new(vec![
+            ("x".to_string(), Value::Int(r.x as i64)),
+            ("y".to_string(), Value::Int(r.y as i64)),
+            ("w".to_string(), Value::Int(r.w as i64)),
+            ("h".to_string(), Value::Int(r.h as i64)),
+        ]),
+    }))
+}
+
+fn color_of(v: &Value) -> R<Color> {
+    match v {
+        Value::Obj(o) => {
+            let get = |n: &str| o.get(n).and_then(|x| if let Value::Int(i) = x { Some(i as u8) } else { None }).unwrap_or(0);
+            Ok(Color { r: get("r"), g: get("g"), b: get("b") })
+        }
+        other => err(format!("expected a Color, found {}", other.type_name())),
+    }
+}
+
+fn rect_of(v: &Value) -> R<Rect> {
+    match v {
+        Value::Obj(o) => {
+            let get = |n: &str| o.get(n).and_then(|x| if let Value::Int(i) = x { Some(i as i32) } else { None }).unwrap_or(0);
+            Ok(Rect { x: get("x"), y: get("y"), w: get("w"), h: get("h") })
+        }
+        other => err(format!("expected a Rect, found {}", other.type_name())),
+    }
+}
+
+fn cast(v: Value, ty: &str) -> R<Value> {
+    let signed = |bits: u32, x: i64| -> i64 {
+        let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let u = (x as u64) & mask;
+        let sign = 1u64 << (bits - 1);
+        if bits < 64 && u & sign != 0 {
+            (u | !mask) as i64
+        } else {
+            u as i64
+        }
+    };
+    match ty {
+        "f32" | "f64" => Ok(Value::Float(v.as_f64()?)),
+        "bool" => Ok(Value::Bool(v.as_int()? != 0)),
+        "str" | "String" => Ok(Value::Str(Rc::new(v.render()))),
+        "i8" => Ok(Value::Int(signed(8, v.as_int()?))),
+        "i16" => Ok(Value::Int(signed(16, v.as_int()?))),
+        "i32" => Ok(Value::Int(signed(32, v.as_int()?))),
+        "i64" | "isize" => Ok(Value::Int(v.as_int()?)),
+        "u8" => Ok(Value::Int(v.as_int()? & 0xff)),
+        "u16" => Ok(Value::Int(v.as_int()? & 0xffff)),
+        "u32" => Ok(Value::Int(v.as_int()? & 0xffff_ffff)),
+        "u64" | "u128" | "usize" => Ok(Value::Int(v.as_int()?)),
+        other => err(format!("cannot cast to `{other}`")),
+    }
+}

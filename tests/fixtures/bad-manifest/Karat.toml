@@ -1,0 +1,11 @@
+[package]
+name = "bad-manifest"
+version = "0.1.0"
+edition = "2027"
+mode = "bulletproof"
+
+[lib]
+crate-type = ["bin"]
+
+[package.extra]
+nope = 1

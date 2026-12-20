@@ -1,0 +1,172 @@
+# 11 — The executable core
+
+`karat run <crate>` parses the crate and **evaluates** it. That is the whole claim: a program
+under `examples/` can do arithmetic, recurse, build strings, loop five million times, open a
+window and draw into it — today, from a 0-dependency binary, without a backend.
+
+This file exists so the claim stays narrow. `run` is a tree-walking evaluator over a subset of
+`01`'s surface; it is **not** a compiler, it does **not** typecheck or borrow-check, and it is
+not the path that produces a binary — that is `karat build` and `12`. `check` remains the
+authority on well-formedness; `run` is the authority on nothing except what it computed.
+
+## 1. Pipeline
+
+```
+crate dir ─▶ Karat.toml ─▶ .krt files ─▶ lex ─▶ parse ─▶ Program (merged)
+                                                   │
+                                    ┌──────────────┴──────────────┐
+                              no ui::App                     ui::App
+                                    │                             │
+                              println!/eprintln!          display list (Cmd)
+                                                                  │
+                                                    ┌─────────────┴─────────────┐
+                                              Win32 host                   PNG frames (--shot)
+```
+
+| File | Lines | What it owns |
+|---|---|---|
+| `src/lex.rs` | 262 | tokens: multi-char operators, `0x`/`0b`/`0o`, `_`, exponents, suffixes, escapes, nested `/* */` |
+| `src/parse.rs` | 978 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
+| `src/interp.rs` | 1,371 | values, environments, statements, calls, builtins, methods, `ui` bridge |
+| `src/ui.rs` | 675 | display list `Cmd`, Win32/GDI host, offscreen renderer |
+| `src/png.rs` | 92 | PNG encoder: CRC-32, Adler-32, stored deflate — no crate for it |
+| `src/cgen.rs` | 2,789 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
+
+Measured on this checkout: `cargo build --release -j4` in ~7 s, `karat.exe` 839 KB, zero
+dependencies (`AGENTS.md` rule 5 still holds — `tools/karat` is std-only, and the window host
+reaches `user32`/`gdi32` through `extern "system"` declarations it writes itself).
+
+## 2. The executable subset
+
+| Construct | Parsed | Evaluated | Note |
+|---|---|---|---|
+| `fn`, args, `-> T`, recursion | yes | yes | depth limit 2000, then a runtime error |
+| `let` / `let mut`, `=`, `+= -= *= /= %=` | yes | yes | mutability is not enforced; `mut` is accepted and ignored |
+| `if` as statement **and** expression, `else if` | yes | yes | a block's tail expression is its value |
+| `while` … `invariant` `decreases`, `loop`, `break`, `continue` | yes | yes | the clauses are skipped at run time; `check` is what requires them |
+| `for x in a..b` / `a..=b` / array / string | yes | yes | rvalue iteration; one scope per loop (see § 3) |
+| `match` with literal, `_` and binding-free name patterns | yes | yes | statement or expression |
+| `struct`, `impl`, `self`, field access, `&mut self` | yes | yes | one flat object per instance; fields are heap values |
+| `const` (crate level and `Color::rgb(..)` assoc consts) | yes | yes | const bodies are evaluated at first use |
+| `enum`, `trait`, `extern`, `macro_rules!`, generics, `where` | yes | **skipped** | the item and its body are dropped; they never run |
+| `#[attr]`, `req`/`ens` clauses, doc comments, `use` | yes | **skipped** | `check`/`prove` own these; `run` does not read them |
+| closures `\|x\| e` | yes | yes | first-class; they capture the defining scope, so a captured `let mut` is shared, not copied |
+| `as` casts to `u8..u64`, `i8..i64`, `f32/f64`, `usize` | yes | yes | integer casts mask to the target width (`300 as u8 == 44`) |
+| bitwise `& \| ^ << >>` | yes | yes | on `i64`; a shift count is masked to 0–63 |
+| `unsafe(reason: "…")` blocks | yes | yes | the reason is read and dropped: it is `check`'s evidence, not `run`'s |
+| `println!` `print!` `eprintln!` `format!` `vec!` `assert!` `assert_eq!` `panic!` | yes | yes | `{}`, `{name}`, `{:>10}`, `{:<12}`, `{:^9}`, `{:.2}` |
+
+Anything else is a parse error, not silence: the parser skips only the *items* in the third
+row, because those are declaration forms whose meaning lives in the checker. In particular
+`?`, `asm!(…)` and any macro outside the built-in set are errors, which is why `hello-os`
+(a kernel whose UART write is inline assembly) parses to line 67 and stops with a `help:`
+line pointing at this file. `gui-app` does run — it is pure layout — while `net-service` and
+`gpu-kernel` stop at `?` and at the same macro rule.
+
+## 3. Semantics where the runtime is deliberately smaller than the spec
+
+A tiny evaluator that pretended to implement `01` would be a lie. What it actually does:
+
+- **Values are dynamic.** `i64`, `f64`, `bool`, `str` (refcounted), array, object, closure.
+  There is no inference and no static check; when either operand is a float, arithmetic
+  promotes to `f64` (`1 + 1.5 == 2.5`). `01` would demand an explicit `as` there — this is a
+  deviation, not a design choice, and § 7 names it as the first thing a typed core fixes.
+- **No ownership, no borrows, no lifetimes.** `&x`, `&mut x` and `*p` parse and evaluate to the
+  value they point at. Linear types are not modelled; `check` counts them, `run` ignores them.
+- **Integers are checked.** `i64` arithmetic uses `checked_*` and reports
+  `integer overflow in `+`` rather than wrapping; division by zero is an error. This is the one
+  place the evaluator is *stricter* than the machine, and it matches `01 § 8`'s intent. The
+  interpreter checks all of it because a tree-walker cannot afford a proof pass first; the `c`
+  backend proves each operation in range before dropping its check (`12 § 8`), which is why the
+  same program can be 0.95 s in `run` and 0 ms compiled.
+- **A trap is the same trap in both engines.** A runtime fault that has a published code prints
+  `error[E-0700]: …` and exits with the status the emitted binary uses — 70 for a bounds
+  violation (`12 § 8.7`), where `krt_get_i64` calls `exit(70)`. Everything without a code stays
+  `error: runtime: …` and exit 1. This matters more than it looks: `$?` in a shell script, or a
+  test harness, must not be able to tell `karat run` from the binary on the same failure.
+- **Block scope:** `if`, `match` arms, and bare `{ }` blocks get a child scope, so a `let`
+  inside them does not escape. `while` and `for` bodies reuse a single scope per loop so the
+  hot path allocates nothing per iteration — the price is that a `let` in a loop body
+  overwrites the same cell each turn instead of shadowing.
+- **`for` iterates values, not iterators.** Ranges and arrays are materialised; a 5M range is
+  not (the `Range` case stays a counter), but `for x in some_array` copies the array's slots.
+- **Recursion is real recursion.** `fib(25)` is 242,785 calls, not a loop someone inlined.
+
+## 4. Builtins
+
+Functions: `len abs sqrt sin cos tan atan2 floor ceil round pow min max now_ms sleep_ms rand`,
+plus the four a front end needs: `read_file(path) -> str`, `byte_at(s, i) -> i64` (`0` out of
+range), `substr(s, from, to) -> str` (byte offsets, clamped: the bytes a front end saw when it
+found a name), `args() -> [str]` (`argv[1..]`, so `karat run <crate> -- …` reaches the program).
+`len(str)` is **bytes**, matching the C runtime's `strlen`, so an offset computed from one
+runtime indexes the same byte in the other.
+`rand` is xorshift64*, seeded from the clock, so a demo is reproducible within a run and not
+across runs.
+
+`str`: `len to_string to_upper to_lower trim repeat contains starts_with split parse`.
+`array`: `len push pop clear get join`. `int`/`float`: `to_string to_fixed abs floor`.
+
+`ui`: `Canvas::{width height frame fps fill clear fill_rect vgrad round_rect circle ring line
+text_at}`, plus `App::new`, `App::on_draw`, `Color::rgb`, `Rect::new`, `Exit::{Close, Next}`.
+
+**The parallel and device names**, which exist so that one source can use every core and the GPU
+(`12 § 9`): `cores()`, `par_run(lo, hi, chunks, work)`, `gpu_run(lo, hi, chunks, work)`,
+`gpu_device()`, and `arg(i)` (one argument without indexing an array, `""` past the end).
+
+The evaluator runs all three engines **sequentially and in the same order**, using the same
+128-bit chunk expression the compiled runtime uses, and `gpu_device()` answers
+`none (interpreter)`. That is not a limitation to fix: it is what makes the interpreter the
+reference for the compiled program. If `karat run` parallelised differently, "the two runtimes
+agree" would stop being a statement about the language and become a statement about scheduling.
+`gpu_run` under `karat run` therefore costs the same as `par_run` — the interpreter has no
+device — and the number a program prints is identical in all three cases, which is exactly the
+property `examples/accel` is built to demonstrate.
+
+## 5. The window, in two hosts
+
+The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs
+`App::new(title, w, h)` and registers `on_draw` produces a **display list** — `Cmd::Fill`,
+`FillRect`, `VGrad`, `RoundRect`, `Circle`, `Ring`, `Line`, `Text` — and `ui.rs` decides what
+to do with it:
+
+- **Windowed (default).** `RegisterClassExW` → `CreateWindowExW` with `AdjustWindowRect` so the
+  *client* area is exactly `w × h`, then a 60 Hz loop: `PeekMessage` → `on_draw` → render into
+  a top-down 32-bpp DIB section → one `BitBlt`. GDI brushes, pens and the `Segoe UI` font are
+  cached per colour/size and freed on drop. Closing the window posts `WM_QUIT` and `main`
+  returns.
+- **Headless (`--shot DIR`).** No window at all: the same display list is rasterised into the
+  same DIB section and written as `frame_%04d.png` via `png.rs`. `--frames N` bounds the run,
+  `--every N` picks which frames to keep. This is how the GUI is testable without a desktop —
+  and it is the only reason this repository can show a screenshot in CI.
+
+The rasteriser is a software fallback for the primitives GDI will not give us in one call
+(vertical gradients, anti-aliased-ish rings); text still goes through `TextOutW`, so the demo
+uses the machine's real font stack.
+
+## 6. Measurements
+
+Wall clock, release build, this box, `karat run examples/cli-demo --time`:
+
+| Measurement | Value |
+|---|---|
+| parse 1 file / ~160 lines | 0.6–0.9 ms |
+| `fib(25)` (242,785 calls, tree walk) | ~165 ms → ~1.5M calls/s |
+| `while` loop, 5M iterations, 2 statements each | ~720 ms → ~6.9M iterations/s |
+| primes ≤ 200 + formatting | ~1 ms |
+| whole CLI demo | ~0.9 s |
+| GUI, 300 frames headless + 3 PNGs | ~0.6 s |
+| GUI, 300 frames windowed at 60 Hz | 5.0 s (= the frame clock, as designed) |
+
+These are the numbers the word "efficient" is allowed to mean in this repository. They are
+slow next to compiled code and fast enough to be a demo; § 7 is where the gap is admitted.
+
+## 7. What this does not change
+
+- `karat prove` still reports `inventory`, and the evaluator proves nothing and emits no
+  artifact. A binary comes from `karat build` (`12`), which shares this pipeline's AST but
+  replaces evaluation with lowering.
+- `check --deny-warnings` remains the gate on the examples; `run` is not a checker and will
+  happily evaluate code `check` would reject, if that code is well-formed enough to parse.
+- The next honest step is a typed core for the subset this file lists, so that `1 + 1.5` is a
+  compile-time error instead of a runtime one, and then a bytecode form of the same evaluator,
+  which is where the 6.9M iterations/s becomes 60M or the exercise is not worth doing.

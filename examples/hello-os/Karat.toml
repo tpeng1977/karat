@@ -1,0 +1,19 @@
+[package]
+name = "hello-os"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+
+[deps]
+core = { path = "../../vendor/core" }
+
+[target.x86_64-unknown-none]
+backend = "karatver"
+profile = "freestanding"
+
+[target.aarch64-none-elf]
+backend = "karatver"
+profile = "freestanding"
