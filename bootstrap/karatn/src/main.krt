@@ -39,10 +39,17 @@ const S_NSYM = 10;     // variables declared so far
 const S_DEPTH = 11;    // expression temporaries in flight
 const S_MAIN = 12;     // where the entry's code begins
 
-const S_STR = 64;      // 2 words per string: source start, source end (`start < 0` = newline)
-const S_FIX = 1024;    // 3 words per fixup: kind, site, argument
-const S_SYM = 5200;    // 3 words per variable: name start, name end, frame slot
-const S_LBL = 6000;    // 1 word per label: where it was marked
+// Each region is sized for a compiler compiling a compiler, not for the fixtures: 8,192
+// symbols, 21,000 fixups, 1,024 functions. A region that overflows would silently overwrite
+// its neighbour, so the sizes are generous and `S_LIMIT` guards for the case they are not.
+const S_STR = 64;       // 2 words per string: source start, source end (`start < 0` = newline)
+const S_FIX = 16448;    // 3 words per fixup: kind, site, argument
+const S_SYM = 81984;    // 3 words per variable: name start, name end, frame slot
+const S_LBL = 106560;   // 1 word per label: where it was marked
+const S_FN = 122944;    // 3 words per function: packed name, parameter count, label id
+const S_LOOP = 126016;  // 2 words per loop: where `continue` goes, where `break` goes
+const S_CONST = 127040; // 2 words per constant: packed name, value
+const S_CAP = 128064;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
@@ -54,9 +61,10 @@ const FIX_JNZ = 5;     // argument: label id
 const S_NLBL = 13;     // labels handed out so far (user code starts at 100)
 const S_NFN = 14;      // functions defined so far
 const S_NLOOP = 15;    // loops entered, and not yet left
+const S_NCONST = 17;   // named numbers known at compile time
 
-const S_FN = 6400;     // 3 words per function: packed name, parameter count, label id
-const S_LOOP = 7200;   // 2 words per loop: where `continue` goes, where `break` goes
+const S_CONST = 127040; // 2 words per constant: packed name, value
+const S_CAP = 128064;   // one past the last region: the state array must be at least this
 
 const LBL_KPUT = 1;    // the number printer, emitted once
 const LBL_WBYTE = 2;   // one byte to stdout
@@ -91,6 +99,10 @@ fn t32(S: [i64], C: [i64], v: i64) {
 
 fn fx(S: [i64], kind: i64, site: i64, arg: i64) {
     let n = S[S_NFIX];
+    if S[S_FIX + n * 3 + 2] >= 0 && n * 3 + S_FIX + 3 > S_SYM {
+        S[S_ERR] = 99;               // the fixup table is full: say so instead of overwriting
+        return;
+    }
     S[S_FIX + n * 3] = kind;
     S[S_FIX + n * 3 + 1] = site;
     S[S_FIX + n * 3 + 2] = arg;
@@ -340,6 +352,10 @@ fn sym_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
 
 fn sym_add(S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NSYM];
+    if n * 3 + S_SYM + 3 > S_LBL {
+        S[S_ERR] = 99;               // the symbol table is full
+        return n;
+    }
     S[S_SYM + n * 3] = a;
     S[S_SYM + n * 3 + 1] = b;
     S[S_SYM + n * 3 + 2] = n;
@@ -482,6 +498,26 @@ fn skip_brace(src: str, S: [i64]) -> bool {
         let c = byte_at(src, i);
         if c == 0 {
             return false;
+        }
+        if c == 34 {                 // a string may hold `{`, `}` or `//`: step over it whole
+            let e = strbody(src, i);
+            if byte_at(src, e) != 34 {
+                return false;
+            }
+            i = e + 1;
+            continue;
+        }
+        if c == 47 && byte_at(src, i + 1) == 47 {      // and a comment may hold both braces
+            let mut j = i;
+            loop invariant { j >= i } {
+                let d = byte_at(src, j);
+                if d == 0 || d == 10 {
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
         }
         if c == 123 {
             depth += 1;
@@ -640,6 +676,51 @@ fn write_obj(S: [i64], C: [i64], idx: i64, len: i64) {
     call_iat(S, C, 1);               // WriteFile(handle, bytes, len, &written, NULL)
 }
 
+/// Same as `write_obj`, but to the error stream: `GetStdHandle(-12)` at the call site, because
+/// the prologue's `[rbp-8]` holds stdout and a function's own diagnostics must not mix into an
+/// image that is being written to stdout one byte at a time.
+fn write_errobj(S: [i64], C: [i64], idx: i64, len: i64) {
+    tb(S, C, 72);
+    tb(S, C, 185);
+    tb(S, C, 244);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    tb(S, C, 255);                   // mov ecx, -12
+    call_iat(S, C, 0);               // GetStdHandle(-12)
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax — the handle
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 21);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_OBJ, site, idx);       // lea rdx, [rip + obj]
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 194);
+    tb(S, C, 8);                     // add rdx, 8
+    tb(S, C, 65);
+    tb(S, C, 184);                   // mov r8d, len
+    t32(S, C, len);
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // lea r9, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 240);
+    t32(S, C, 0);
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 32);
+    t32(S, C, 0);
+    call_iat(S, C, 1);               // WriteFile
+}
+
 fn epilogue(S: [i64], C: [i64]) {
     tb(S, C, 49);
     tb(S, C, 201);                   // xor ecx, ecx
@@ -676,16 +757,10 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     tb(S, C, 69);
     tb(S, C, 224);
     t32(S, C, 0);                    // mov qword [rbp-32], 0 — no minus sign yet
-    tb(S, C, 185);
-    tb(S, C, 245);
-    tb(S, C, 255);
-    tb(S, C, 255);
-    tb(S, C, 255);                   // mov ecx, -11
-    call_iat(S, C, 0);               // GetStdHandle
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 69);
-    tb(S, C, 232);                   // mov [rbp-24], rax
+    tb(S, C, 232);                   // mov [rbp-24], rdx — the caller chose the stream
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 69);
@@ -1031,8 +1106,86 @@ fn expr_or(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
-fn expr_and(src: str, S: [i64], C: [i64]) -> bool {
+/// `& | ^` — one level below `&& ||`, one above comparison. Each op is a register pair
+/// (`and/or/xor rax, rdx`), and `&&`/`||` are guarded so their first byte is not eaten here.
+fn expr_bit(src: str, S: [i64], C: [i64]) -> bool {
     if !expr_cmp(src, S, C) {
+        return false;
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        let c = byte_at(src, p);
+        let n = byte_at(src, p + 1);
+        let mut op = 0;
+        if c == 38 && n != 38 {
+            op = 33;                 // and rax, rdx
+        }
+        if c == 124 && n != 124 {
+            op = 9;                  // or rax, rdx
+        }
+        if c == 94 {
+            op = 49;                 // xor rax, rdx
+        }
+        if op == 0 {
+            break;
+        }
+        S[S_POS] = p + 1;
+        let d = S[S_DEPTH];
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expr_cmp(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 194);               // mov rdx, rax
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        tb(S, C, 72);
+        tb(S, C, op);
+        tb(S, C, 208);
+    }
+    true
+}
+
+/// `<< >>` — the count goes to `cl`, the value to `rax`. `>>` is arithmetic, which is what
+/// the evaluator and the C backend both do on an `i64`.
+fn expr_shift(src: str, S: [i64], C: [i64]) -> bool {
+    if !expr_sum(src, S, C) {
+        return false;
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        let c = byte_at(src, p);
+        let n = byte_at(src, p + 1);
+        if c != n || (c != 60 && c != 62) {
+            break;
+        }
+        S[S_POS] = p + 2;
+        let d = S[S_DEPTH];
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expr_sum(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax — the count
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        tb(S, C, 72);
+        tb(S, C, 211);               // 0xd3: shift by cl
+        if c == 60 {
+            tb(S, C, 224);           // shl rax, cl
+        } else {
+            tb(S, C, 248);           // sar rax, cl
+        }
+    }
+    true
+}
+
+fn expr_and(src: str, S: [i64], C: [i64]) -> bool {
+    if !expr_bit(src, S, C) {
         return false;
     }
     loop invariant { S[S_POS] >= 0 } {
@@ -1044,7 +1197,7 @@ fn expr_and(src: str, S: [i64], C: [i64]) -> bool {
         let d = S[S_DEPTH];
         mov_store(S, C, slot_of(S, S[S_NSYM] + d));
         S[S_DEPTH] = d + 1;
-        if !expr_cmp(src, S, C) {
+        if !expr_bit(src, S, C) {
             return false;
         }
         S[S_DEPTH] = d;
@@ -1060,13 +1213,16 @@ fn expr_and(src: str, S: [i64], C: [i64]) -> bool {
 }
 
 fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
-    if !expr_sum(src, S, C) {
+    if !expr_shift(src, S, C) {
         return false;
     }
     loop invariant { S[S_POS] >= 0 } {
         let p = skipws(src, S[S_POS]);
         let c = byte_at(src, p);
         let d2 = byte_at(src, p + 1);
+        if c == d2 && (c == 60 || c == 62) {
+            break;                   // `<<` / `>>` belongs to expr_shift, not here
+        }
         let mut op = 0;
         let mut w = 0;
         if c == 60 && d2 == 61 {
@@ -1227,7 +1383,8 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     S[S_POS] = e;
-    if name_is(src, p, e, "len") {
+    let g = skipws(src, S[S_POS]);
+    if byte_at(src, g) == 40 && name_is(src, p, e, "len") {
         if !expect(src, S, "(") {
             return false;
         }
@@ -1242,7 +1399,7 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 0);                 // mov rax, [rax] — the length word
         return true;
     }
-    if name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte") {
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")) {
         if !expect(src, S, "(") {
             return false;
         }
@@ -1262,7 +1419,7 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         }
         return true;
     }
-    if name_is(src, p, e, "byte_at") {
+    if byte_at(src, g) == 40 && name_is(src, p, e, "byte_at") {
         if !expect(src, S, "(") {
             return false;
         }
@@ -1283,6 +1440,19 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
             return false;
         }
         index_read(S, C, d, 0);
+        return true;
+    }
+    if name_is(src, p, e, "true") {
+        mov_imm(S, C, 1);
+        return true;
+    }
+    if name_is(src, p, e, "false") {
+        mov_imm(S, C, 0);
+        return true;
+    }
+    let cv = const_find(src, S, p, e);
+    if cv >= 0 {
+        mov_imm(S, C, cv);
         return true;
     }
     let slot = sym_find(src, S, p, e);
@@ -1362,6 +1532,49 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     S[S_POS] = b;
+    let q0 = skipws(src, S[S_POS]);
+    let c0 = byte_at(src, q0);
+    let n0 = byte_at(src, q0 + 1);
+    if n0 == 61 && (c0 == 43 || c0 == 45 || c0 == 42 || c0 == 47) {   // `+= -= *= /=`
+        S[S_POS] = q0 + 2;
+        let d0 = S[S_DEPTH];
+        mov_load(S, C, slot_of(S, slot));
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d0));
+        S[S_DEPTH] = d0 + 1;
+        if !expr(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d0;
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax — the right side
+        mov_load(S, C, slot_of(S, slot));
+        if c0 == 43 {
+            tb(S, C, 72);
+            tb(S, C, 3);
+            tb(S, C, 193);           // add rax, rcx
+        }
+        if c0 == 45 {
+            tb(S, C, 72);
+            tb(S, C, 43);
+            tb(S, C, 193);           // sub rax, rcx
+        }
+        if c0 == 42 {
+            tb(S, C, 72);
+            tb(S, C, 15);
+            tb(S, C, 175);
+            tb(S, C, 193);           // imul rax, rcx
+        }
+        if c0 == 47 {
+            tb(S, C, 72);
+            tb(S, C, 153);           // cqo
+            tb(S, C, 72);
+            tb(S, C, 247);
+            tb(S, C, 249);           // idiv rcx
+        }
+        mov_store(S, C, slot_of(S, slot));
+        return expect(src, S, ";");
+    }
     let q = skipws(src, S[S_POS]);
     if byte_at(src, q) == 91 {       // '[' — `a[i] = v;`
         S[S_POS] = q + 1;
@@ -1420,8 +1633,21 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
-/// `print!`/`println!` with either a whole literal, or `"{}"` and one `i64` expression.
-fn stmt_print(src: str, S: [i64], C: [i64], newline: i64) -> bool {
+/// Leave a standard handle in `rax`: `GetStdHandle(-n)`. 11 is stdout, 12 is stderr.
+fn std_handle(S: [i64], C: [i64], n: i64) {
+    tb(S, C, 185);
+    tb(S, C, 256 - n);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    tb(S, C, 255);                   // mov ecx, -n
+    call_iat(S, C, 0);               // GetStdHandle
+}
+
+/// `print!`/`println!`/`eprint!`/`eprintln!` with any number of `{}` pieces, in order: each
+/// literal stretch between two `{}` becomes one string object, and each `{}` consumes the next
+/// argument expression, which is printed by the number routine. `mode`: 0 print, 1 println,
+/// 2 eprint, 3 eprintln.
+fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
         return false;
@@ -1440,22 +1666,57 @@ fn stmt_print(src: str, S: [i64], C: [i64], newline: i64) -> bool {
         S[S_ERR] = 53;
         return false;
     }
-    let n = dlen(src, q + 1, e);
     S[S_POS] = e + 1;
-    if n == 2 && dbyte(src, q + 1, e, 0) == 123 && dbyte(src, q + 1, e, 1) == 125 {
-        if !expect(src, S, ",") {
-            S[S_ERR] = 54;
-            return false;
+    let mut start = q + 1;
+    let mut i = q + 1;
+    loop invariant { i >= start } {
+        if i >= e {
+            if i > start {
+                if mode >= 2 {
+                    piece_err(src, S, C, pack(start, i));
+                } else {
+                    put_piece(src, S, C, pack(start, i));
+                }
+            }
+            break;
         }
-        if !expr(src, S, C) {
-            return false;
+        if byte_at(src, i) == 123 && byte_at(src, i + 1) == 125 {
+            if i > start {
+                if mode >= 2 {
+                    piece_err(src, S, C, pack(start, i));
+                } else {
+                    put_piece(src, S, C, pack(start, i));
+                }
+            }
+            if !expect(src, S, ",") {
+                S[S_ERR] = 54;
+                return false;
+            }
+            if !expr(src, S, C) {
+                return false;
+            }
+            tb(S, C, 72);
+            tb(S, C, 137);
+            tb(S, C, 69);
+            tb(S, C, 240);           // mov [rbp-16], rax — the value, parked
+                if mode >= 2 {
+                    std_handle(S, C, 12);
+                } else {
+                    std_handle(S, C, 11);
+                }
+                tb(S, C, 72);
+                tb(S, C, 137);
+                tb(S, C, 194);           // mov rdx, rax — the stream kput writes to
+                tb(S, C, 72);
+                tb(S, C, 139);
+                tb(S, C, 77);
+                tb(S, C, 240);           // mov rcx, [rbp-16]
+                call_l(S, C, LBL_KPUT);
+            i = i + 2;
+            start = i;
+            continue;
         }
-        tb(S, C, 72);
-        tb(S, C, 137);
-        tb(S, C, 193);               // mov rcx, rax
-        call_l(S, C, LBL_KPUT);
-    } else {
-        write_obj(S, C, strobj(S, q + 1, e), n);
+        i += 1;
     }
     if !expect(src, S, ")") {
         S[S_ERR] = 55;
@@ -1465,10 +1726,45 @@ fn stmt_print(src: str, S: [i64], C: [i64], newline: i64) -> bool {
         S[S_ERR] = 56;
         return false;
     }
-    if newline == 1 {
-        write_obj(S, C, strobj(S, -1, -1), 1);
+    if mode == 1 || mode == 3 {
+        if mode == 3 {
+            piece_err(src, S, C, -16777217);
+        } else {
+            put_piece(src, S, C, -16777217);
+        }
     }
     true
+}
+
+/// Route one piece to the stream `mode` names. Two call sites, two streams: the branch stays
+/// here so the writer itself stays at four parameters.
+fn piece_err(src: str, S: [i64], C: [i64], ab: i64) {
+    put_piece_err(src, S, C, ab);
+}
+
+/// Write the literal `[a, b)` — or a newline when `a < 0` — to stdout. The range arrives packed
+/// because four registers is all this backend passes, and `pack`/unpack round-trip -1 too.
+fn put_piece(src: str, S: [i64], C: [i64], ab: i64) {
+    let a = ab / 16777216;
+    let b = ab - a * 16777216;
+    let idx = strobj(S, a, b);
+    let mut n = 1;
+    if a >= 0 {
+        n = dlen(src, a, b);
+    }
+    write_obj(S, C, idx, n);
+}
+
+/// The same piece, on the error stream.
+fn put_piece_err(src: str, S: [i64], C: [i64], ab: i64) {
+    let a = ab / 16777216;
+    let b = ab - a * 16777216;
+    let idx = strobj(S, a, b);
+    let mut n = 1;
+    if a >= 0 {
+        n = dlen(src, a, b);
+    }
+    write_errobj(S, C, idx, n);
 }
 
 /// `if cond { }` and `if cond { } else { }`.
@@ -1566,6 +1862,9 @@ fn stmt_while(src: str, S: [i64], C: [i64]) -> bool {
     tb(S, C, 192);                   // test rax, rax
     jz_l(S, C, l_brk);
     let depth = loop_push(S, l_cont, l_brk);
+    if !skip_clauses(src, S) {
+        return false;
+    }
     if !expect(src, S, "{") {
         S[S_ERR] = 74;
         return false;
@@ -1580,11 +1879,38 @@ fn stmt_while(src: str, S: [i64], C: [i64]) -> bool {
 }
 
 /// `loop [invariant {..}] { body }`.
+/// Skip any `invariant {..}` / `decreases {..}` clauses before a loop body. They are contracts,
+/// not code: the machine-code backend keeps no proof state, so it reads past them.
+fn skip_clauses(src: str, S: [i64]) -> bool {
+    loop invariant { S[S_POS] >= 0 } {
+        if kw(src, S, "invariant") {
+            S[S_POS] = skipws(src, S[S_POS]);
+            if !skip_brace(src, S) {
+                S[S_ERR] = 76;
+                return false;
+            }
+            continue;
+        }
+        if kw(src, S, "decreases") {
+            S[S_POS] = skipws(src, S[S_POS]);
+            if !skip_brace(src, S) {
+                S[S_ERR] = 76;
+                return false;
+            }
+            continue;
+        }
+        return true;
+    }
+}
+
 fn stmt_loop(src: str, S: [i64], C: [i64]) -> bool {
     let l_cont = new_lbl(S);
     let l_brk = new_lbl(S);
     mark(S, l_cont);
     let depth = loop_push(S, l_cont, l_brk);
+    if !skip_clauses(src, S) {
+        return false;
+    }
     if !expect(src, S, "{") {
         S[S_ERR] = 75;
         return false;
@@ -1684,6 +2010,14 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             if !stmt_return(src, S, C) {
                 return false;
             }
+        } else if kw(src, S, "eprintln") {
+            if !stmt_print(src, S, C, 3) {
+                return false;
+            }
+        } else if kw(src, S, "eprint") {
+            if !stmt_print(src, S, C, 2) {
+                return false;
+            }
         } else if kw(src, S, "println") {
             if !stmt_print(src, S, C, 1) {
                 return false;
@@ -1706,7 +2040,10 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             let a = p;
             let b = ident_end(src, a);
             let q = skipws(src, b);
-            if byte_at(src, q) == 61 || byte_at(src, q) == 91 {
+            let c1 = byte_at(src, q);
+            let c2 = byte_at(src, q + 1);
+            let compound = c2 == 61 && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47);
+            if c1 == 61 || c1 == 91 || compound {
                 if !stmt_assign(src, S, C) {
                     return false;
                 }
@@ -1964,6 +2301,109 @@ fn params(src: str, S: [i64]) -> bool {
     false
 }
 
+/// First pass: register every function's name and label, so a call may name a function that is
+/// written further down the file. Without this the compiler is one-pass and `index_read` could
+/// not call `slot_of`; the self-compile stops there, which is how this pass was found.
+fn scan_fns(src: str, S: [i64]) -> bool {
+    let save = S[S_POS];
+    S[S_POS] = 0;
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        S[S_POS] = p;
+        if byte_at(src, p) == 0 {
+            break;
+        }
+        if kw(src, S, "const") {
+            let mut i = S[S_POS];
+            loop invariant { i >= 0 } {
+                let c = byte_at(src, i);
+                if c == 0 || c == 59 {
+                    break;
+                }
+                i += 1;
+            }
+            S[S_POS] = i + 1;
+            continue;
+        }
+        if kw(src, S, "fn") {
+            let q = skipws(src, S[S_POS]);
+            let e = ident_end(src, q);
+            if e == q {
+                S[S_ERR] = 95;
+                return false;
+            }
+            let mut np = 0;
+            let mut seg = 0;
+            let mut i = e;
+            loop invariant { i >= e } {          // past the parameter list
+                let c = byte_at(src, i);
+                if c == 0 {
+                    S[S_ERR] = 96;
+                    return false;
+                }
+                if c == 40 {
+                    i += 1;
+                    loop invariant { i >= e } {  // inside it: count non-empty segments
+                        let d = byte_at(src, i);
+                        if d == 0 {
+                            S[S_ERR] = 96;
+                            return false;
+                        }
+                        if d == 41 {
+                            break;
+                        }
+                        if d == 44 {
+                            if seg > 0 {
+                                np += 1;
+                            }
+                            seg = 0;
+                            i += 1;
+                            continue;
+                        }
+                        if d != 32 {
+                            seg += 1;
+                        }
+                        i += 1;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            if seg > 0 {
+                np += 1;
+            }
+            S[S_POS] = i + 1;
+            let mut j = S[S_POS];
+            loop invariant { j >= 0 } {          // past the return type to the body
+                let c = byte_at(src, j);
+                if c == 0 {
+                    S[S_ERR] = 97;
+                    return false;
+                }
+                if c == 123 {
+                    break;
+                }
+                j += 1;
+            }
+            S[S_POS] = j;
+            if !skip_brace(src, S) {
+                S[S_ERR] = 98;
+                return false;
+            }
+            if fn_find(src, S, q, e) < 0 {
+                fn_add(S, q, e, np);
+            }
+            continue;
+        }
+        S[S_POS] = p + 1;
+    }
+    S[S_POS] = save;
+    if S[S_ERR] != 0 {
+        return false;
+    }
+    true
+}
+
 fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
     if !expect(src, S, "fn") {
         S[S_ERR] = 80;
@@ -1978,7 +2418,10 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
     }
     let is_main = b - a == 4 && deq(src, a, "main");
     S[S_POS] = b;
-    let lbl = fn_add(S, a, b, 0);
+    let mut lbl = fn_find(src, S, a, b);
+    if lbl < 0 {
+        lbl = fn_add(S, a, b, 0);
+    }
     S[S_NSYM] = 0;
     S[S_NLOOP] = 0;
     if !expect(src, S, "(") {
@@ -2025,6 +2468,57 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
+/// `const NAME = <number>;` — a compile-time number, not a variable. It has no slot: every use
+/// becomes an immediate, which is why `movabs` is the only instruction a constant ever costs.
+fn parse_const(src: str, S: [i64]) -> bool {
+    let p = skipws(src, S[S_POS]);
+    let a = p;
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 90;
+        return false;
+    }
+    S[S_POS] = b;
+    if !expect(src, S, "=") {
+        S[S_ERR] = 91;
+        return false;
+    }
+    let q = skipws(src, S[S_POS]);
+    let mut v = 0;
+    let mut i = q;
+    loop invariant { i >= q } {
+        let d = byte_at(src, i);
+        if d < 48 || d > 57 {
+            break;
+        }
+        v = v * 10 + (d - 48);
+        i += 1;
+    }
+    if i == q {
+        S[S_ERR] = 92;
+        return false;
+    }
+    S[S_POS] = i;
+    let n = S[S_NCONST];
+    S[S_CONST + n * 2] = pack(a, b);
+    S[S_CONST + n * 2 + 1] = v;
+    S[S_NCONST] = n + 1;
+    expect(src, S, ";")
+}
+
+/// The value of the constant at `[a, b)`, or -1.
+fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if seq(src, a, b, S[S_CONST + k * 2]) {
+            return S[S_CONST + k * 2 + 1];
+        }
+        k += 1;
+    }
+    -1
+}
+
 fn main() {
     let path = arg(1);
     if len(path) == 0 {
@@ -2036,7 +2530,7 @@ fn main() {
         eprintln!("karatn: cannot read {}", path);
         return;
     }
-    let S = zeros(8192);
+    let S = zeros(S_CAP + 64);
     let C = zeros(524288);
     let M = zeros(2097152);
 
@@ -2044,15 +2538,26 @@ fn main() {
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
     S[S_NLBL] = LBL_FIRST;
+    if !scan_fns(src, S) {
+        fail(S);
+        return;
+    }
     loop invariant { S[S_NFIX] >= 0 } {
         let p = skipws(src, S[S_POS]);
         S[S_POS] = p;
         if byte_at(src, p) == 0 {
             break;
         }
-        if !parse_fn(src, S, C) {
-            fail(S);
-            return;
+        if kw(src, S, "const") {
+            if !parse_const(src, S) {
+                fail(S);
+                return;
+            }
+        } else {
+            if !parse_fn(src, S, C) {
+                fail(S);
+                return;
+            }
         }
     }
     if S[16] != 1 {
