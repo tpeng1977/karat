@@ -23,10 +23,15 @@ compiler needs to read its own source**
 - **`read_file(path)`** through `CreateFileA`/`GetFileSizeEx`/`ReadFile` on a `VirtualAlloc`
   buffer, with the NUL that a path needs emitted after every literal. A failure prints
   `karat: cannot read `path`` and exits 1.
-- **The import table is now a record of what a program calls**: `call_import` adds a name on
-  first use, so a program that never reads a file does not carry `CreateFileA`. `hello` is still
-  2,560 bytes; the count per image is 3 … 8.
-- **`tests/native` is 16 fixtures and 86,528 bytes of image** (was 13 / 47,616), code 963 …
+- **The runtime and the import table are records of what a program calls.** `call_import` adds a
+  name on first use, and `runtime()` emits `rt_str`, `rt_read_file`, `rt_zeros`, `rt_arg` and the
+  three table routines only when the program reaches them — so a `hello` does not pay for a
+  compiler's file reader. Imports per image: 3 … 8. This is why the functions are now emitted
+  *before* the runtime, an order that is commented where it happens.
+- **`arg(i)`**: one command-line argument as a `str`, split out of `GetCommandLineA` with quotes
+  honoured (a Windows path with a space in it is not an edge case). A compiler written in Karat
+  needs to be told which file to compile, and this is the smallest thing that answers it.
+- **`tests/native` is 16 fixtures and 73,216 bytes of image** (was 86,528 before the runtime became on-demand; 47,616 at thirteen fixtures), code 963 …
   3,965 B per image. The gate now runs each fixture **with the crate as its working directory**,
   which is what makes `read_file("Karat.toml")` a portable expectation.
 - **Five real bugs, all found by running the thing** (`07 § Pass 35`): a `str` object handed to
@@ -539,4 +544,5 @@ compiler needs to read its own source**
 Not recorded. The review log (`docs/07`) is the record of how the documents got here, and it
 is deliberately more detailed than a changelog: a changelog says what shipped, the log says
 what was wrong and why.
+
 

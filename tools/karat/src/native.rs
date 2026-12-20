@@ -476,6 +476,7 @@ fn builtin_ty(name: &str) -> Option<Ty> {
     match name {
         "len" | "byte_at" => Some(Ty::Int),
         "read_file" => Some(Ty::Str),
+        "arg" => Some(Ty::Str),
         "zeros" => Some(Ty::Arr),
         _ => None,
     }
@@ -558,6 +559,19 @@ struct Gen<'a> {
     uid: usize,
     /// Set while the emitted body is done, so the frame patch can be applied per function.
     stats_fns: usize,
+    /// Which runtime routines the program actually reached. The runtime is emitted per routine
+    /// rather than whole, because a `hello` that pays for `read_file` and command-line parsing
+    /// is a 900-byte lie about what a `hello` costs.
+    used: Usage,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Usage {
+    str: bool,
+    read: bool,
+    zeros: bool,
+    arg: bool,
+    index: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -776,6 +790,7 @@ impl<'a> Gen<'a> {
                 self.em.mov_rr(RDX, RAX);
                 self.em.load(RCX, disp(t));
                 self.st.drop_temp(t);
+                self.used.index = true;
                 self.call_rt("rt_index");
                 Ok(Ty::Int)
             }
@@ -828,6 +843,8 @@ impl<'a> Gen<'a> {
                 };
                 self.expr(p)?;
                 self.em.mov_rr(RCX, RAX);
+                self.used.read = true;
+                self.used.str = true;
                 self.call_rt("rt_read_file");
                 Ok(Ty::Str)
             }
@@ -837,8 +854,19 @@ impl<'a> Gen<'a> {
                 };
                 self.expr(n)?;
                 self.em.mov_rr(RCX, RAX);
+                self.used.zeros = true;
                 self.call_rt("rt_zeros");
                 Ok(Ty::Arr)
+            }
+            "arg" => {
+                let Some(i) = args.first() else {
+                    return Err(Refused::new("`arg` with no index"));
+                };
+                self.expr(i)?;
+                self.em.mov_rr(RCX, RAX);
+                self.used.arg = true;
+                self.call_rt("rt_arg");
+                Ok(Ty::Str)
             }
             other => Err(Refused::new(format!("the builtin `{other}`"))),
         }
@@ -884,10 +912,12 @@ impl<'a> Gen<'a> {
             }
             return match op {
                 "==" => {
+                    self.used.str = true;
                     self.call_rt("rt_str_eq");
                     Ok(Ty::Bool)
                 }
                 "!=" => {
+                    self.used.str = true;
                     self.call_rt("rt_str_eq");
                     self.em.mov_ri32(RCX, 1);
                     self.em.xor_rr(RAX, RCX);
@@ -1155,6 +1185,7 @@ impl<'a> Gen<'a> {
                     self.em.load(RCX, disp(b));
                     self.st.drop_temp(i);
                     self.st.drop_temp(b);
+                    self.used.index = true;
                     self.call_rt("rt_store");
                     return Ok(());
                 }
@@ -1579,7 +1610,8 @@ impl<'a> Gen<'a> {
         self.em.xor_rr(RAX, RAX);
         self.em.ret();
 
-        // `rt_read_file(rcx = path object)` → a new string object holding the bytes, allocated
+        if self.used.read {
+            // `rt_read_file(rcx = path object)` → a new string object holding the bytes, allocated
         // from the heap `VirtualAlloc` gives us. This is the only routine here that can fail
         // for a reason the programmer does not control, so it is the only one with an exit.
         self.em.label("rt_read_file");
@@ -1678,7 +1710,9 @@ impl<'a> Gen<'a> {
         self.em.mov_ri32(RCX, 1);
         self.em.call_import("ExitProcess");
         self.em.ret();
+        }
 
+        if self.used.zeros {
         // `rt_zeros(rcx = n)` → an array object `[length][n words]`. `VirtualAlloc` hands back
         // zeroed pages, so the zeros cost nothing to write, and the memory is never freed —
         // `zeros` is how a program asks for a table that outlives its frame, not a scratch pad.
@@ -1717,9 +1751,145 @@ impl<'a> Gen<'a> {
         self.em.mov_ri32(RCX, 1);
         self.em.call_import("ExitProcess");
         self.em.ret();
+        }
 
-        // `rt_index(rcx = array, rdx = index)` → the element. One bounds check, against the
-        // object's own length word, so an index that walks off the end traps.
+        if self.used.arg {
+        // `rt_arg(rcx = index)` → a string object holding one command-line argument, or an
+        // empty string when the index is past the end. `GetCommandLineA` gives the whole line
+        // as one NUL-terminated buffer; the arguments are split here, with quotes honoured
+        // because a path with a space in it is not an edge case on Windows.
+        self.em.label("rt_arg");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&80i32.to_le_bytes());
+        self.em.store(RCX, -8); // wanted index
+        self.em.call_import("GetCommandLineA");
+        self.em.store(RAX, -16); // cursor
+        self.em.store_imm(-24, 0); // current index
+        self.em.label("arg_skip"); // at a space, looking for the next argument
+        self.em.load(RCX, -16);
+        self.em.movzx_disp8(RAX, RCX, 0);
+        let at_arg = self.next("arg_at");
+        let hit_end = self.next("arg_eof");
+        self.em.test(RAX);
+        self.em.jcc(CC_E, &hit_end);
+        self.em.cmp_imm8(RAX, ' ' as i8);
+        self.em.jcc(CC_E, "arg_adv");
+        self.em.cmp_imm8(RAX, 9);
+        self.em.jcc(CC_E, "arg_adv");
+        self.em.jmp(&at_arg);
+        self.em.label("arg_adv");
+        self.em.add_imm8(RCX, 1);
+        self.em.store(RCX, -16);
+        self.em.jmp("arg_skip");
+        self.em.label(&at_arg);
+        // An argument starts here. Quoted? Then it ends at the next quote; otherwise at the
+        // next space or tab (or the end of the line).
+        self.em.movzx_disp8(RAX, RCX, 0);
+        let plain = self.next("arg_plain");
+        let scan = self.next("arg_scan");
+        let have = self.next("arg_have");
+        self.em.store(RCX, -32); // start
+        self.em.cmp_imm8(RAX, '"' as i8);
+        self.em.jcc(CC_NE, &plain);
+        self.em.add_imm8(RCX, 1);
+        self.em.store(RCX, -32);
+        self.em.label(&scan);
+        self.em.movzx_disp8(RAX, RCX, 0);
+        self.em.test(RAX);
+        self.em.jcc(CC_E, &have);
+        self.em.cmp_imm8(RAX, '"' as i8);
+        self.em.jcc(CC_E, &have);
+        self.em.add_imm8(RCX, 1);
+        self.em.jmp(&scan);
+        self.em.label(&plain);
+        self.em.label("arg_scan2");
+        self.em.movzx_disp8(RAX, RCX, 0);
+        self.em.test(RAX);
+        self.em.jcc(CC_E, &have);
+        self.em.cmp_imm8(RAX, ' ' as i8);
+        self.em.jcc(CC_E, &have);
+        self.em.cmp_imm8(RAX, 9);
+        self.em.jcc(CC_E, &have);
+        self.em.add_imm8(RCX, 1);
+        self.em.jmp("arg_scan2");
+        self.em.label(&have);
+        self.em.store(RCX, -40); // end
+        self.em.load(RAX, -24);
+        self.em.load(RCX, -8);
+        self.em.cmp_rr(RAX, RCX);
+        let mine = self.next("arg_mine");
+        self.em.jcc(CC_E, &mine);
+        self.em.load(RAX, -24);
+        self.em.add_imm8(RAX, 1);
+        self.em.store(RAX, -24);
+        // Step over whatever ended the argument — a space, a tab or the closing quote. Stopping
+        // *on* the quote would make the next scan start inside the previous argument.
+        self.em.load(RAX, -40);
+        self.em.movzx_disp8(RDX, RAX, 0);
+        let no_adv = self.next("arg_noadv");
+        self.em.test(RDX);
+        self.em.jcc(CC_E, &no_adv);
+        self.em.add_imm8(RAX, 1);
+        self.em.label(&no_adv);
+        self.em.store(RAX, -16);
+        self.em.jmp("arg_skip");
+        self.em.label(&mine);
+        // Copy [start, end) into a fresh object.
+        self.em.load(RAX, -40);
+        self.em.load(RCX, -32);
+        self.em.sub_rr(RAX, RCX);
+        self.em.store(RAX, -48); // length
+        self.em.store_imm(-56, 0);
+        self.em.xor_rr(RCX, RCX);
+        self.em.mov_rr(RDX, RAX);
+        self.em.add_imm8(RDX, 16);
+        self.em.mov_ri64(R8, 0x3000);
+        self.em.mov_ri64(R9, 4);
+        self.em.call_import("VirtualAlloc");
+        self.em.store(RAX, -64); // object
+        self.em.load(RCX, -48);
+        self.em.mov_disp8_r(RAX, 0, RCX);
+        self.em.label("arg_copy");
+        self.em.load(RDX, -56);
+        self.em.load(RCX, -48);
+        self.em.cmp_rr(RDX, RCX);
+        let copied = self.next("arg_copied");
+        self.em.jcc(CC_GE, &copied);
+        self.em.load(RCX, -32);
+        self.em.add_rr(RCX, RDX);
+        self.em.movzx_disp8(RAX, RCX, 0);
+        self.em.load(RCX, -64);
+        self.em.add_rr(RCX, RDX);
+        self.em.mov_disp8_r(RCX, 8, RAX);
+        self.em.load(RAX, -56);
+        self.em.add_imm8(RAX, 1);
+        self.em.store(RAX, -56);
+        self.em.jmp("arg_copy");
+        self.em.label(&copied);
+        self.em.load(RAX, -64);
+        self.em.leave();
+        self.em.ret();
+        // Past the end of the command line: an empty string, because every caller treats a
+        // missing argument as "nothing was said" rather than as a fault.
+        self.em.label(&hit_end);
+        self.em.xor_rr(RCX, RCX);
+        self.em.mov_ri64(RDX, 16);
+        self.em.mov_ri64(R8, 0x3000);
+        self.em.mov_ri64(R9, 4);
+        self.em.call_import("VirtualAlloc");
+        self.em.mov_ri64(RCX, 0);
+        self.em.mov_disp8_r(RAX, 0, RCX);
+        self.em.leave();
+        self.em.ret();
+
+
+        }
+
+        if self.used.index {
         self.em.label("rt_index");
         self.em.mov_r_indirect(R8, RCX);
         self.em.test(RDX);
@@ -1804,7 +1974,7 @@ impl<'a> Gen<'a> {
         self.em.mov_ri32(RCX, 70);
         self.em.call_import("ExitProcess");
         self.em.ret();
-
+        }
 
         self.em.label("rt_add");
         self.em.mov_rr(RAX, RCX);
@@ -2032,6 +2202,7 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
         st: FnState::new(),
         uid: 0,
         stats_fns: 0,
+        used: Usage::default(),
     };
     for f in &prog.fns {
         g.fns.insert(f.name.clone(), f);
@@ -2060,11 +2231,15 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
     g.em.mov_ri32(RCX, 0);
     g.em.call_import("ExitProcess");
 
-    g.runtime().map_err(|r| r.0)?;
+    // The functions are emitted *before* the runtime, because the runtime is emitted per
+    // routine and the functions are what says which routines are needed. Labels and fixups are
+    // resolved after everything is in place, so the order of emission is not the order of the
+    // image — only the order of `.text`.
     let fns: Vec<FnDecl> = prog.fns.clone();
     for f in &fns {
         g.function(f).map_err(|r| r.0)?;
     }
+    g.runtime().map_err(|r| r.0)?;
 
     // ---- lay out the sections ----
     //
@@ -2156,6 +2331,7 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
         },
     ))
 }
+
 
 
 

@@ -843,10 +843,10 @@ kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
 
 | | |
 |---|---|
-| images | 2,560 B … 6,656 B; 86,528 B for all sixteen |
-| of that, code | 963 B (`hello`) … 3,965 B (`n14-strings`) |
+| images | 3,584 B … 6,656 B; 73,216 B for all sixteen |
+| runtime | emitted per routine: a program pays only for `rt_str`/`rt_read_file`/`rt_zeros`/`rt_arg`/`rt_index` that it reaches, so `hello` carries one writer and a number printer and nothing else |
+| imports | 3 (`GetStdHandle`, `WriteFile`, `ExitProcess`) … 8, added on first use |
 | encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms |
-| runtime | ~1,700 B of emitted machine code, shared by every program |
 
 For scale: the same `hello` through `karat build` and `cc` is 93,804 B of C and a 343,159 B
 executable. The direct backend is two orders of magnitude smaller because it carries no libc,

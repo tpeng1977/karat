@@ -43,7 +43,7 @@ measurement wins.
 | vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 19 crates checked in total, 283 functions, 191 goals | measured: `karat check examples vendor`; `09 § 10` |
 | gates | 8: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1`, `tests/native.ps1` | `AGENTS.md`; `12 § 8.6`, `12 § 8.9` |
 | elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv`; 108 comparisons / 0 failures at `-Fuzz 30` over 6 crates | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
-| direct backend | 16 fixtures in `tests/native`; images 2,560–6,656 B (86,528 B for all sixteen), 963–3,965 B of that is code, 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; no `cc`, no assembler, no linker, up to eight kernel32 imports (only the ones a crate calls); `str` as a length-prefixed object, `[i64]` on a `VirtualAlloc` heap, `read_file`; interpreter == machine code == expectation on all 16 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
+| direct backend | 16 fixtures in `tests/native`; images 3,584–6,656 B (73,216 B for all sixteen), 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; runtime routines and imports added on first use; no `cc`, no assembler, no linker, 3–8 kernel32 imports; `str` as a length-prefixed object, `[i64]` on a `VirtualAlloc` heap, `read_file`; interpreter == machine code == expectation on all 16 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
 | self-hosting fixpoint | `karatc` compiled by the Rust backend emits `stage1.c` (93,804 bytes), `cc` builds stage 2, stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected` | measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3` |
 | documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,388 lines |
 | Karat-written compiler code | 4,042 lines in two crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,416 lines, 89 fn, 44 goals | measured: `karat check bootstrap/lexer bootstrap/karatc`; `12 § 7`, `12 § 7.3` |
@@ -259,6 +259,7 @@ an entry here is not a failure — a silent workaround is.
 2. Trust report regenerated if claims moved.
 3. `docs/` updated if syntax, diagnostics, or normative behavior moved.
 4. The change description states: what is now checked, what is still assumed.
+
 
 
 
