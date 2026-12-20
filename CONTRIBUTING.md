@@ -55,5 +55,7 @@ been the right one several times.
 
 ## License of a contribution
 
-By opening a pull request you offer the change under MIT-0, the licence in `LICENSE`. No
-sign-off, no contributor agreement, no copyright assignment: the same terms you received.
+By opening a pull request you offer the change under `MITNC-1.0`, the licence in `LICENSE`: the
+same MIT-style terms you received, including the exclusion in its Section 2. No sign-off, no
+contributor agreement, no copyright assignment. Do not paste code you cannot relicense this
+way, and do not strip an upstream MIT/Apache/BSD notice from a vendored file.

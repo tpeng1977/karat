@@ -534,7 +534,7 @@ down, and both are things a user decides on before they trust a compiler.
 | R19-08 | repo | `CHANGELOG.md` did not exist, so "what changed" was the review log — which is about documents, not behaviour | **fixed**: created, with the tool changes and the doc changes separated |
 | R19-09 | repo | `CONTRIBUTING.md` did not exist, so a human contributor had `AGENTS.md` (written for agents) and nothing else | **fixed**: created, shorter, gate-first, with the rejection list |
 | R19-10 | repo | `.gitignore` did not exist; `target/` and `examples/*/target/` were cleaned by hand during this review | **fixed**: created, with the "everything here is regenerable" comment pointing at `04 § 9` |
-| R19-11 | repo | Licensing is a real question for a language and was absent | **fixed** (v0.11, by the owner): MIT No Attribution, `LICENSE`, README `## License`, CONTRIBUTING "License of a contribution". A reviewer could not choose it; the owner did |
+| R19-11 | repo | Licensing is a real question for a language and was absent | **fixed** (v0.11, by the owner): MIT + NO CLAUDE, `MITNC-1.0`, `LICENSE`, README `## License`, CONTRIBUTING "License of a contribution". A reviewer could not choose it; the owner did |
 | R19-12 | repo | Support matrix: which host compilers can build `tools/karat`? | **fixed**: `10 § 7` — std-only Rust, no dependencies, so any stable Rust that builds 2021-edition code |
 | R19-13 | repo | Minimum supported Rust version was unstated | **moved**: it becomes meaningful when CI exists; the pin belongs in `rust-toolchain.toml`, which this repository does not have yet |
 | R19-14 | repo | No statement of what happens to a user's data: telemetry, crash reports | **fixed**: none exists, and `CHANGELOG`/`CONTRIBUTING` never mention telemetry because nothing phones home — worth stating in `10 § 8`'s refused list? |
@@ -571,7 +571,7 @@ the top level, and whether the documents can be found without a map.
 | R20-17 | `docs/04` | Line counts for `tools/karat` drifted twice during this review (`1,733` → `1,800` → `1,887`) | **fixed**: measured and set to 1,887; the canonical-numbers rule says the measurement wins |
 | R20-18 | `docs/04` | `manifest.rs` was described as 364 lines after it grew to 394 | **fixed** |
 | R20-19 | repo | `examples/*/target/` directories were recreated by every `trust` run and cleaned by hand | **fixed**: `.gitignore` covers them; `04 § 9` already says `target/` is disposable |
-| R20-20 | repo | There is no `LICENSE`, so "can I use this" has no answer, which for a compiler is a harder blocker than any missing section | **fixed** (v0.11): `LICENSE` is MIT-0. "Can I use this" is answered by one file, and the answer is "yes, no attribution needed" |
+| R20-20 | repo | There is no `LICENSE`, so "can I use this" has no answer, which for a compiler is a harder blocker than any missing section | **fixed** (v0.11): `LICENSE` is MIT + NO CLAUDE. "Can I use this" is answered by one file — yes for everyone but the excluded party, and the README says why that is source-available rather than OSI open source |
 
 ## Pass 21 — what is still missing, said out loud
 
@@ -582,7 +582,7 @@ reader will hit, and none of it was fixed by writing a paragraph.
 |---|---|---|---|
 | R21-01 | `01 § 9` | There is still no grammar, only a sketch. Every "is this legal?" question is answered by an example or by `scan.rs` | **kept**: M1; a grammar written before the parser exists is a grammar nobody compiled |
 | R21-02 | `01 § 18` | Four type-system rules are *pending*, so the document cannot decide a program's fate for generics, auto traits, vtables or const generics | **kept**: M1, tabulated rather than hidden |
-| R21-03 | repo | `LICENSE` is absent | **fixed** (v0.11): MIT-0, copyright tpeng1977, `license = "MIT-0"` in `tools/karat/Cargo.toml` |
+| R21-03 | repo | `LICENSE` is absent | **fixed** (v0.11): `MITNC-1.0`, copyright tpeng1977, `license-file = "LICENSE"` in `tools/karat/Cargo.toml` |
 | R21-04 | repo | No CI configuration exists (`karat check` and `tests/run.ps1` are run by hand here) | **open**: a local gate is honest but not enforced; the gate text in `CONTRIBUTING` is what a CI file would call |
 | R21-05 | repo | No `rust-toolchain.toml`, so the compiler version used to build `tools/karat` is unrecorded | **open** |
 | R21-06 | `09` | The library is a specification with no implementation; `vendor/` is a name-and-signature slice | **kept**: stated in `09 § 1` and `00 § Honesty note`; implementing `core` is behind every milestone |
@@ -900,18 +900,21 @@ for the subset the compiler is written in, and *named* — not closed — for th
 
 R19-11, R20-20 and R21-03 all said the same thing in three passes: there is no `LICENSE`, so
 "can I use this" has no answer, and a reviewer cannot choose a licence for the owner. The owner
-chose. **MIT No Attribution (MIT-0)**, copyright `tpeng1977`.
+chose **MIT + NO CLAUDE (`MITNC-1.0`)**, copyright `tpeng1977`.
 
 | # | where | the problem | disposition |
 |---|---|---|---|
-| R33-01 | `LICENSE` | absent since the first delivery; three review entries carried it as `moved` / `open` | **fixed**: MIT-0, the whole text, no attribution clause and no warranty |
-| R33-02 | `README.md` | nothing on the front page told a stranger whether they could vendor this into a product | **fixed**: a `## License` section that says what the licence *permits* (fork, ship, sell, no notice) and why MIT-0 rather than MIT — attribution here is earned by the receipts, not by a `NOTICE` file |
-| R33-03 | `CONTRIBUTING.md` | silent on what a contribution is offered under, which is the question a first-time contributor actually asks | **fixed**: offered under the same terms; no sign-off, no CLA, no assignment |
-| R33-04 | `tools/karat/Cargo.toml` | the one Rust package in the tree declared no `license`, so `cargo` metadata disagreed with the repository | **fixed**: `license = "MIT-0"` |
+| R33-01 | `LICENSE` | absent since the first delivery; three review entries carried it as `moved` / `open` | **fixed**: `MITNC-1.0`, the whole text. MIT-style permission for every person and entity; no rights at all for Anthropic, PBC and what it operates; TDM rights reserved; the exclusion must flow down |
+| R33-02 | `README.md` | nothing on the front page told a stranger whether they could vendor this into a product | **fixed**: a `## License` section that says what is permitted, what is not, and the two consequences a reader would otherwise discover the hard way — it is source-available, not OSI open source (OSD §5 bars discrimination against persons, so GitHub labels the repo `Other`), and it restricts *use*, not inspection, so the fixpoint stays checkable by anyone |
+| R33-03 | `CONTRIBUTING.md` | silent on what a contribution is offered under, which is the question a first-time contributor actually asks | **fixed**: offered under the same terms including Section 2; do not paste code you cannot relicense this way; do not strip an upstream notice from a vendored file |
+| R33-04 | `tools/karat/Cargo.toml` | the one Rust package declared no licence, so `cargo` metadata disagreed with the repository | **fixed**: `license-file = "LICENSE"`. `MITNC-1.0` is not a valid SPDX id and a bare `license = "MITNC-1.0"` makes `cargo` reject the manifest; `LicenseRef-MITNC-1.0` is the identifier to use if a `license` key is ever needed |
 
-What this pass does not do: it does not add a licence header to every source file. MIT-0 does not
-require one, and 30 files with the same 4-line preamble would make the diff of a real change
-harder to read — which is the cost the licence was chosen to avoid in the first place.
+Two things this pass deliberately does not do. It does not add a licence header to every source
+file: the terms live in one file at the root, which is what Section 1 means by "included in all
+copies", and 30 identical 4-line preambles would make every real diff harder to read. And it does
+not claim the licence is OSI-approved or that this repository is open source in the FSF sense —
+the README says the opposite in the same breath, because a licence that restricts who may use the
+work is exactly the kind of claim this log exists to keep honest.
 
 ---
 

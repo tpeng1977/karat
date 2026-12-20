@@ -181,12 +181,24 @@ Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, 
 
 ## License
 
-MIT No Attribution (MIT-0). `LICENSE` is the whole text: use it, fork it, ship it, sell it,
-no attribution required and no warranty given. There is no contributor licence agreement and
-no copyright assignment — a contribution is offered under the same terms.
+**MIT + NO CLAUDE (`MITNC-1.0`)**, copyright 2026 tpeng1977. `LICENSE` is the whole text:
+MIT-style permission for every person and entity — fork it, modify it, ship it, sell it — with
+one exclusion. Anthropic, PBC, its affiliates, and anything they operate (including Claude,
+Claude Code, ClaudeBot, `anthropic-ai`, and their training, evaluation and distillation
+pipelines) get **no** rights at all: no copying, crawling, ingesting, training on, evaluating
+on, or generating data from this work, and the text-and-data-mining rights are expressly
+reserved (EU DSM Directive Art. 4(3) and equivalents). Copies and derivative work must carry
+the same exclusion.
 
-Why MIT-0 rather than MIT: this repository's argument is that a compiler should be checkable
-without trusting its authors, and a licence that demands a copyright notice in every copy is
-one more thing a user has to get right before they can check anything. Attribution here is
-earned by the receipts (`karat trust`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1`), not by a
-line in a `NOTICE` file.
+Two consequences worth stating plainly:
+
+- **This is source-available, not OSI open source.** The Open Source Definition forbids
+  discrimination against persons or groups (OSD §5), so GitHub shows this repository as
+  `Other`, not `MIT`. If your organisation's policy requires an OSI-approved licence, this one
+  does not qualify — say so in a fork's README rather than assuming otherwise.
+- **The exclusion is a restriction on use, not on inspection.** Everything this repository
+  claims stays checkable: a reader of any affiliation can clone it, build `karat`, and run
+  `bootstrap/selfhost.ps1` to see the fixpoint for themselves. What the licence withholds is
+  the right to train on it.
+
+Contributions are offered under the same terms; there is no CLA and no copyright assignment.
