@@ -1,0 +1,630 @@
+// karatn — a Karat compiler, written in Karat, emitting x86-64 and a PE32+ image.
+//
+// First stage of the native bootstrap (`docs/12 § 7.4`). It reads a source file, checks it
+// against the language it knows, and writes an executable image to stdout:
+//
+//     karatn src/main.krt > out.exe
+//
+// The language it accepts today is small on purpose and stated exactly:
+//
+//     program := "fn" "main" "(" ")" block
+//     block   := "{" (print | println)* "}"
+//     print   := ("print" | "println") "!" "(" string ")" ";"
+//
+// and it emits one `WriteFile` per statement. Everything else — names, arithmetic, control
+// flow, calls, `str` values, tables — is the next stage, added to this file rather than to the
+// Rust backend, because from here on the compiler is the thing written in the language.
+//
+// Three constraints shaped it. There are no globals and no structs in the dialect, so the
+// compiler's state is a `[i64]` array handed to every function. There is no `write_file`, so
+// bytes leave through stdout. And a byte is printed as `substr` of a 256-byte literal, because
+// that is how a `str`-only language spells `putc`.
+
+// ---- state slots ----------------------------------------------------------------
+//
+// The compiler's registers live in one array. The names below are the numbers, which is what a
+// language without structs costs.
+
+const S_CODE = 0;      // bytes of x86-64 emitted so far
+const S_NSTR = 1;      // string objects registered
+const S_NFIX = 2;      // fixups registered
+const S_POS = 3;       // scanner position, shared by the parser's steps
+const S_ERR = 8;       // which check refused the input, reported by `fail`
+
+const S_STR = 64;      // 2 words per string: source start, source end (`start < 0` = newline)
+const S_FIX = 1024;    // 3 words per fixup: kind, site, argument
+const FIX_OBJ = 0;     // argument: string index
+const FIX_IAT = 1;     // argument: import index
+
+// ---- the smallest output layer --------------------------------------------------
+
+/// One byte to stdout. An image is not text, so it goes out through the byte channel rather
+/// than through `print!` — `write_byte` exists for exactly this (`docs/12 § 8.9`).
+fn putb(b: i64) {
+    write_byte(b);
+}
+
+fn tb(S: [i64], C: [i64], b: i64) {
+    C[S[S_CODE]] = b;
+    S[S_CODE] = S[S_CODE] + 1;
+}
+
+fn t32(S: [i64], C: [i64], v: i64) {
+    tb(S, C, v & 255);
+    tb(S, C, (v >> 8) & 255);
+    tb(S, C, (v >> 16) & 255);
+    tb(S, C, (v >> 24) & 255);
+}
+
+fn fx(S: [i64], kind: i64, site: i64, arg: i64) {
+    let n = S[S_NFIX];
+    S[S_FIX + n * 3] = kind;
+    S[S_FIX + n * 3 + 1] = site;
+    S[S_FIX + n * 3 + 2] = arg;
+    S[S_NFIX] = n + 1;
+}
+
+/// Register a string object; the answer is its index, which is what a fixup names.
+fn strobj(S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSTR];
+    S[S_STR + n * 2] = a;
+    S[S_STR + n * 2 + 1] = b;
+    S[S_NSTR] = n + 1;
+    n
+}
+
+// ---- scanning -------------------------------------------------------------------
+
+fn deq(src: str, i: i64, w: str) -> bool {
+    if i + len(w) > len(src) {
+        return false;
+    }
+    let mut k = 0;
+    while k < len(w) invariant { k >= 0 } decreases { len(w) - k } {
+        if byte_at(src, i + k) != byte_at(w, k) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Past whitespace and `//` comments. Answers the position of the next real byte.
+fn skipws(src: str, i: i64) -> i64 {
+    let mut p = i;
+    loop invariant { p >= i } {
+        let c = byte_at(src, p);
+        if c == 32 || c == 10 || c == 13 || c == 9 {
+            p += 1;
+            continue;
+        }
+        if c == 47 && byte_at(src, p + 1) == 47 {
+            p += 2;
+            loop invariant { p >= i } {
+                let d = byte_at(src, p);
+                if d == 0 || d == 10 {
+                    break;
+                }
+                p += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    p
+}
+
+/// The body of a string literal whose opening quote is at `q`: answer the closing quote.
+fn strbody(src: str, q: i64) -> i64 {
+    let mut p = q + 1;
+    loop invariant { p >= q + 1 } {
+        let c = byte_at(src, p);
+        if c == 0 {
+            return p;
+        }
+        if c == 92 {
+            p += 2;
+            continue;
+        }
+        if c == 34 {
+            return p;
+        }
+        p += 1;
+    }
+    p
+}
+
+fn hexval(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    0
+}
+
+/// Decoded length of a literal body, escapes counted once.
+fn dlen(src: str, a: i64, b: i64) -> i64 {
+    let mut p = a;
+    let mut n = 0;
+    while p < b invariant { p >= a } decreases { b - p } {
+        if byte_at(src, p) == 92 {
+            if byte_at(src, p + 1) == 120 {
+                p += 4;
+            } else {
+                p += 2;
+            }
+        } else {
+            p += 1;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// A literal body as one word: start in the high half of a 24-bit split, end in the low.
+/// Four registers are all a call has, so a range travels packed (`docs/12 § 8.8`).
+fn pack(a: i64, b: i64) -> i64 {
+    a * 16777216 + b
+}
+
+/// Write the decoded bytes of a literal body into `M` at `off`; answer bytes written.
+fn wtext(src: str, M: [i64], off: i64, range: i64) -> i64 {
+    let a = range / 16777216;
+    let b = range - a * 16777216;
+    let mut p = a;
+    let mut o = off;
+    while p < b invariant { p >= a } decreases { b - p } {
+        let c = byte_at(src, p);
+        if c == 92 {
+            let e = byte_at(src, p + 1);
+            let mut v = e;
+            let mut step = 2;
+            if e == 110 {
+                v = 10;
+            }
+            if e == 116 {
+                v = 9;
+            }
+            if e == 114 {
+                v = 13;
+            }
+            if e == 48 {
+                v = 0;
+            }
+            if e == 120 {
+                v = hexval(byte_at(src, p + 2)) * 16 + hexval(byte_at(src, p + 3));
+                step = 4;
+            }
+            M[o] = v;
+            o += 1;
+            p += step;
+        } else {
+            M[o] = c;
+            o += 1;
+            p += 1;
+        }
+    }
+    o - off
+}
+
+/// Write a `str` and its NUL into `M` at `off`; answer the offset after the NUL.
+fn wstr(w: str, M: [i64], off: i64) -> i64 {
+    let mut i = 0;
+    while i < len(w) invariant { i >= 0 } decreases { len(w) - i } {
+        M[off + i] = byte_at(w, i);
+        i += 1;
+    }
+    M[off + len(w)] = 0;
+    off + len(w) + 1
+}
+
+// ---- x86-64 ---------------------------------------------------------------------
+//
+// A handful of templates, because a handful is all this stage needs.
+
+fn prologue(S: [i64], C: [i64], frame: i64) {
+    tb(S, C, 85);                    // push rbp
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);                   // sub rsp, frame
+    t32(S, C, frame);
+}
+
+/// `call qword ptr [rip + disp32]` through the import at `idx`.
+fn call_iat(S: [i64], C: [i64], idx: i64) {
+    tb(S, C, 255);
+    tb(S, C, 21);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_IAT, site, idx);
+}
+
+fn getstdout(S: [i64], C: [i64]) {
+    tb(S, C, 185);                   // mov ecx, -11  (STD_OUTPUT_HANDLE)
+    tb(S, C, 245);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    call_iat(S, C, 0);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 248);                   // mov [rbp-8], rax — the stdout handle
+}
+
+/// `WriteFile(handle, obj + 8, len(obj), &written, 0)` for one string object.
+fn write_obj(S: [i64], C: [i64], idx: i64, len: i64) {
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 248);                   // mov rcx, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 21);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_OBJ, site, idx);       // lea rdx, [rip + obj]
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 194);
+    tb(S, C, 8);                     // add rdx, 8 — past the length word
+    tb(S, C, 65);
+    tb(S, C, 184);                   // mov r8d, len
+    t32(S, C, len);
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // lea r9, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 240);
+    t32(S, C, 0);                    // mov qword [rbp-16], 0
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 32);
+    t32(S, C, 0);                    // mov qword [rsp+32], 0 — the fifth argument
+    call_iat(S, C, 1);               // WriteFile(handle, bytes, len, &written, NULL)
+}
+
+fn epilogue(S: [i64], C: [i64]) {
+    tb(S, C, 49);
+    tb(S, C, 201);                   // xor ecx, ecx
+    call_iat(S, C, 2);               // ExitProcess(0)
+}
+
+// ---- the parser, which is also the code generator ---------------------------------
+//
+// One pass: this stage has no forward references, so a statement is emitted as soon as it is
+// read, and the only thing kept for later is where a string object lands.
+
+fn expect(src: str, S: [i64], w: str) -> bool {
+    let p = skipws(src, S[S_POS]);
+    if !deq(src, p, w) {
+        S[S_ERR] = 3;
+            return false;
+    }
+    S[S_POS] = p + len(w);
+    true
+}
+
+fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
+    let mut p = skipws(src, S[S_POS]);
+    S[S_POS] = p;
+    loop invariant { S[S_POS] >= 0 } {
+        p = skipws(src, S[S_POS]);
+        S[S_POS] = p;
+        if byte_at(src, p) == 125 {   // '}'
+            S[S_POS] = p + 1;
+            return true;
+        }
+        if byte_at(src, p) == 0 {
+            S[S_ERR] = 4;
+            return false;
+        }
+        let mut newline = 0;
+        if deq(src, p, "println") {
+            S[S_POS] = p + 7;
+            newline = 1;
+        } else if deq(src, p, "print") {
+            S[S_POS] = p + 5;
+        } else {
+            S[S_ERR] = 5;
+            return false;
+        }
+        if !expect(src, S, "!") {
+            S[S_ERR] = 6;
+            return false;
+        }
+        if !expect(src, S, "(") {
+            S[S_ERR] = 7;
+            return false;
+        }
+        let q = skipws(src, S[S_POS]);
+        if byte_at(src, q) != 34 {    // '"'
+            S[S_ERR] = 8;
+            return false;
+        }
+        let e = strbody(src, q);
+        if byte_at(src, e) != 34 {
+            S[S_ERR] = 9;
+            return false;
+        }
+        let idx = strobj(S, q + 1, e);
+        write_obj(S, C, idx, dlen(src, q + 1, e));
+        S[S_POS] = e + 1;
+        if !expect(src, S, ")") {
+            S[S_ERR] = 10;
+            return false;
+        }
+        if !expect(src, S, ";") {
+            S[S_ERR] = 11;
+            return false;
+        }
+        if newline == 1 {
+            write_obj(S, C, strobj(S, -1, -1), 1);
+        }
+    }
+    false
+}
+
+// ---- the PE image ---------------------------------------------------------------
+
+const OBJ_BASE = 40;    // past the import descriptor and its terminator
+const ILT_SIZE = 32;    // three imports and a terminator
+const HN_SIZE = 42;     // "GetStdHandle" 16 + "WriteFile" 12 + "ExitProcess" 14
+const DLL_SIZE = 13;    // "kernel32.dll", NUL
+
+fn align(v: i64, a: i64) -> i64 {
+    (v + a - 1) / a * a;
+}
+
+fn h8(M: [i64], off: i64, v: i64) {
+    M[off] = v & 255;
+}
+
+fn h16(M: [i64], off: i64, v: i64) {
+    M[off] = v & 255;
+    M[off + 1] = (v >> 8) & 255;
+}
+
+fn h32(M: [i64], off: i64, v: i64) {
+    M[off] = v & 255;
+    M[off + 1] = (v >> 8) & 255;
+    M[off + 2] = (v >> 16) & 255;
+    M[off + 3] = (v >> 24) & 255;
+}
+
+fn h64(M: [i64], off: i64, v: i64) {
+    h32(M, off, v & 4294967295);
+    h32(M, off + 4, (v >> 32) & 4294967295);
+}
+
+/// Bytes an object occupies: `8 + decoded + NUL`, rounded to 8.
+fn obj_bytes(src: str, S: [i64], k: i64) -> i64 {
+    let a = S[S_STR + k * 2];
+    if a < 0 {
+        return 16;
+    }
+    align(8 + dlen(src, a, S[S_STR + k * 2 + 1]) + 1, 8)
+}
+
+/// Where the `k`th string object lands inside `.rdata`.
+fn obj_off(src: str, S: [i64], k: i64) -> i64 {
+    let mut off = OBJ_BASE;
+    let mut i = 0;
+    while i < k invariant { i >= 0 } decreases { k - i } {
+        off += obj_bytes(src, S, i);
+        i += 1;
+    }
+    off
+}
+
+fn rdata_len(src: str, S: [i64]) -> i64 {
+    obj_off(src, S, S[S_NSTR]) + ILT_SIZE + 32 + HN_SIZE + DLL_SIZE
+}
+
+/// Build the whole image in `M` and answer its length in bytes.
+fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
+    let code_len = S[S_CODE];
+    let text_raw = align(code_len, 512);
+    let rdata_va = 4096 + align(code_len, 4096);
+    let len = rdata_len(src, S);
+    let rdata_raw = align(len, 512);
+    let image_size = align(rdata_va + len, 4096);
+    let ilt = obj_off(src, S, S[S_NSTR]);
+    let iat = ilt + ILT_SIZE;
+    let hn = iat + ILT_SIZE;
+    let dll = hn + HN_SIZE;
+
+    // DOS header, PE signature, COFF header.
+    h8(M, 0, 77);
+    h8(M, 1, 90);
+    h32(M, 60, 64);
+    h8(M, 64, 80);
+    h8(M, 65, 69);
+    h32(M, 68, 34404);               // machine: x86-64
+    h16(M, 70, 2);                   // two sections
+    h32(M, 76, 0);                   // timestamp: reproducible
+    h16(M, 84, 240);                 // size of the optional header
+    h16(M, 86, 34);                  // executable | large address aware | relocations stripped
+    // Optional header, PE32+.
+    h16(M, 88, 523);
+    h8(M, 91, 1);                    // linker version: ours
+    h32(M, 92, text_raw);
+    h32(M, 96, rdata_raw);
+    h32(M, 104, 4096);               // entry point: an RVA, so `.text` starts at 0x1000
+    h32(M, 108, 4096);
+    h64(M, 112, 5368709120);         // image base 0x140000000
+    h32(M, 120, 4096);
+    h32(M, 124, 512);
+    h16(M, 128, 6);
+    h16(M, 132, 0);
+    h16(M, 136, 6);
+    h32(M, 144, image_size);
+    h32(M, 148, 1024);
+    h16(M, 156, 3);                  // console subsystem
+    h64(M, 160, 8388608);
+    h64(M, 168, 4096);
+    h64(M, 176, 67108864);
+    h64(M, 184, 4096);
+    h32(M, 196, 16);                 // 16 directories
+    h32(M, 208, rdata_va);           // import directory
+    h32(M, 212, 40);
+    // Section headers.
+    h8(M, 328, 46);
+    h8(M, 329, 116);
+    h8(M, 330, 101);
+    h8(M, 331, 120);
+    h8(M, 332, 116);                 // ".text"
+    h32(M, 336, code_len);
+    h32(M, 340, 4096);
+    h32(M, 344, text_raw);
+    h32(M, 348, 1024);
+    h32(M, 364, 1610612768);         // executable, readable
+    h8(M, 368, 46);
+    h8(M, 369, 114);
+    h8(M, 370, 100);
+    h8(M, 371, 97);
+    h8(M, 372, 116);
+    h8(M, 373, 97);                  // ".rdata"
+    h32(M, 376, len);
+    h32(M, 380, rdata_va);
+    h32(M, 384, rdata_raw);
+    h32(M, 388, 1024 + text_raw);
+    h32(M, 404, 3221225536);         // readable, writable: the IAT lives here
+
+    // The code.
+    let mut i = 0;
+    while i < code_len invariant { i >= 0 } decreases { code_len - i } {
+        M[1024 + i] = C[i];
+        i += 1;
+    }
+    // The data: string objects, then the import machinery, then the DLL name.
+    let base = 1024 + text_raw;
+    let mut k = 0;
+    while k < S[S_NSTR] invariant { k >= 0 } decreases { S[S_NSTR] - k } {
+        let off = base + obj_off(src, S, k);
+        let a = S[S_STR + k * 2];
+        if a < 0 {
+            h64(M, off, 1);
+            M[off + 8] = 10;
+        } else {
+            let b = S[S_STR + k * 2 + 1];
+            h64(M, off, dlen(src, a, b));
+            wtext(src, M, off + 8, pack(a, b));
+        }
+        k += 1;
+    }
+    h32(M, base, rdata_va + ilt);
+    h32(M, base + 12, rdata_va + dll);
+    h32(M, base + 16, rdata_va + iat);
+    h64(M, base + ilt, rdata_va + hn);
+    h64(M, base + ilt + 8, rdata_va + hn + 16);
+    h64(M, base + ilt + 16, rdata_va + hn + 28);
+    h64(M, base + iat, rdata_va + hn);
+    h64(M, base + iat + 8, rdata_va + hn + 16);
+    h64(M, base + iat + 16, rdata_va + hn + 28);
+    // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
+    // each entry starts on an even offset: 16, 12 and 14 bytes, which is `HN_SIZE`. They are
+    // written at fixed offsets rather than chained, because chaining hid a one-byte slip and the
+    // slip is a DLL that "cannot be found".
+    h16(M, base + hn, 0);
+    wstr("GetStdHandle", M, base + hn + 2);
+    h16(M, base + hn + 16, 0);
+    wstr("WriteFile", M, base + hn + 18);
+    h16(M, base + hn + 28, 0);
+    wstr("ExitProcess", M, base + hn + 30);
+    wstr("kernel32.dll", M, base + hn + HN_SIZE);
+
+    // Fix the displacements now that `.rdata` has an address.
+    let mut f = 0;
+    while f < S[S_NFIX] invariant { f >= 0 } decreases { S[S_NFIX] - f } {
+        let kind = S[S_FIX + f * 3];
+        let site = S[S_FIX + f * 3 + 1];
+        let arg = S[S_FIX + f * 3 + 2];
+        let mut disp = rdata_va + iat + arg * 8;
+        if kind == FIX_OBJ {
+            disp = rdata_va + obj_off(src, S, arg);
+        }
+        // A `lea reg, [rip + disp]` counts from the end of the instruction, not from the image
+        // base: the displacement is the distance left to walk, not an address. The instruction
+        // is four bytes past the disp field, and the code starts at 4096.
+        h32(M, 1024 + site, disp - 4096 - site - 4);
+        f += 1;
+    }
+    1024 + text_raw + rdata_raw
+}
+
+// ---- the compiler ---------------------------------------------------------------
+
+fn fail(S: [i64]) {
+    eprintln!("karatn: cannot parse near byte {} (check {})", S[S_POS], S[8]);
+}
+
+fn main() {
+    let path = arg(1);
+    if len(path) == 0 {
+        eprintln!("usage: karatn FILE   (writes the image to stdout)");
+        return;
+    }
+    let src = read_file(path);
+    if len(src) == 0 {
+        eprintln!("karatn: cannot read {}", path);
+        return;
+    }
+    let S = zeros(8192);
+    let C = zeros(262144);
+    let M = zeros(2097152);
+
+    // 64, not 32: the 32 bytes at [rsp, rsp+32) belong to whatever we call, so the frame must
+    // stay clear of them. Locals live at [rbp-8] and [rbp-16]; the fifth argument slot at
+    // [rsp+32] is [rbp-32], inside the frame and never used for anything else.
+    prologue(S, C, 64);
+    getstdout(S, C);
+    if !expect(src, S, "fn") {
+        fail(S);
+        return;
+    }
+    if !expect(src, S, "main") {
+        fail(S);
+        return;
+    }
+    if !expect(src, S, "(") {
+        fail(S);
+        return;
+    }
+    if !expect(src, S, ")") {
+        fail(S);
+        return;
+    }
+    if !expect(src, S, "{") {
+        fail(S);
+        return;
+    }
+    if !compile_body(src, S, C) {
+        fail(S);
+        return;
+    }
+    epilogue(S, C);
+    let total = build(src, S, C, M);
+    let mut i = 0;
+    while i < total invariant { i >= 0 } decreases { total - i } {
+        putb(M[i]);
+        i += 1;
+    }
+}

@@ -2548,6 +2548,7 @@ impl Cg {
             "sleep_ms" => format!("krt_sleep_ms({})", a0),
             "read_file" => format!("krt_read_file({})", a0),
             "byte_at" => format!("krt_byte_at({}, {})", a0, a1),
+            "write_byte" => format!("krt_write_byte({})", a0),
             // `substr` is bytes, like `byte_at` and unlike `len` on a string: a lexer that
             // reports a name needs the bytes it saw, not the codepoints it decoded.
             "substr" => format!("krt_substr({}, {}, {})", a0, a1, args.get(2).cloned().unwrap_or_default()),
@@ -3633,6 +3634,14 @@ static int64_t krt_byte_at(krt_str s, int64_t i) {
     size_t n = strlen(s);
     if ((size_t)i >= n) return 0;
     return (int64_t)(unsigned char)s[i];
+}
+
+/* `write_byte(b)`: one raw byte to stdout, the low eight bits of `b`. A `str` here is a C
+   string of text, so this is the only door out for bytes that are not UTF-8 — an image, a
+   compressed stream, a protocol hello. It pairs with `byte_at`, which reads one. */
+static int64_t krt_write_byte(int64_t b) {
+    fputc((int)(b & 255), stdout);
+    return 0;
 }
 
 /* `substr(s, from, to)`: byte offsets, clamped, so a lexer can name a token it found. Splitting

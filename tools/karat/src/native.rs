@@ -477,7 +477,9 @@ fn builtin_ty(name: &str) -> Option<Ty> {
         "len" | "byte_at" => Some(Ty::Int),
         "read_file" => Some(Ty::Str),
         "arg" => Some(Ty::Str),
+        "substr" => Some(Ty::Str),
         "zeros" => Some(Ty::Arr),
+        "write_byte" => Some(Ty::Unit),
         _ => None,
     }
 }
@@ -572,6 +574,7 @@ struct Usage {
     zeros: bool,
     arg: bool,
     index: bool,
+    substr: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -837,6 +840,23 @@ impl<'a> Gen<'a> {
                 self.call_rt("rt_byte_at");
                 Ok(Ty::Int)
             }
+            "write_byte" => {
+                // One byte out: store the value, hand `rt_write` its address and a length of one.
+                // The store is a machine word; the byte written is its lowest one, which is what
+                // `& 255` means everywhere else in the language.
+                let Some(b) = args.first() else {
+                    return Err(Refused::new("`write_byte` with no byte"));
+                };
+                self.expr(b)?;
+                let t = self.st.temp();
+                self.em.store(RAX, disp(t));
+                self.em.lea_rbp(RCX, disp(t));
+                self.em.mov_ri32(RDX, 1);
+                self.em.mov_ri32(R8, 1); // stdout
+                self.call_rt("rt_write");
+                self.st.drop_temp(t);
+                Ok(Ty::Unit)
+            }
             "read_file" => {
                 let Some(p) = args.first() else {
                     return Err(Refused::new("`read_file` with no path"));
@@ -866,6 +886,26 @@ impl<'a> Gen<'a> {
                 self.em.mov_rr(RCX, RAX);
                 self.used.arg = true;
                 self.call_rt("rt_arg");
+                Ok(Ty::Str)
+            }
+            "substr" => {
+                let (Some(s), Some(a), Some(b)) = (args.first(), args.get(1), args.get(2)) else {
+                    return Err(Refused::new("`substr` with three arguments"));
+                };
+                self.expr(s)?;
+                let t = self.st.temp();
+                self.em.store(RAX, disp(t));
+                self.expr(a)?;
+                let t2 = self.st.temp();
+                self.em.store(RAX, disp(t2));
+                self.expr(b)?;
+                self.em.mov_rr(R8, RAX);
+                self.em.load(RDX, disp(t2));
+                self.em.load(RCX, disp(t));
+                self.st.drop_temp(t2);
+                self.st.drop_temp(t);
+                self.used.substr = true;
+                self.call_rt("rt_substr");
                 Ok(Ty::Str)
             }
             other => Err(Refused::new(format!("the builtin `{other}`"))),
@@ -1683,9 +1723,10 @@ impl<'a> Gen<'a> {
         self.em.load(RCX, -48);
         self.em.load(RDX, -40);
         self.em.add_rr(RCX, RDX);
+        self.em.add_imm8(RCX, 8); // past the length word, then past the last byte
         self.em.xor_rr(RAX, RAX);
         self.em.mov_byte_indirect(RCX, RAX);
-        self.em.add_imm8(RCX, 8);
+        self.em.add_imm8(RCX, 1);
         self.em.mov_byte_indirect(RCX, RAX);
         self.em.load(RCX, -16);
         self.em.call_import("CloseHandle");
@@ -1887,6 +1928,87 @@ impl<'a> Gen<'a> {
         self.em.ret();
 
 
+        }
+
+        if self.used.substr {
+        // `rt_substr(rcx = s, rdx = a, r8 = b)` → a new object holding `s[a..b]`, with both ends
+        // clamped the way the interpreter clamps them (`a` to `0..=len`, then `b` to `a..=len`).
+        // A copy, not a window: a `str` is immutable and has no owner to point back at.
+        self.em.label("rt_substr");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&80i32.to_le_bytes());
+        self.em.store(RCX, -8); // s
+        self.em.store(RDX, -16); // a
+        self.em.store(R8, -24); // b
+        self.em.mov_r_indirect(RAX, RCX);
+        self.em.store(RAX, -32); // len
+        // a = max(0, min(a, len))
+        self.em.load(RDX, -16);
+        self.em.test(RDX);
+        let a_ok = self.next("sub_a");
+        self.em.jcc(CC_GE, &a_ok);
+        self.em.xor_rr(RDX, RDX);
+        self.em.label(&a_ok);
+        self.em.load(RAX, -32);
+        self.em.cmp_rr(RDX, RAX);
+        let a_in = self.next("sub_ain");
+        self.em.jcc(CC_LE, &a_in);
+        self.em.mov_rr(RDX, RAX);
+        self.em.label(&a_in);
+        self.em.store(RDX, -16);
+        // b = max(a, min(b, len))
+        self.em.load(R8, -24);
+        self.em.cmp_rr(R8, RDX);
+        let b_hi = self.next("sub_bhi");
+        self.em.jcc(CC_GE, &b_hi);
+        self.em.mov_rr(R8, RDX);
+        self.em.label(&b_hi);
+        self.em.load(RAX, -32);
+        self.em.cmp_rr(R8, RAX);
+        let b_in = self.next("sub_bin");
+        self.em.jcc(CC_LE, &b_in);
+        self.em.mov_rr(R8, RAX);
+        self.em.label(&b_in);
+        self.em.store(R8, -24);
+        self.em.load(RAX, -24);
+        self.em.sub_rr(RAX, RDX);
+        self.em.store(RAX, -40); // n
+        self.em.xor_rr(RCX, RCX);
+        self.em.mov_rr(RDX, RAX);
+        self.em.add_imm8(RDX, 16);
+        self.em.mov_ri64(R8, 0x3000);
+        self.em.mov_ri64(R9, 4);
+        self.em.call_import("VirtualAlloc");
+        self.em.store(RAX, -48); // object
+        self.em.load(RCX, -40);
+        self.em.mov_disp8_r(RAX, 0, RCX);
+        self.em.store_imm(-56, 0);
+        self.em.label("sub_copy");
+        self.em.load(RDX, -56);
+        self.em.load(RCX, -40);
+        self.em.cmp_rr(RDX, RCX);
+        let copied = self.next("sub_copied");
+        self.em.jcc(CC_GE, &copied);
+        self.em.load(RCX, -8);
+        self.em.add_rr(RCX, RDX);
+        self.em.load(RAX, -16);
+        self.em.add_rr(RCX, RAX);
+        self.em.movzx_disp8(RAX, RCX, 8);
+        self.em.load(RCX, -48);
+        self.em.add_rr(RCX, RDX);
+        self.em.mov_disp8_r(RCX, 8, RAX);
+        self.em.load(RAX, -56);
+        self.em.add_imm8(RAX, 1);
+        self.em.store(RAX, -56);
+        self.em.jmp("sub_copy");
+        self.em.label(&copied);
+        self.em.load(RAX, -48);
+        self.em.leave();
+        self.em.ret();
         }
 
         if self.used.index {

@@ -1,0 +1,18 @@
+// The byte channel and the byte reader, which a compiler needs and a text language does not
+// otherwise have: `write_byte` emits a byte that is not text, `substr` cuts one out of a literal,
+// and both are clamped the way the interpreter clamps them.
+fn main() {
+    let mut i = 128;
+    while i < 136 invariant { i >= 128 } decreases { 136 - i } {
+        write_byte(i);
+        i += 1;
+    }
+    write_byte(10);
+    write_byte(256 + 65);
+    write_byte(-1);
+    write_byte(10);
+    let t = substr("abcdef", 1, 4);
+    println!("{} {}", len(t), t);
+    println!("{} {}", len(substr("abc", 2, 99)), substr("abc", -5, 1));
+    println!("{}", len(substr("abc", 2, 1)));
+}

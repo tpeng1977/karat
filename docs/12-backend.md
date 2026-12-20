@@ -867,6 +867,8 @@ no unwind tables, no debug sections — and, correspondingly, has none of them.
 | `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, as a parameter and a return type | yes | yes |
 | `len` of a `str` or a `[i64]`, `byte_at` with its `0` outside the string | yes | yes |
 | `read_file(path)` | yes | yes, through `CreateFileA`/`ReadFile` on a `VirtualAlloc` buffer |
+| `substr(s, a, b)`, both ends clamped, a copy | yes | yes |
+| `write_byte(b)`, the low eight bits, one raw byte to stdout | yes | yes; `rt_write` with a length of one. It is the only way a program can produce bytes that are not UTF-8, and it is what a code generator writes an image with (`07` Pass 36) |
 | integer overflow, division by zero, `MIN / -1` | trap, exit 1 | same text, same status |
 | an index outside a table | trap, exit 70, `E-0700` | same text, same status |
 | `f64`, arrays of anything but `i64`, literals with `[1, 2]`, `push`/`pop`, structs, methods, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) |
@@ -896,6 +898,57 @@ OS platform"* — and only `objdump -p` plus bisection told them apart:
 | 193 | `IMAGE_FILE_RELOCS_STRIPPED` written into `DllCharacteristics` instead of the COFF `Characteristics` — a reserved bit there, and the loader refuses the image |
 | 193 | a `.bss` section with `VirtualSize == 0` (nothing lives there: every local and temporary is in the frame). Deleted, not resized — an empty section is a lie about the image |
 | 193 | the IAT inside a read-only `.rdata`. The loader *writes* resolved addresses into the IAT, so the section holding it must be `MEM_READ\|MEM_WRITE`. `karat native` puts strings, import tables and IAT in one writable `.rdata` and says so here |
+
+### 8.10 A compiler written in Karat: `bootstrap/karatn`
+
+`bootstrap/karatn` is a compiler for a small language, written in Karat, emitting x86-64 and a
+PE32+ image with no C in the path. It is the first program in this repository that writes machine
+code from inside the language, and the point of it is the second bootstrap: once it accepts the
+language it is written in, the Rust backend is no longer on the critical path.
+
+The language it accepts today is stated exactly, because a compiler that "roughly" parses is not
+reviewable:
+
+```
+program := "fn" "main" "(" ")" block
+block   := "{" (print | println)* "}"
+print   := ("print" | "println") "!" "(" string ")" ";"
+```
+
+Three constraints shaped the implementation, and all three are properties of the dialect rather
+than choices:
+
+1. **No globals, no structs.** The compiler's state is one `[i64]` array (`S`) passed to every
+   function: code length, string and fixup counts, the scan position, then tables of string
+   bodies and fixups at fixed slots inside the same array (`S_STR = 64`, `S_FIX = 1024`).
+   Registers get names only in the comments.
+2. **Four parameters, because a call has four registers.** A function that needs a fifth packs it:
+   `pack(a, b) = a * 16777216 + b` carries a source range in one word.
+3. **No `write_file`.** The image leaves through `write_byte`, one byte at a time, so
+   `karatn src > out.exe` is the whole interface.
+
+The image it emits is fixed in shape: header `0x400`, `.text` at RVA `0x1000`, `.rdata` at
+`0x1000 + align(code, 0x1000)`, one import descriptor for `kernel32.dll` with `GetStdHandle`,
+`WriteFile` and `ExitProcess`, string objects `[u64 len][bytes][NUL][pad]`, and RIP displacements
+patched as `target − (0x1000 + site + 4)`. `bootstrap/karatn.ps1` is the gate: build, compile two
+examples, check each image is PE32+ with `.text` at `0x1000` and the console subsystem, run them,
+compare bytes, and refuse source it cannot parse. **5/5.**
+
+Four more PE facts, from `07` Pass 36, that cost a day the same way the earlier four did — each
+of them produced one of two symptoms, and neither symptom names the field:
+
+| symptom | cause |
+|---|---|
+| loader refuses the file (`objdump`: *file format not recognized*) | `Machine` written as `0x8674` instead of `0x8664` |
+| crash at exactly `ImageBase`, `rbp = 0`, `rax = ImageBase` | `AddressOfEntryPoint` written as `0` instead of the RVA `0x1000`, so execution began in the DOS header |
+| `STATUS_DLL_NOT_FOUND` (`0xC0000135`) | hint/name entries chained instead of placed at fixed offsets: `GetStdHandle` is twelve letters, so the DLL name landed one byte early and the loader looked for `ernel32.dll` |
+| prints part of its output, exits `0` | a frame of 32 bytes with locals at `[rbp-8]`/`[rbp-16]` — the shadow space belongs to the callee, which zeroed them on the first call. The frame must be larger than 32 bytes, or the locals must live above it |
+
+The last row is the one to remember: it is the only bug in this repository that produced a
+*successful* run with *wrong* output and no diagnostic. `tests/native.ps1` cannot see it, because
+it is not a code generation mistake in the backend — it is a calling-convention mistake in a
+program the backend compiled, which is exactly the class of bug a self-hosted compiler will meet
+every day.
 
 There is no `.reloc`, so the image must load at its preferred base (`0x140000000`); every
 reference in the code is `rip`-relative and every pointer in the data is written by the loader,

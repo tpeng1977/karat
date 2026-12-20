@@ -5,7 +5,53 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.13 (this repository state)
+## v0.14 (this repository state)
+
+**A compiler for Karat, written in Karat, and the byte channel it needed**
+
+`bootstrap/karatn` is a compiler written in Karat that emits x86-64 and a PE32+ image directly.
+Its first stage accepts exactly this language and nothing else:
+
+    program := "fn" "main" "(" ")" block
+    block   := "{" (print | println)* "}"
+    print   := ("print" | "println") "!" "(" string ")" ";"
+
+and it produces a 2,048-byte console executable that runs and prints. `bootstrap/karatn.ps1` is
+the ninth gate: it builds the compiler with the direct backend, compiles both examples, checks
+each image is a PE32+ console executable with `.text` at RVA `0x1000`, runs them and compares
+the bytes, and checks that source it cannot parse is refused with no image written. **5/5.**
+
+Three language and runtime facts came out of building it, and none of them were optional:
+
+- **`write_byte(b)`**, in the interpreter, the C backend and the direct backend. A `str` is
+  text: `\xNN` is a code point, so `"\x86"` is the two bytes `C2 86` and a program made of `str`
+  values alone cannot produce an image. `write_byte` is the missing half of `byte_at`, and it is
+  what the compiler writes every byte of its output through. Measured: the three engines agree
+  byte for byte on `tests/native/n17-bytes`.
+- **`substr(s, a, b)`** in the direct backend, clamped the way the interpreter clamps it, so a
+  compiler can cut a token out of a literal without a 256-way branch.
+- **`rt_read_file` wrote its NUL at `obj + size` instead of `obj + 8 + size`**, which silently
+  zeroed the byte at index `size - 8` of every file read. A 43-byte source file read correctly
+  except at index 35. This is the bug that made the first real compiler run fail, and the gate
+  that would have caught it (`n17`) did not exist yet.
+
+Seven bugs in the emitted PE, found by running it (`docs/07` Pass 36): machine type `0x8674`
+instead of `0x8664`; entry point written as `0` instead of the RVA `0x1000`; RIP displacements
+that were addresses rather than distances, and then distances that forgot `.text`'s `0x1000`;
+hint/name entries with one byte of slip because `GetStdHandle` is twelve letters, not thirteen;
+the fifth argument of `WriteFile` never spilled to `[rsp+32]`; and a 32-byte frame whose locals
+sat in the shadow space the callee owns, so the second write in a program wrote nothing.
+
+Gate totals for this state: `karat check` 20 crates / 22 files / 0 errors / 0 warnings;
+`tests/run.ps1` 6/6; `tests/native.ps1` **17/17** (77,824 B of image); `bootstrap/karatn.ps1`
+5/5; `bootstrap/selfhost.ps1` (the C route) unchanged.
+
+**What this is not yet:** `karatn` does not compile `karatn`. It has no lexer, no parser beyond
+the pattern above, no expressions, no names, no control flow, no calls. The bootstrap is one
+step in: a Karat program that emits Karat-designed machine code, compiled by the Rust backend.
+Self-hosting needs the rest of the language in `karatn` first, and that is the next delivery.
+
+## v0.13 (previous repository state)
 
 **The direct backend learns `str` values, `[i64]` tables and `read_file` — the four things a
 compiler needs to read its own source**

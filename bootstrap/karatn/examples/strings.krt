@@ -1,0 +1,9 @@
+// print and println, the two statements this stage knows, in the three shapes they come in:
+// a newline, no newline, and escapes. The escapes are decoded by karatn itself, so this fixture
+// also holds the string-literal reader to its contract.
+fn main() {
+    println!("hello from karatn");
+    print!("no newline here");
+    println!("\nand a tab:\there");
+    println!("a quote: \", a backslash: \\, a nul next: \0 end.");
+}

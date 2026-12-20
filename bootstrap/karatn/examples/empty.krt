@@ -1,0 +1,4 @@
+// The smallest program karatn accepts: an empty body. It is also the smallest image it emits —
+// a prologue, a `GetStdHandle`, an `ExitProcess` — and the fixture that catches a wrong entry
+// point, a section table that does not line up, or an import table that does not bind.
+fn main() {}

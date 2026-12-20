@@ -494,6 +494,17 @@ impl Interp {
                 let b = s.as_bytes().get(i as usize).copied().unwrap_or(0);
                 Ok(Value::Int(b as i64))
             }
+            // One raw byte to stdout. A `str` is text — `\xNN` is a code point, not a byte — so
+            // this is the only way a program can produce bytes that are not UTF-8. A code
+            // generator needs it: an executable image is not text (`docs/12 § 7.4`).
+            "write_byte" => {
+                let b = a0.as_int()?;
+                use std::io::Write as _;
+                let mut out = std::io::stdout();
+                out.write_all(&[(b & 255) as u8]).ok();
+                out.flush().ok();
+                Ok(Value::Unit)
+            }
             "substr" => {
                 let Value::Str(s) = &a0 else {
                     return err(format!("`substr` needs a string, found {}", a0.type_name()));

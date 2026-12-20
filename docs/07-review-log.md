@@ -1002,3 +1002,35 @@ Honesty about a review requires saying what it did not reach:
   the honest reading of `03 § 6` is "design accepted, work sequenced". If M8 slips, those
   rows must be rewritten as bridge or refuse in public.
 
+## Pass 36 — a compiler written in Karat, and the seven bugs between it and a running image
+
+`bootstrap/karatn` is the first Karat program that writes machine code: it reads a source file and
+prints a PE32+ image to stdout, one byte per `write_byte`. Its language is deliberately tiny
+(`fn main() { print!("…"); }` and nothing else) because the point of this pass was to get one real
+executable out of it and find out what breaks. Eight things broke. Seven were in the emitted
+image; one was in the runtime underneath.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R36-01 | `native.rs`, `rt_read_file` | the `NUL` terminator was stored at `obj + size` instead of `obj + 8 + size`, so every file read had its byte at index `size - 8` replaced by zero — a 43-byte source file looked perfect except at index 35, and the parser that read it failed on a `(` that was not there | **fixed**: `+8` before the store, `+1` between the two terminators. Found by printing every byte of a 43-byte file from both engines and diffing; the whole failure was one byte, in one place, with no error message anywhere |
+| R36-02 | `karatn`, `\xNN` | `\x86` is a *code point*, so `"\x86"` is `C2 86`; a program of `str` values could not emit a byte above `0x7F` at all, and an image is mostly such bytes | **fixed by adding a primitive, not by changing the escape**: `write_byte(b)`, the write side of `byte_at`, in all three engines. Changing `\xNN` to mean a raw byte would have made every existing literal with `\xNN` mean something else, and the interpreter's `str` is text by design (`03 § 5`) |
+| R36-03 | `karatn`, COFF header | machine was written as `0x8674` (a transposition of `0x8664`), so the loader rejected the image before reading a byte of code | **fixed**. `objdump` says `file format not recognized`, which is the only symptom a wrong machine type has |
+| R36-04 | `karatn`, optional header | `AddressOfEntryPoint` was written as `0`, on the reasoning that "offset 0 of `.text` is the entry". It is an RVA, so execution began at the image base — inside the DOS header — and the first thing the program did was `pop r10` | **fixed**: `0x1000`. The signature is a crash at exactly `ImageBase`, with `rbp = 0` and `rax = ImageBase` in the dump |
+| R36-05 | `karatn`, fixups | a RIP-relative displacement was written as the target RVA, then as a distance that forgot `.text` itself starts at `0x1000`. Both are displacements; neither is `target − (0x1000 + site + 4)` | **fixed**, and the arithmetic is in the comment so the next reader does not re-derive it |
+| R36-06 | `karatn`, import table | `GetStdHandle` is twelve letters, not thirteen, so chaining `wstr` from one entry to the next put the DLL name one byte early: the loader looked for `ernel32.dll` and reported a missing DLL | **fixed**: entries written at fixed offsets (`+0/+16/+28`, each an even boundary), the DLL name at `+42`, and `HN_SIZE` is the sum that proves it |
+| R36-07 | `karatn`, `write_obj` | `WriteFile`'s fifth argument never reached `[rsp+32]`, so the callee read whatever was in the shadow space as an `OVERLAPPED*` — an access violation on the first write | **fixed**: spill zero to `[rsp+32]` before every call, which is what the backend's own `rt_write` already did |
+| R36-08 | `karatn`, frame size | the frame was 32 bytes and the locals sat at `[rbp-8]`/`[rbp-16]`, inside the 32 bytes at `[rsp, rsp+32)` that belong to the callee. The first `WriteFile` overwrote them, so a program printed its first string and nothing else, and exited `0` | **fixed**: a 64-byte frame, so the shadow space and the locals do not overlap. This one is worth remembering: it does not crash, it produces a program that prints one third of its output and reports success |
+
+Two decisions this pass would defend in review:
+
+1. **A byte channel is a language feature, not a hack.** `write_byte` is small, it is the exact
+   dual of `byte_at`, and without it the honest statement is "Karat cannot write a file", which
+   `12 § 8.9` has said for three versions. The alternative — teaching the compiler to speak
+   UTF-8 and hope — is wrong at the first image header.
+2. **`karatn` writes to stdout, not to a file.** There is no `write_file`, and adding one to emit
+   one image would be a second new primitive in the same pass. `karatn src > out.exe` works with
+   every shell on the platform, and the gate uses it exactly that way.
+
+What this pass does not do is make `karatn` compile `karatn`. It has no lexer, no expression
+grammar, no names, no control flow and no calls; the next stage adds them **to `karatn`**, in
+Karat, and the Rust backend stops gaining features at this point.
