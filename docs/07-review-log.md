@@ -945,6 +945,38 @@ would need: owned strings and a heap, vectors, struct layouts, enums with payloa
 
 ---
 
+## Pass 35 — `str` values, `[i64]` tables, `read_file`: the shapes a compiler needs
+
+The next step toward a compiler written in Karat is not a bigger backend, it is four shapes the
+backend was missing: a `str` that can be a parameter, a return value and something to index; a
+table of `i64`; a way to read a file; and a `len`/`byte_at` pair that agree with the interpreter
+on the edges. `12 § 8.9` is the contract; this is what building it found.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R35-01 | `native.rs`, `Emitter::string` | strings were raw bytes in `.rdata`, so a `str` value could only ever be a literal: `len` had nothing to read, printing took its length from the Rust-side `str`, and no signature could carry one | **fixed**: an object `[u64 length][bytes][NUL]`, 8-aligned, deduplicated by content. Every consumer then has one meaning for "a `str` is a word" |
+| R35-02 | `native.rs`, `rt_read_file` | the path handed to `CreateFileA` was the object address — whose first byte is the length, `0x0D` for a 13-character name — so every read failed with "cannot read `src/main.krt`" while the same object printed perfectly | **fixed**: `obj + 8`. The error message printing the right text and the call failing is the signature of this whole class of bug, and it is why the message is printed from the object rather than from the C string |
+| R35-03 | `native.rs`, `write_literal` / `rt_bool` / fault paths | three call sites still treated a string object as bytes after R35-01, so every literal, `true`/`false` and every trap message was preceded by its own length word (invisible on a terminal, and `n08`/`n09`/`n11`/`n13` went red immediately) | **fixed**: `lea` then `+8`. A format change is only safe once every reader of the old format has been found; the gate is what found them |
+| R35-04 | `native.rs`, `rt_index`/`rt_store` | the element address was formed by adding the scaled index to the object pointer, then loading through `rcx` — which by then held the *index*, not the base | **fixed**: compute in `rdx`, add to `rcx`, load at `[rcx+8]`. Caught by `n15-arrays` printing `26` where `290` belonged |
+| R35-05 | `native.rs`, `err_bounds` | a table index is not a C pointer arithmetic operation, and letting one run off the end would corrupt the compiler's own tables in the next stage | **fixed**: one bounds check per access, and a trap that is the interpreter's text and status (`E-0700`, exit 70, `n16-bounds`) — not a crash, and not a second dialect of error |
+| R35-06 | `tests/native.ps1` | fixtures ran with the gate's working directory, so `read_file` could not be tested portably at all | **fixed**: each fixture runs with its own crate as the working directory, which is also what a person running the binary by hand does |
+
+Two decisions this pass would defend in review:
+
+1. **`[i64]` is fixed-length and never freed.** `zeros(n)` is `VirtualAlloc`, and there is no
+   `push`. That is enough for the next stage — a compiler allocates its tables once, in `main`,
+   at sizes it chooses — and a growable vector would need a realloc path, an ownership rule and
+   tests for both. When a Karat program needs a growing array, that is the moment to design it.
+2. **`str` comparison is contents, not address.** `"a" == "a"` would be true either way with
+   deduplication, which is exactly why address comparison would have passed every test in this
+   repository and been wrong the first time a string came from `read_file`.
+
+What this pass does not do is make the backend able to compile `native.rs`. It makes the backend
+able to compile **`native.rs`'s job, written in the subset** — which is the next stage, and a
+different piece of work (`12 § 7.4`).
+
+---
+
 ## What the twenty-one passes did not fix
 
 Honesty about a review requires saying what it did not reach:

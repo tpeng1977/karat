@@ -1,0 +1,11 @@
+fn at(t: [i64], i: i64) -> i64 {
+    t[i]
+}
+
+fn main() {
+    let a = zeros(3);
+    println!("{}", at(a, 2));
+    a[0] = 4;
+    println!("{}", at(a, 0));
+    println!("{}", at(a, 3));
+}

@@ -1,0 +1,52 @@
+fn total(s: str) -> i64 {
+    let mut i = 0;
+    let mut n = 0;
+    while i < len(s) invariant { i >= 0 } decreases { len(s) - i } {
+        n += byte_at(s, i);
+        i += 1;
+    }
+    n
+}
+
+fn identity(s: str) -> str {
+    s
+}
+
+fn count(t: [i64], n: i64, v: i64) -> i64 {
+    let mut i = 0;
+    let mut c = 0;
+    while i < n invariant { i >= 0 } decreases { n - i } {
+        if t[i] == v {
+            c += 1;
+        }
+        i += 1;
+    }
+    c
+}
+
+fn main() {
+    let a = "hello";
+    let b = read_file("Karat.toml");
+    println!("{} {} {}", len(a), len(b), total(a));
+    let mut i = 0;
+    while i < 8 invariant { i >= 0 } decreases { 8 - i } {
+        print!("{} ", byte_at(a, i));
+        i += 1;
+    }
+    println!("");
+    if a == "hello" {
+        println!("eq");
+    }
+    if a != "hellp" {
+        println!("ne");
+    }
+    println!("{}", identity("x"));
+    let t = zeros(6);
+    t[0] = 3;
+    t[1] = 5;
+    t[2] = 3;
+    t[3] = 3;
+    t[4] = 9;
+    t[5] = 3;
+    println!("{} {} {}", len(t), count(t, 6, 3), count(t, 6, 4));
+}

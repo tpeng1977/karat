@@ -1,0 +1,43 @@
+fn fill(t: [i64], n: i64, base: i64) {
+    let mut i = 0;
+    while i < n invariant { i >= 0 } decreases { n - i } {
+        t[i] = base * i + 1;
+        i += 1;
+    }
+}
+
+fn sum(t: [i64], n: i64) -> i64 {
+    let mut s = 0;
+    let mut i = 0;
+    while i < n invariant { i >= 0 } decreases { n - i } {
+        s += t[i];
+        i += 1;
+    }
+    s
+}
+
+fn main() {
+    let a = zeros(10);
+    fill(a, 10, 3);
+    println!("{} {} {}", len(a), sum(a, 10), a[0]);
+    println!("{}", a[9]);
+    let mut i = 0;
+    while i < 10 invariant { i >= 0 } decreases { 10 - i } {
+        a[i] = a[i] * 2;
+        i += 1;
+    }
+    println!("{} {}", sum(a, 10), a[4]);
+    let b = zeros(3);
+    b[0] = 7;
+    b[1] = b[0] * 2;
+    b[2] = b[1] + b[0];
+    println!("{} {} {}", b[0], b[1], b[2]);
+    let mut k = 0;
+    loop {
+        if k == 4 {
+            break;
+        }
+        k += 1;
+    }
+    println!("{}", k);
+}

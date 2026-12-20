@@ -97,6 +97,8 @@ struct Emitter {
     /// Byte strings, in emission order; the name is the label the code refers to.
     data: Vec<u8>,
     data_at: HashMap<String, usize>,
+    /// Content → label, so one literal is one object however many times it is written.
+    dedup: HashMap<String, String>,
     /// Import names, in IAT order.
     imports: Vec<&'static str>,
 }
@@ -109,7 +111,10 @@ impl Emitter {
             fixups: Vec::new(),
             data: Vec::new(),
             data_at: HashMap::new(),
-            imports: vec!["GetStdHandle", "WriteFile", "ExitProcess"],
+            dedup: HashMap::new(),
+            // Filled on demand by `call_import`: a program that never reads a file does not
+            // carry `CreateFileA` in its import table.
+            imports: Vec::new(),
         }
     }
 
@@ -226,6 +231,53 @@ impl Emitter {
         self.alu(0x39, a, b);
     }
 
+    /// `mov dst, [src]`
+    fn mov_r_indirect(&mut self, dst: u8, src: u8) {
+        self.rex(true, dst, src);
+        self.code.push(0x8B);
+        self.modrm(0, dst, src);
+    }
+
+    /// `mov byte [base], src` — only the low byte, which is what storing a byte means.
+    fn mov_byte_indirect(&mut self, base: u8, src: u8) {
+        self.rex(false, src, base);
+        self.code.push(0x88);
+        self.modrm(0, src, base);
+    }
+
+    /// `mov [base + disp8], src`
+    fn mov_disp8_r(&mut self, base: u8, disp: u8, src: u8) {
+        self.rex(true, src, base);
+        self.code.push(0x89);
+        self.modrm(1, src, base);
+        self.code.push(disp);
+    }
+
+    /// `movzx dst, byte [base + disp8]` — a byte from a string object, zero-extended, because
+    /// `byte_at` answers 0..255 and never a sign.
+    fn movzx_disp8(&mut self, dst: u8, base: u8, disp: u8) {
+        self.rex(true, dst, base);
+        self.raw(&[0x0F, 0xB6]);
+        self.modrm(1, dst, base);
+        self.code.push(disp);
+    }
+
+    /// `lea dst, [base + disp8]`
+    fn lea_disp8(&mut self, dst: u8, base: u8, disp: u8) {
+        self.rex(true, dst, base);
+        self.code.push(0x8D);
+        self.modrm(1, dst, base);
+        self.code.push(disp);
+    }
+
+    /// `add dst, imm8`
+    fn add_imm8(&mut self, dst: u8, imm: i8) {
+        self.rex(true, 0, dst);
+        self.code.push(0x83);
+        self.modrm(3, 0, dst);
+        self.code.push(imm as u8);
+    }
+
     fn xor_rr(&mut self, a: u8, b: u8) {
         self.alu(0x31, a, b);
     }
@@ -337,8 +389,12 @@ impl Emitter {
         self.fixups.push((site, Fix::Code(to.to_string())));
     }
 
-    /// `call qword ptr [rip + disp32]` — an import, through its IAT slot.
+    /// `call qword ptr [rip + disp32]` — an import, through its IAT slot. The import is added to
+    /// the table on first use, so the table is a record of what the program actually calls.
     fn call_import(&mut self, name: &'static str) {
+        if !self.imports.contains(&name) {
+            self.imports.push(name);
+        }
         self.code.push(0xFF);
         self.modrm(0, 2, 5);
         let site = self.code.len();
@@ -379,15 +435,25 @@ impl Emitter {
 
     // ---- data ----------------------------------------------------------------------
 
-    /// A byte string in `.rdata`, deduplicated by content: two `"hello"` literals are one
-    /// object, which is also what makes `str` comparison by address a meaningful accident.
+    /// A string in `.rdata` as a **str object**: `[u64 length][bytes…]`, padded to 8. A `str`
+    /// value is therefore one word — the address of such an object — exactly like an `i64`, and
+    /// that is what makes `len`, `byte_at`, a parameter and a return value all one word wide.
+    /// Deduplicated by content: two `"hello"` literals are one object.
     fn string(&mut self, s: &str) -> String {
-        let label = format!("s{}", self.data_at.len());
-        if let Some(_) = self.data_at.get(&label) {
-            return label;
+        if let Some(l) = self.dedup.get(s) {
+            return l.clone();
         }
+        let label = format!("s{}", self.data_at.len());
         self.data_at.insert(label.clone(), self.data.len());
+        self.dedup.insert(s.to_string(), label.clone());
+        self.data.extend_from_slice(&(s.len() as u64).to_le_bytes());
         self.data.extend_from_slice(s.as_bytes());
+        // One NUL after the bytes: `rt_str` never looks at it, but `CreateFileA` needs it, and a
+        // string literal is the only thing that can be a path.
+        self.data.push(0);
+        while self.data.len() % 8 != 0 {
+            self.data.push(0);
+        }
         label
     }
 
@@ -401,7 +467,18 @@ enum Ty {
     Int,
     Bool,
     Str,
+    Arr,
     Unit,
+}
+
+/// The signature of a builtin, or `None` if the name is not one.
+fn builtin_ty(name: &str) -> Option<Ty> {
+    match name {
+        "len" | "byte_at" => Some(Ty::Int),
+        "read_file" => Some(Ty::Str),
+        "zeros" => Some(Ty::Arr),
+        _ => None,
+    }
 }
 
 struct FnState {
@@ -514,12 +591,16 @@ impl<'a> Gen<'a> {
             Expr::Call(f, _) => match &**f {
                 Expr::Path(p) => {
                     let name = p.last().cloned().unwrap_or_default();
+                    if let Some(t) = builtin_ty(&name) {
+                        return Ok(t);
+                    }
                     match self.fns.get(&name) {
                         Some(fd) => Ok(match &fd.ret {
                             None => Ty::Unit,
                             Some(t) if t == "bool" => Ty::Bool,
                             Some(t) if t == "i64" || t == "usize" || t == "u64" => Ty::Int,
                             Some(t) if t == "str" => Ty::Str,
+                            Some(t) if t == "[i64]" => Ty::Arr,
                             Some(t) => return Err(Refused::new(format!("the return type `{t}`"))),
                         }),
                         None => Err(Refused::new(format!("the call `{name}(..)`"))),
@@ -556,7 +637,10 @@ impl<'a> Gen<'a> {
                 "println" | "print" | "eprintln" => Ok(Ty::Unit),
                 _ => Err(Refused::new(format!("the macro `{name}!`"))),
             },
-            Expr::Index(_, _) => Err(Refused::new("indexing")),
+            Expr::Index(a, _) => match self.ty_of(a)? {
+                Ty::Arr => Ok(Ty::Int),
+                _ => Err(Refused::new("indexing something that is not a `[i64]`")),
+            },
             Expr::Field(_, _) | Expr::StructLit(_, _) => Err(Refused::new("a struct")),
             Expr::Array(_) => Err(Refused::new("an array literal")),
             Expr::Method(_, _, _) => Err(Refused::new("a method call")),
@@ -588,7 +672,12 @@ impl<'a> Gen<'a> {
                 Ok(Ty::Bool)
             }
             Expr::Float(_) => Err(Refused::new("an `f64` literal")),
-            Expr::Str(_) => Err(Refused::new("a string in value position")),
+            // A string is the address of its object: `[len][bytes…]` in `.rdata`.
+            Expr::Str(s) => {
+                let l = self.em.string(s);
+                self.em.lea_rip(RAX, Fix::Data(l));
+                Ok(Ty::Str)
+            }
             Expr::Unit => {
                 self.em.xor_rr(RAX, RAX);
                 Ok(Ty::Unit)
@@ -626,6 +715,9 @@ impl<'a> Gen<'a> {
                     return Err(Refused::new("a call through a value"));
                 };
                 let name = p.last().cloned().unwrap_or_default();
+                if builtin_ty(&name).is_some() {
+                    return self.builtin(&name, args);
+                }
                 let Some(fd) = self.fns.get(&name).copied() else {
                     return Err(Refused::new(format!("the call `{name}(..)`")));
                 };
@@ -639,10 +731,7 @@ impl<'a> Gen<'a> {
                 // argument would otherwise overwrite a register the previous argument sits in.
                 let mut slots = Vec::new();
                 for a in args {
-                    let t = self.expr(a)?;
-                    if matches!(t, Ty::Str) {
-                        return Err(Refused::new("a `str` argument to a function"));
-                    }
+                    self.expr(a)?;
                     let s = self.st.temp();
                     self.em.store(RAX, disp(s));
                     slots.push(s);
@@ -659,6 +748,7 @@ impl<'a> Gen<'a> {
                     None => Ty::Unit,
                     Some(t) if t == "bool" => Ty::Bool,
                     Some(t) if t == "str" => Ty::Str,
+                    Some(t) if t == "[i64]" => Ty::Arr,
                     Some(_) => Ty::Int,
                 })
             }
@@ -675,11 +765,82 @@ impl<'a> Gen<'a> {
                 self.em.label(&end_l);
                 self.block_ty(t)
             }
+            Expr::Index(a, i) => {
+                // Bounds are checked against the object's own length word, so an index that
+                // walks off a table traps with the interpreter's message instead of reading
+                // whatever the heap put next to it.
+                self.expr(a)?;
+                let t = self.st.temp();
+                self.em.store(RAX, disp(t));
+                self.expr(i)?;
+                self.em.mov_rr(RDX, RAX);
+                self.em.load(RCX, disp(t));
+                self.st.drop_temp(t);
+                self.call_rt("rt_index");
+                Ok(Ty::Int)
+            }
             Expr::Macro(name, args) => self.macro_call(name, args),
             other => {
                 let _ = other;
                 Err(Refused::new("this expression form"))
             }
+        }
+    }
+
+    // ---- builtins ------------------------------------------------------------------
+
+    /// The builtins a program needs to read its own source and say something about it. Three,
+    /// and each one is a load or a thread of two loads: `len` is `[obj]`, `byte_at` is a byte at
+    /// `obj+8+i` with the out-of-range answer `0` that `karat run` gives, and `read_file` is the
+    /// one call in the language that is not a pure function of its arguments.
+    fn builtin(&mut self, name: &str, args: &[Expr]) -> Result<Ty, Refused> {
+        match name {
+            "len" => {
+                let Some(a) = args.first() else {
+                    return Err(Refused::new("`len` with no argument"));
+                };
+                self.expr(a)?;
+                self.em.mov_r_indirect(RAX, RAX); // [obj] is the length, for a str or an array
+                Ok(Ty::Int)
+            }
+            "byte_at" => {
+                let Some(s) = args.first() else {
+                    return Err(Refused::new("`byte_at` with no string"));
+                };
+                let Some(i) = args.get(1) else {
+                    return Err(Refused::new("`byte_at` with no index"));
+                };
+                self.expr(s)?;
+                let t = self.st.temp();
+                self.em.store(RAX, disp(t));
+                self.expr(i)?;
+                self.em.mov_rr(RCX, RAX);
+                self.em.load(RAX, disp(t));
+                self.st.drop_temp(t);
+                self.em.mov_rr(RDX, RCX);
+                self.em.mov_rr(RCX, RAX);
+                self.call_rt("rt_byte_at");
+                Ok(Ty::Int)
+            }
+            "read_file" => {
+                let Some(p) = args.first() else {
+                    return Err(Refused::new("`read_file` with no path"));
+                };
+                self.expr(p)?;
+                self.em.mov_rr(RCX, RAX);
+                self.call_rt("rt_read_file");
+                Ok(Ty::Str)
+            }
+            "zeros" => {
+                let Some(n) = args.first() else {
+                    return Err(Refused::new("`zeros` with no length"));
+                };
+                self.expr(n)?;
+                self.em.mov_rr(RCX, RAX);
+                self.call_rt("rt_zeros");
+                Ok(Ty::Arr)
+            }
+            other => Err(Refused::new(format!("the builtin `{other}`"))),
         }
     }
 
@@ -716,7 +877,24 @@ impl<'a> Gen<'a> {
         self.em.load(RCX, disp(t));
         self.st.drop_temp(t);
         if matches!(ta, Ty::Str) || matches!(tb, Ty::Str) {
-            return Err(Refused::new("an operation on `str` values"));
+            // Strings compare by value — length, then bytes — not by address. `==` and `!=`
+            // only: ordering two texts is not something the language defines.
+            if !matches!(ta, Ty::Str) || !matches!(tb, Ty::Str) {
+                return Err(Refused::new("an operation between a `str` and a number"));
+            }
+            return match op {
+                "==" => {
+                    self.call_rt("rt_str_eq");
+                    Ok(Ty::Bool)
+                }
+                "!=" => {
+                    self.call_rt("rt_str_eq");
+                    self.em.mov_ri32(RCX, 1);
+                    self.em.xor_rr(RAX, RCX);
+                    Ok(Ty::Bool)
+                }
+                other => Err(Refused::new(format!("the operator `{other}` on `str`"))),
+            };
         }
         match op {
             "+" => {
@@ -873,6 +1051,8 @@ impl<'a> Gen<'a> {
         }
         let label = self.em.string(s);
         self.em.lea_rip(RCX, Fix::Data(label));
+        // Past the length word: `rt_write` is given bytes and a count, not an object.
+        self.em.lea_disp8(RCX, RCX, 8);
         self.em.mov_ri64(RDX, s.len() as i64);
         self.em.mov_ri64(R8, fd as i64);
         self.em.call("rt_write");
@@ -881,26 +1061,36 @@ impl<'a> Gen<'a> {
     fn write_value(&mut self, e: &Expr, fd: i32) -> Result<(), Refused> {
         let t = self.ty_of(e)?;
         match t {
-            Ty::Str => match e {
-                Expr::Str(s) => {
-                    self.write_literal(s, fd);
-                    Ok(())
-                }
-                // A `const` string is a name for a literal, resolved here rather than at run
-                // time: the value is known at build time, so `fmt` and `{}` take the same path.
-                Expr::Path(p) => {
-                    let name = p.last().cloned().unwrap_or_default();
-                    match self.consts.get(&name) {
-                        Some(Expr::Str(s)) => {
-                            let s = s.clone();
-                            self.write_literal(&s, fd);
-                            Ok(())
+            Ty::Str => {
+                // Any `str` value is one word: the address of a `[len][bytes…]` object, so
+                // printing one is a load of the length and a write of the bytes behind it.
+                match e {
+                    Expr::Str(s) => {
+                        self.write_literal(s, fd);
+                        Ok(())
+                    }
+                    Expr::Path(p)
+                        if p.last().map(|n| self.consts.contains_key(n)).unwrap_or(false) =>
+                    {
+                        let name = p.last().cloned().unwrap_or_default();
+                        match self.consts.get(&name) {
+                            Some(Expr::Str(s)) => {
+                                let s = s.clone();
+                                self.write_literal(&s, fd);
+                                Ok(())
+                            }
+                            _ => Err(Refused::new("printing a `const` that is not a string")),
                         }
-                        _ => Err(Refused::new("printing a `str` that is not a literal")),
+                    }
+                    _ => {
+                        self.expr(e)?;
+                        self.em.mov_rr(RCX, RAX);
+                        self.em.mov_ri64(R8, fd as i64);
+                        self.em.call("rt_str");
+                        Ok(())
                     }
                 }
-                _ => Err(Refused::new("printing a `str` that is not a literal")),
-            },
+            }
             Ty::Bool => {
                 self.expr(e)?;
                 self.em.mov_rr(RCX, RAX);
@@ -916,6 +1106,7 @@ impl<'a> Gen<'a> {
                 Ok(())
             }
             Ty::Unit => Err(Refused::new("printing `()`")),
+            Ty::Arr => Err(Refused::new("printing a `[i64]`")),
         }
     }
 
@@ -943,6 +1134,30 @@ impl<'a> Gen<'a> {
                 Ok(())
             }
             Stmt::Assign(place, op, value) => {
+                if let Expr::Index(base, idx) = place {
+                    if op.is_some() {
+                        return Err(Refused::new("a compound assignment to an element"));
+                    }
+                    // `a[i] = v`: the base, the index and the value are each evaluated once, in
+                    // source order, into slots — an index expression may itself read a table.
+                    self.expr(base)?;
+                    let b = self.st.temp();
+                    self.em.store(RAX, disp(b));
+                    self.expr(idx)?;
+                    let i = self.st.temp();
+                    self.em.store(RAX, disp(i));
+                    let t = self.expr(value)?;
+                    if t != Ty::Int {
+                        return Err(Refused::new("storing a non-integer in a `[i64]`"));
+                    }
+                    self.em.mov_rr(R8, RAX);
+                    self.em.load(RDX, disp(i));
+                    self.em.load(RCX, disp(b));
+                    self.st.drop_temp(i);
+                    self.st.drop_temp(b);
+                    self.call_rt("rt_store");
+                    return Ok(());
+                }
                 let Expr::Path(p) = place else {
                     return Err(Refused::new("assignment to something other than a name"));
                 };
@@ -1136,7 +1351,7 @@ impl<'a> Gen<'a> {
             return Err(Refused::new(format!("the method `{}`", f.name)));
         }
         for (p, t) in f.params.iter().zip(f.param_types.iter()) {
-            if t != "i64" && t != "bool" && t != "usize" && t != "u64" {
+            if t != "i64" && t != "bool" && t != "usize" && t != "u64" && t != "str" && t != "[i64]" {
                 return Err(Refused::new(format!("the parameter type `{t}` of `{p}`")));
             }
         }
@@ -1152,6 +1367,8 @@ impl<'a> Gen<'a> {
         for (i, p) in f.params.iter().enumerate() {
             let ty = match f.param_types.get(i).map(|s| s.as_str()) {
                 Some("bool") => Ty::Bool,
+                Some("str") => Ty::Str,
+                Some("[i64]") => Ty::Arr,
                 _ => Ty::Int,
             };
             let slot = self.st.slot(p, ty);
@@ -1281,18 +1498,314 @@ impl<'a> Gen<'a> {
         self.em.jcc(CC_E, &f);
         let t = self.em.string("true");
         self.em.lea_rip(RCX, Fix::Data(t));
+        self.em.lea_disp8(RCX, RCX, 8);
         self.em.mov_ri64(RDX, 4);
         self.em.jmp(&w);
         self.em.label(&f);
         let fl = self.em.string("false");
         self.em.lea_rip(RCX, Fix::Data(fl));
+        self.em.lea_disp8(RCX, RCX, 8);
         self.em.mov_ri64(RDX, 5);
         self.em.label(&w);
         self.em.call("rt_write");
         self.em.leave();
         self.em.ret();
 
-        // Checked arithmetic. `jo` reads the flag the add/sub/imul already set.
+        // `rt_str(rcx = str object, r8 = fd)`: the length is the object's first word and the
+        // bytes follow it, so printing a string is three instructions and a write.
+        self.em.label("rt_str");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&32i32.to_le_bytes());
+        self.em.mov_r_indirect(RDX, RCX);
+        self.em.lea_disp8(RCX, RCX, 8);
+        self.em.call("rt_write");
+        self.em.leave();
+        self.em.ret();
+
+        // `rt_byte_at(rcx = str object, rdx = index)`: the byte, or 0 when the index is outside
+        // the string — the answer `karat run` gives, which is what lets a scanner use a sentinel.
+        self.em.label("rt_byte_at");
+        self.em.test(RDX);
+        let neg = self.next("byte_neg");
+        let out_of = self.next("byte_out");
+        let zero = self.next("byte_zero");
+        self.em.jcc(CC_L, &neg);
+        self.em.mov_r_indirect(R8, RCX);
+        self.em.cmp_rr(RDX, R8);
+        self.em.jcc(CC_GE, &out_of);
+        self.em.add_rr(RCX, RDX);
+        self.em.movzx_disp8(RAX, RCX, 8);
+        self.em.ret();
+        self.em.label(&neg);
+        self.em.label(&out_of);
+        self.em.label(&zero);
+        self.em.xor_rr(RAX, RAX);
+        self.em.ret();
+
+        // `rt_str_eq(rcx, rdx)`: equal length, then equal bytes. Address equality is not string
+        // equality — that accident is exactly why the runtime compares contents.
+        self.em.label("rt_str_eq");
+        self.em.cmp_rr(RCX, RDX);
+        let same = self.next("seq_same");
+        let differ = self.next("seq_diff");
+        let loop_at = self.next("seq_loop");
+        self.em.jcc(CC_E, &same);
+        self.em.mov_r_indirect(R8, RCX);
+        self.em.mov_r_indirect(R9, RDX);
+        self.em.cmp_rr(R8, R9);
+        self.em.jcc(CC_NE, &differ);
+        self.em.xor_rr(R10, R10);
+        self.em.label(&loop_at);
+        self.em.cmp_rr(R10, R8);
+        self.em.jcc(CC_GE, &same);
+        self.em.mov_rr(RAX, RCX);
+        self.em.add_rr(RAX, R10);
+        self.em.movzx_disp8(RAX, RAX, 8);
+        self.em.mov_rr(R9, RDX);
+        self.em.add_rr(R9, R10);
+        self.em.movzx_disp8(R9, R9, 8);
+        self.em.cmp_rr(RAX, R9);
+        self.em.jcc(CC_NE, &differ);
+        self.em.add_imm8(R10, 1);
+        self.em.jmp(&loop_at);
+        self.em.label(&same);
+        self.em.mov_ri64(RAX, 1);
+        self.em.ret();
+        self.em.label(&differ);
+        self.em.xor_rr(RAX, RAX);
+        self.em.ret();
+
+        // `rt_read_file(rcx = path object)` → a new string object holding the bytes, allocated
+        // from the heap `VirtualAlloc` gives us. This is the only routine here that can fail
+        // for a reason the programmer does not control, so it is the only one with an exit.
+        self.em.label("rt_read_file");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&112i32.to_le_bytes());
+        self.em.store(RCX, -8); // path object, for the error message
+        // `CreateFileA` wants the bytes, not the object: the first word is the length.
+        self.em.add_imm8(RCX, 8);
+        // CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, NORMAL, NULL)
+        self.em.mov_ri64(RDX, 0x8000_0000);
+        self.em.mov_ri64(R8, 1);
+        self.em.xor_rr(R9, R9);
+        self.em.store_rsp_imm(32, 3);
+        self.em.store_rsp_imm(40, 0x80);
+        self.em.store_rsp_imm(48, 0);
+        self.em.call_import("CreateFileA");
+        self.em.cmp_imm8(RAX, -1);
+        let got = self.next("rf_got");
+        let bad = self.next("rf_bad");
+        self.em.jcc(CC_NE, &got);
+        self.em.jmp(&bad);
+        self.em.label(&got);
+        self.em.store(RAX, -16); // handle
+        // GetFileSizeEx(handle, &size)
+        self.em.mov_rr(RCX, RAX);
+        self.em.lea_rbp(RDX, -32);
+        self.em.call_import("GetFileSizeEx");
+        self.em.test(RAX);
+        let sized = self.next("rf_sized");
+        self.em.jcc(CC_NE, &sized);
+        self.em.jmp(&bad);
+        self.em.label(&sized);
+        self.em.load(RAX, -32);
+        self.em.store(RAX, -40); // size
+        // VirtualAlloc(NULL, size + 16, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)
+        self.em.xor_rr(RCX, RCX);
+        self.em.mov_rr(RDX, RAX);
+        self.em.add_imm8(RDX, 16);
+        self.em.mov_ri64(R8, 0x3000);
+        self.em.mov_ri64(R9, 4);
+        self.em.call_import("VirtualAlloc");
+        self.em.test(RAX);
+        let alloc = self.next("rf_alloc");
+        self.em.jcc(CC_NE, &alloc);
+        self.em.jmp(&bad);
+        self.em.label(&alloc);
+        self.em.store(RAX, -48); // object
+        self.em.load(RCX, -40);
+        self.em.mov_disp8_r(RAX, 0, RCX); // [obj] = size
+        // ReadFile(handle, obj + 8, size, &read, NULL)
+        self.em.load(RCX, -16);
+        self.em.load(RDX, -48);
+        self.em.add_imm8(RDX, 8);
+        self.em.load(R8, -40);
+        self.em.lea_rbp(R9, -56);
+        self.em.store_rsp_imm(32, 0);
+        self.em.call_import("ReadFile");
+        self.em.test(RAX);
+        let read = self.next("rf_read");
+        self.em.jcc(CC_NE, &read);
+        self.em.jmp(&bad);
+        self.em.label(&read);
+        // NUL after the last byte, so a file read here can be handed to anything that wants a
+        // C string, and `byte_at` still stops at the length it was given.
+        self.em.load(RCX, -48);
+        self.em.load(RDX, -40);
+        self.em.add_rr(RCX, RDX);
+        self.em.xor_rr(RAX, RAX);
+        self.em.mov_byte_indirect(RCX, RAX);
+        self.em.add_imm8(RCX, 8);
+        self.em.mov_byte_indirect(RCX, RAX);
+        self.em.load(RCX, -16);
+        self.em.call_import("CloseHandle");
+        self.em.load(RAX, -48);
+        self.em.leave();
+        self.em.ret();
+
+        // The failure: say which file, on the error stream, and stop. `karat run` raises the
+        // same condition; a machine-code program has no unwinding to raise it to.
+        self.em.label(&bad);
+        let lead = self.em.string("karat: cannot read `");
+        self.em.lea_rip(RCX, Fix::Data(lead));
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_str");
+        self.em.load(RCX, -8);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_str");
+        let tail = self.em.string("`\n");
+        self.em.lea_rip(RCX, Fix::Data(tail));
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_str");
+        self.em.mov_ri32(RCX, 1);
+        self.em.call_import("ExitProcess");
+        self.em.ret();
+
+        // `rt_zeros(rcx = n)` → an array object `[length][n words]`. `VirtualAlloc` hands back
+        // zeroed pages, so the zeros cost nothing to write, and the memory is never freed —
+        // `zeros` is how a program asks for a table that outlives its frame, not a scratch pad.
+        self.em.label("rt_zeros");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&48i32.to_le_bytes());
+        self.em.store(RCX, -8);
+        self.em.test(RCX);
+        let ok = self.next("z_ok");
+        let bad = self.next("z_bad");
+        self.em.jcc(CC_GE, &ok);
+        self.em.jmp(&bad);
+        self.em.label(&ok);
+        self.em.xor_rr(RCX, RCX);
+        self.em.load(RDX, -8);
+        self.em.raw(&[0x48, 0xC1, 0xE2, 0x03]); // shl rdx, 3
+        self.em.add_imm8(RDX, 8);
+        self.em.mov_ri64(R8, 0x3000);
+        self.em.mov_ri64(R9, 4);
+        self.em.call_import("VirtualAlloc");
+        self.em.load(RCX, -8);
+        self.em.mov_disp8_r(RAX, 0, RCX);
+        self.em.leave();
+        self.em.ret();
+        self.em.label(&bad);
+        let zmsg = self.em.string("error: runtime: `zeros` needs a non-negative length\n");
+        self.em.lea_rip(RCX, Fix::Data(zmsg));
+        self.em.lea_disp8(RCX, RCX, 8);
+        self.em.mov_ri64(RDX, 53);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_write");
+        self.em.mov_ri32(RCX, 1);
+        self.em.call_import("ExitProcess");
+        self.em.ret();
+
+        // `rt_index(rcx = array, rdx = index)` → the element. One bounds check, against the
+        // object's own length word, so an index that walks off the end traps.
+        self.em.label("rt_index");
+        self.em.mov_r_indirect(R8, RCX);
+        self.em.test(RDX);
+        let iok = self.next("i_ok");
+        let iin = self.next("i_in");
+        self.em.jcc(CC_GE, &iok);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R8);
+        self.em.jmp("err_bounds");
+        self.em.label(&iok);
+        self.em.cmp_rr(RDX, R8);
+        self.em.jcc(CC_L, &iin);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R8);
+        self.em.jmp("err_bounds");
+        self.em.label(&iin);
+        self.em.raw(&[0x48, 0xC1, 0xE2, 0x03]); // shl rdx, 3
+        self.em.add_rr(RCX, RDX);
+        self.em.raw(&[0x48, 0x8B, 0x41, 0x08]); // mov rax, [rcx + 8]
+        self.em.ret();
+
+        // `rt_store(rcx = array, rdx = index, r8 = value)`
+        self.em.label("rt_store");
+        self.em.mov_r_indirect(R9, RCX);
+        self.em.test(RDX);
+        let sok = self.next("s_ok");
+        let sin = self.next("s_in");
+        self.em.jcc(CC_GE, &sok);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R9);
+        self.em.jmp("err_bounds");
+        self.em.label(&sok);
+        self.em.cmp_rr(RDX, R9);
+        self.em.jcc(CC_L, &sin);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R9);
+        self.em.jmp("err_bounds");
+        self.em.label(&sin);
+        self.em.raw(&[0x48, 0xC1, 0xE2, 0x03]); // shl rdx, 3
+        self.em.add_rr(RCX, RDX);
+        self.em.mov_disp8_r(RCX, 8, R8);
+        self.em.xor_rr(RAX, RAX);
+        self.em.ret();
+
+        // `err_bounds(rcx = index, rdx = length)`: the interpreter's own words, and its own
+        // status 70, so a program that walks off a table fails the same way in both engines.
+        self.em.label("err_bounds");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&48i32.to_le_bytes());
+        self.em.store(RCX, -8);
+        self.em.store(RDX, -16);
+        let lead = "error[E-0700]: index ";
+        let mid = " is out of bounds for length ";
+        let l = self.em.string(lead);
+        self.em.lea_rip(RCX, Fix::Data(l));
+        self.em.lea_disp8(RCX, RCX, 8);
+        self.em.mov_ri64(RDX, lead.len() as i64);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_write");
+        self.em.load(RCX, -8);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_i64");
+        let m = self.em.string(mid);
+        self.em.lea_rip(RCX, Fix::Data(m));
+        self.em.lea_disp8(RCX, RCX, 8);
+        self.em.mov_ri64(RDX, mid.len() as i64);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_write");
+        self.em.load(RCX, -16);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_i64");
+        let nl = self.em.string("\n");
+        self.em.lea_rip(RCX, Fix::Data(nl));
+        self.em.lea_disp8(RCX, RCX, 8);
+        self.em.mov_ri64(RDX, 1);
+        self.em.mov_ri64(R8, 2);
+        self.em.call("rt_write");
+        self.em.mov_ri32(RCX, 70);
+        self.em.call_import("ExitProcess");
+        self.em.ret();
+
+
         self.em.label("rt_add");
         self.em.mov_rr(RAX, RCX);
         self.em.add_rr(RAX, RDX);
@@ -1370,6 +1883,7 @@ impl<'a> Gen<'a> {
             let at = self.em.code.len() - 4;
             self.em.code[at..at + 4].copy_from_slice(&40i32.to_le_bytes());
             self.em.lea_rip(RCX, Fix::Data(s.clone()));
+            self.em.lea_disp8(RCX, RCX, 8);
             self.em.mov_ri64(RDX, text.len() as i64);
             self.em.mov_ri64(R8, 2);
             self.em.call("rt_write");

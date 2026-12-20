@@ -5,7 +5,38 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.12 (this repository state)
+## v0.13 (this repository state)
+
+**The direct backend learns `str` values, `[i64]` tables and `read_file` — the four things a
+compiler needs to read its own source**
+
+- **A `str` is one word: the address of `[u64 length][bytes…][NUL][pad]` in `.rdata`.** So `len`
+  is a load, `byte_at` is a load with a bounds test that answers `0` outside the string exactly
+  where `karat run` does, `==`/`!=` compare contents through a runtime loop rather than
+  addresses, and a `str` parameter or return value needs no convention beyond "one register".
+  `n14-strings` prints a literal, a file, a computed sum of bytes, a `str` parameter, a `str`
+  return value and a `str` comparison, and all three engines agree.
+- **`[i64]` is `[u64 length][words…]` from `VirtualAlloc`**: zeroed by the OS, never freed.
+  `zeros(n)`, `a[i]`, `a[i] = v`, and `[i64]` as a parameter and a return type. An index outside
+  the table prints ``error[E-0700]: index 3 is out of bounds for length 3`` and exits **70** —
+  the interpreter's own message and status (`n16-bounds`).
+- **`read_file(path)`** through `CreateFileA`/`GetFileSizeEx`/`ReadFile` on a `VirtualAlloc`
+  buffer, with the NUL that a path needs emitted after every literal. A failure prints
+  `karat: cannot read `path`` and exits 1.
+- **The import table is now a record of what a program calls**: `call_import` adds a name on
+  first use, so a program that never reads a file does not carry `CreateFileA`. `hello` is still
+  2,560 bytes; the count per image is 3 … 8.
+- **`tests/native` is 16 fixtures and 86,528 bytes of image** (was 13 / 47,616), code 963 …
+  3,965 B per image. The gate now runs each fixture **with the crate as its working directory**,
+  which is what makes `read_file("Karat.toml")` a portable expectation.
+- **Five real bugs, all found by running the thing** (`07 § Pass 35`): a `str` object handed to
+  `CreateFileA` starting with its own length word; `write_literal`, `rt_bool` and the fault
+  messages writing the length prefix to the terminal because they still took the address of the
+  object as if it were bytes; and the `[i64]` index path reusing `rcx` for the element pointer.
+- **`docs/12 § 8.9`** gains the two shapes above, the trap row for `E-0700` and the honest list
+  of what a Karat-written compiler for this subset still has to do by hand.
+
+## v0.12
 
 **The direct backend: AST → x86-64 → PE32+, with no C and no `cc` in between**
 

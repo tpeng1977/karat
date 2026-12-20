@@ -839,14 +839,14 @@ the code generator, the image writer, and a runtime made of instructions rather 
 functions. No `cc`, no assembler, no linker, no object files, no libc. The image calls three
 kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
 
-**Measured** (this machine, `--release`, 13 fixtures in `tests/native`):
+**Measured** (this machine, `--release`, 16 fixtures in `tests/native`):
 
 | | |
 |---|---|
-| images | 2,560 B … 5,120 B; 47,616 B for all thirteen |
-| of that, code | 963 B (`hello`) … 2,643 B (`n12-calls`) |
-| encode + write | 0.1 … 0.2 ms per crate; parse 0.2 … 0.5 ms |
-| runtime | ~700 B of emitted machine code, shared by every program |
+| images | 2,560 B … 6,656 B; 86,528 B for all sixteen |
+| of that, code | 963 B (`hello`) … 3,965 B (`n14-strings`) |
+| encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms |
+| runtime | ~1,700 B of emitted machine code, shared by every program |
 
 For scale: the same `hello` through `karat build` and `cc` is 93,804 B of C and a 343,159 B
 executable. The direct backend is two orders of magnitude smaller because it carries no libc,
@@ -863,8 +863,13 @@ no unwind tables, no debug sections — and, correspondingly, has none of them.
 | `while` (+ `invariant`/`decreases`), `loop`, `for` over `a..b` and `a..=b`, `break`, `continue` | yes | yes; the two proof clauses are parsed and ignored, exactly as `karat run` ignores them |
 | functions, recursion, up to 4 parameters | yes | yes; 5 or more is refused by name |
 | `print!`/`println!`/`eprintln!` with `{}`, literal or `const` format string, `{{`/`}}` | yes | yes |
+| `str` values: literals, parameters, returns, `==`/`!=` by content, `{}` of any of them | yes | yes |
+| `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, as a parameter and a return type | yes | yes |
+| `len` of a `str` or a `[i64]`, `byte_at` with its `0` outside the string | yes | yes |
+| `read_file(path)` | yes | yes, through `CreateFileA`/`ReadFile` on a `VirtualAlloc` buffer |
 | integer overflow, division by zero, `MIN / -1` | trap, exit 1 | same text, same status |
-| `f64`, `str` values, arrays, structs, methods, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) |
+| an index outside a table | trap, exit 70, `E-0700` | same text, same status |
+| `f64`, arrays of anything but `i64`, literals with `[1, 2]`, `push`/`pop`, structs, methods, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) |
 | `ui`, `asm!` | yes | refused by name |
 | `rand`, `cores`, `par_run`, `gpu_run` | yes | refused by name (a runtime library, not a construct) |
 
@@ -897,14 +902,33 @@ reference in the code is `rip`-relative and every pointer in the data is written
 so there is nothing to relocate. That is a real constraint, not an oversight: a relocation
 table that nothing tests is worse than a fixed base that always works.
 
+**A `str` is one word, and that is a design decision, not an accident.** In `.rdata` a string is
+`[u64 length][bytes…][NUL][pad]`, and a `str` value is the address of that object — the same shape
+a `[i64]` has. Three things fall out of it: `len(s)` is one load, `byte_at(s, i)` is one load with
+a bounds test that answers `0` outside the string exactly where the interpreter does, and passing
+or returning a `str` needs no copying, no ownership rule and no signature convention beyond "one
+register, like any other value". The NUL after the bytes costs one byte per literal and is what
+lets the same object be handed to `CreateFileA`.
+
+**A `[i64]` is `[u64 length][words…]`** from `VirtualAlloc`, so it is zeroed by the OS and never
+freed. `a[i]` reads `arr + 8 + 8*i` after comparing `i` against the length word, and `a[i] = v`
+does the same check before the store; an index outside the table prints
+``error[E-0700]: index 3 is out of bounds for length 3`` and exits 70, which is `karat run`'s
+message and status byte for byte (`n16-bounds` is the fixture that holds it there). Bounds checks
+are not optional here the way they are in C: a `[i64]` in this backend sits next to other heap
+objects with nothing between them, so an unchecked store would corrupt the compiler's own tables.
+
 **What self-hosting would still need.** This section is a backend, not a bootstrap. To compile
-`native.rs` itself — a compiler with string formatting, hash maps, vectors, structs, enums and
-error types — the direct backend would need owned `str` and a heap, `Vec`-like growth, struct
+`native.rs` itself — a compiler with string formatting, hash maps, vectors, enums and error types
+— the direct backend would still need owned `str` with concatenation, `Vec`-like growth, struct
 field layout with alignment, enums with payloads, methods, generics or monomorphisation of the
-map, and a `Result`-shaped error path. Each is a section of its own; none of them is in the
-subset above. The honest statement is: **Karat now compiles itself through C (§ 7.3, byte-for-byte
-fixpoint), and it compiles a program-shaped subset to machine code directly — those are two
-different claims, and only the first one is self-hosting.**
+map, and a `Result`-shaped error path. The subset above is chosen the other way round: it is
+exactly what a compiler written **in the subset** needs to read its own source, so the next stage
+of the bootstrap (`bootstrap/karatn`, `§ 7.4`) is written to it rather than the backend being
+grown to fit a Rust program's shape. The honest statement is: **Karat compiles itself through C
+byte-for-byte (§ 7.3), and it compiles a program-shaped subset to machine code directly — the
+Karat-written compiler for that subset is a third claim, and it is what makes the first claim
+stop being necessary.**
 
 **The gate** is `tests/native.ps1`: for every crate under `tests/native` it builds with
 `karat native`, runs the binary, runs `karat run`, and compares **three** things — interpreter

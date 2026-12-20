@@ -31,11 +31,12 @@ if (-not (Test-Path $Karat)) {
     Write-Error "no karat binary at $Karat — build it with: cd tools/karat; cargo build --release -j4"
 }
 
-function Run-Capture([string]$exe, [string[]]$argv) {
+function Run-Capture([string]$exe, [string[]]$argv, [string]$in = $null) {
     $outFile = [IO.Path]::GetTempFileName()
     $errFile = [IO.Path]::GetTempFileName()
     try {
         $p = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -Wait -PassThru `
+            -WorkingDirectory $(if ($in) { $in } else { (Get-Location).Path }) `
             -RedirectStandardOutput $outFile -RedirectStandardError $errFile
         return @{
             Out  = ((Get-Content $outFile -Raw -ErrorAction SilentlyContinue) -replace "`r`n", "`n")
@@ -94,9 +95,10 @@ foreach ($fixture in (Get-ChildItem (Join-Path $root 'native') -Directory |
     $size = (Get-Item $exe).Length
     $totalBytes += $size
 
-    # 2. Run the same program two ways.
-    $interp = Run-Capture $Karat @('run', $fixture.FullName)
-    $native = Run-Capture $exe @()
+    # 2. Run the same program two ways. The working directory is the crate itself, so a fixture
+    #    that reads a file names it the way a program run by hand would.
+    $interp = Run-Capture $Karat @('run', $fixture.FullName) $fixture.FullName
+    $native = Run-Capture $exe @() $fixture.FullName
 
     $problems = @()
     foreach ($pair in @(

@@ -37,13 +37,13 @@ measurement wins.
 | dialects | 3 (`safety`, `proved`, `bridge`) | `01 § 10` |
 | C++ parity rows | 32: 25 native, 3 bridge, 4 refuse (3 of the native rows are `(M8)`) | `03 § 6` |
 | diagnostic codes | 35 error codes (10 implemented) + 6 warnings (2 implemented); bands in `04 § 6`, semantics in `08 § 4` | `04 § 6` |
-| `tools/karat` size | 11,722 lines, 11 files, 0 dependencies (`cgen.rs` 3,852 of them: the `c` backend with interval, trip-count, index-read/write and thread/device codegen; `native.rs` 1,656: the direct backend — x86-64 encoder, code generator, PE32+ writer and a runtime made of instructions; the rest is the front end, the evaluator, the window host and the PNG writer) | measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 8.9`, `12 § 9` |
+| `tools/karat` size | 12,236 lines, 11 files, 0 dependencies (`cgen.rs` 3,852 of them: the `c` backend with interval, trip-count, index-read/write and thread/device codegen; `native.rs` 2,170: the direct backend — x86-64 encoder, code generator, PE32+ writer and a runtime made of instructions; the rest is the front end, the evaluator, the window host and the PNG writer) | measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 8.9`, `12 § 9` |
 | fixture crates | 6, one per implemented error class; each checked in both renderings | `tests/README.md` |
 | example crates | 12, all check-clean; 4 of them (`cli-demo`, `index`, `accel`, `compute`) also build and run natively | measured: `karat check examples`; `12 § 4` |
 | vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 19 crates checked in total, 283 functions, 191 goals | measured: `karat check examples vendor`; `09 § 10` |
 | gates | 8: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1`, `tests/native.ps1` | `AGENTS.md`; `12 § 8.6`, `12 § 8.9` |
 | elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv`; 108 comparisons / 0 failures at `-Fuzz 30` over 6 crates | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
-| direct backend | 13 fixtures in `tests/native`; images 2,560–5,120 B (47,616 B for all thirteen), 963–2,643 B of that is code, 0.1–0.2 ms to encode and write, 0.2–0.5 ms to parse; no `cc`, no assembler, no linker, three kernel32 imports; interpreter == machine code == expectation on all 13 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
+| direct backend | 16 fixtures in `tests/native`; images 2,560–6,656 B (86,528 B for all sixteen), 963–3,965 B of that is code, 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; no `cc`, no assembler, no linker, up to eight kernel32 imports (only the ones a crate calls); `str` as a length-prefixed object, `[i64]` on a `VirtualAlloc` heap, `read_file`; interpreter == machine code == expectation on all 16 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
 | self-hosting fixpoint | `karatc` compiled by the Rust backend emits `stage1.c` (93,804 bytes), `cc` builds stage 2, stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected` | measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3` |
 | documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,388 lines |
 | Karat-written compiler code | 4,042 lines in two crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,416 lines, 89 fn, 44 goals | measured: `karat check bootstrap/lexer bootstrap/karatc`; `12 § 7`, `12 § 7.3` |
@@ -259,6 +259,8 @@ an entry here is not a failure — a silent workaround is.
 2. Trust report regenerated if claims moved.
 3. `docs/` updated if syntax, diagnostics, or normative behavior moved.
 4. The change description states: what is now checked, what is still assumed.
+
+
 
 
 
