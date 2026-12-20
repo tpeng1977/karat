@@ -5,6 +5,41 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
+## v0.17 — karatn gains memory: `[i64]`, `str` values, and five builtins
+
+A Karat value that is not a number is a pointer at machine level, and both shapes share one
+layout: `[u64 len][elements...]`. That is the same object the interpreter builds, so one set of
+loads serves both.
+
+- **`zeros(n)`** allocates `8 + 8n` bytes with `VirtualAlloc(0, size, MEM_COMMIT|MEM_RESERVE,
+  PAGE_READWRITE)` — a fourth import, one more hint/name entry, and pages the loader already
+  zeroed, so nothing is memset. The count lands in word 0.
+- **`len(x)`** is `mov rax, [rax]`; **`byte_at(s, i)`** is `movzx eax, byte [s + i + 8]`;
+  **`a[i]`** is `mov rax, [a + i + 8]`; **`a[i] = v`** is `mov [a + i + 8], rcx` with three
+  values parked in spill slots first.
+- **A string literal is now an expression**: `lea rax, [rip + obj]`. That is what makes
+  `let s = "hello"; len(s)` and `byte_at(s, 1) == 101` possible.
+- **`write_byte(b)`** is a routine of its own, because `WriteFile` wants an address and the
+  argument arrives in `rcx`.
+
+Three bugs, all found by running the thing:
+
+1. **`[rsp+32]` and the buffer were the same address.** The 5th argument slot of `WriteFile`
+   sits 32 bytes above `rsp`; the digit buffer of `kput_i64` and the byte of `kwrite_byte` were
+   at `rbp-64` with a 96-byte frame, which is exactly `rsp+32`. `write_byte(65)` printed `0`.
+   Both frames are now 128 bytes and both buffers clear the slot.
+2. **`sub rsp, imm8` sign-extends.** `48 83 EC 80` subtracts *minus* 128 — it moves `rsp` up
+   into the caller's frame. `prologue` used the `imm32` form and was right; the new routine used
+   `imm8` and was not. It is `48 81 EC 80 00 00 00` now.
+3. **A type in a parameter list is not an identifier.** `fn fill(a: [i64], n: i64)` made the
+   parser stop at `[`; the type is skipped to the next `,` or `)` instead of being read.
+
+`bootstrap/karatn.ps1` is 8/8. `examples/memory.krt` fills five elements, sums them (30), reads
+`a[4]` (16), asks `len("hello")` (5) and `byte_at("hello", 1)` (101), and writes a raw `A` — all
+byte for byte. `karat check` 20 crates 0/0, `tests/native.ps1` 17/17, `tests/run.ps1` 6/6.
+
+What is still missing before `karatn` compiles `karatn`: `read_file`, `arg`, `eprintln!`, and a
+format string with more than one `{}`. Those are the last three items, and they are all I/O.
 ## v0.16 — karatn gains branches, loops, functions and calls
 
 The Karat-written compiler now compiles programs that are programs: `fn` with parameters and a

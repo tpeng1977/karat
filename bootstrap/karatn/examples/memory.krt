@@ -1,0 +1,21 @@
+fn fill(a: [i64], n: i64) -> i64 {
+    let mut i = 0;
+    let mut total = 0;
+    while i < n {
+        a[i] = i * i;
+        total = total + a[i];
+        i = i + 1;
+    }
+    total
+}
+fn main() {
+    let a = zeros(5);
+    println!("{}", len(a));
+    println!("{}", fill(a, 5));
+    println!("{}", a[4]);
+    let s = "hello";
+    println!("{}", len(s));
+    println!("{}", byte_at(s, 1));
+    write_byte(65);
+    write_byte(10);
+}

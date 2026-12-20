@@ -59,7 +59,9 @@ const S_FN = 6400;     // 3 words per function: packed name, parameter count, la
 const S_LOOP = 7200;   // 2 words per loop: where `continue` goes, where `break` goes
 
 const LBL_KPUT = 1;    // the number printer, emitted once
-const LBL_SIG = 91;    // the labels inside it
+const LBL_WBYTE = 2;   // one byte to stdout
+const LBL_ZEROS = 3;   // a zeroed `[i64]` of n elements
+const LBL_SIG = 91;    // the labels inside the number printer
 const LBL_LOOP = 92;
 const LBL_DONE = 93;
 const LBL_FIRST = 100; // the first label user code may take
@@ -439,6 +441,34 @@ fn set_cc(S: [i64], C: [i64], op: i64) {
     tb(S, C, 192);                   // movzx rax, al
 }
 
+/// Is the name at `[a, b)` exactly `w`?
+fn name_is(src: str, a: i64, b: i64, w: str) -> bool {
+    if b - a != len(w) {
+        return false;
+    }
+    deq(src, a, w)
+}
+
+/// `[rax + rdx + 8]` with the index in `rax`: the pointer comes from spill slot `d`.
+/// A `[i64]` object is `[len][elem...]`, a `str` is `[len][byte...]`, so the offset 8 is the
+/// same for both and `wide` chooses the width of the load.
+fn index_read(S: [i64], C: [i64], d: i64, wide: i64) {
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 194);                   // mov rdx, rax — the index
+    mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+    if wide == 1 {
+        tb(S, C, 72);
+        tb(S, C, 139);
+    } else {
+        tb(S, C, 15);
+        tb(S, C, 182);               // movzx eax, byte
+    }
+    tb(S, C, 68);
+    tb(S, C, 16);
+    tb(S, C, 8);                     // [rax + rdx + 8]
+}
+
 /// Skip a balanced `{ ... }`, for clauses this compiler records but does not check
 /// (`invariant`, `decreases`): they are proof obligations, not run-time work.
 fn skip_brace(src: str, S: [i64]) -> bool {
@@ -631,7 +661,7 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 129);
     tb(S, C, 236);
-    t32(S, C, 96);                   // sub rsp, 96
+    t32(S, C, 128);                  // sub rsp, 128 — the digit buffer must clear [rsp+32]
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 77);
@@ -777,6 +807,116 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     call_iat(S, C, 1);               // WriteFile
     tb(S, C, 201);                   // leave
     tb(S, C, 195);                   // ret
+}
+
+/// `(rcx = byte)` → one byte on stdout. Its own routine because `WriteFile` wants an address.
+fn emit_kwbyte(S: [i64], C: [i64]) {
+    mark(S, LBL_WBYTE);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 128);                  // sub rsp, 128 — imm32: the imm8 form sign-extends 0x80
+    tb(S, C, 136);
+    tb(S, C, 77);
+    tb(S, C, 176);                   // mov byte [rbp-80], cl
+    tb(S, C, 185);
+    tb(S, C, 245);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    tb(S, C, 255);                   // mov ecx, -11
+    call_iat(S, C, 0);               // GetStdHandle
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 85);
+    tb(S, C, 176);                   // lea rdx, [rbp-80]
+    tb(S, C, 73);
+    tb(S, C, 199);
+    tb(S, C, 192);
+    t32(S, C, 1);                    // mov r8, 1
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // lea r9, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 32);
+    t32(S, C, 0);
+    call_iat(S, C, 1);               // WriteFile
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
+}
+
+/// `(rcx = count)` → a fresh `[i64]` of that length, zeroed, with the length in word 0.
+/// `VirtualAlloc` hands back zeroed pages, which is what `zeros` means, so nothing is written
+/// but the length.
+fn emit_kzeros(S: [i64], C: [i64]) {
+    mark(S, LBL_ZEROS);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 236);
+    tb(S, C, 96);                    // sub rsp, 96
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 77);
+    tb(S, C, 248);                   // mov [rbp-8], rcx — the count
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 224);
+    tb(S, C, 3);                     // shl rax, 3
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 192);
+    tb(S, C, 8);                     // add rax, 8 — the length word
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 240);                   // mov [rbp-16], rax
+    tb(S, C, 49);
+    tb(S, C, 201);                   // xor ecx, ecx — no preferred address
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 85);
+    tb(S, C, 240);                   // mov rdx, [rbp-16]
+    tb(S, C, 65);
+    tb(S, C, 184);
+    t32(S, C, 12288);                // mov r8d, MEM_COMMIT | MEM_RESERVE
+    tb(S, C, 65);
+    tb(S, C, 185);
+    t32(S, C, 4);                    // mov r9d, PAGE_READWRITE
+    call_iat(S, C, 3);               // VirtualAlloc
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 248);                   // mov rcx, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the length
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
 }
 
 // ---- expressions ----------------------------------------------------------------
@@ -1023,6 +1163,21 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
 fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let c = byte_at(src, p);
+    if c == 34 {                     // a string literal is its address
+        let e = strbody(src, p);
+        if byte_at(src, e) != 34 {
+            S[S_ERR] = 22;
+            return false;
+        }
+        S[S_POS] = e + 1;
+        tb(S, C, 72);
+        tb(S, C, 141);
+        tb(S, C, 5);
+        let site = S[S_CODE];
+        t32(S, C, 0);
+        fx(S, FIX_OBJ, site, strobj(S, p + 1, e));
+        return true;
+    }
     if c == 40 {                     // '('
         S[S_POS] = p + 1;
         if !expr(src, S, C) {
@@ -1072,8 +1227,83 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     S[S_POS] = e;
+    if name_is(src, p, e, "len") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 0);                 // mov rax, [rax] — the length word
+        return true;
+    }
+    if name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax
+        if name_is(src, p, e, "zeros") {
+            call_l(S, C, LBL_ZEROS);
+        } else {
+            call_l(S, C, LBL_WBYTE);
+        }
+        return true;
+    }
+    if name_is(src, p, e, "byte_at") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let d = S[S_DEPTH];
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        if !expect(src, S, ")") {
+            return false;
+        }
+        index_read(S, C, d, 0);
+        return true;
+    }
     let slot = sym_find(src, S, p, e);
     if slot >= 0 {
+        let q = skipws(src, S[S_POS]);
+        if byte_at(src, q) == 91 {   // '[' — an element of a `[i64]` or a byte of a `str`
+            S[S_POS] = q + 1;
+            let d = S[S_DEPTH];
+            mov_load(S, C, slot_of(S, slot));
+            mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+            S[S_DEPTH] = d + 1;
+            if !expr(src, S, C) {
+                return false;
+            }
+            S[S_DEPTH] = d;
+            if !expect(src, S, "]") {
+                return false;
+            }
+            index_read(S, C, d, 1);
+            return true;
+        }
         mov_load(S, C, slot_of(S, slot));
         return true;
     }
@@ -1132,6 +1362,49 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     S[S_POS] = b;
+    let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) == 91 {       // '[' — `a[i] = v;`
+        S[S_POS] = q + 1;
+        let d = S[S_DEPTH];
+        mov_load(S, C, slot_of(S, slot));
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+        S[S_DEPTH] = d + 2;
+        if !expect(src, S, "]") {
+            S[S_ERR] = 43;
+            return false;
+        }
+        if !expect(src, S, "=") {
+            S[S_ERR] = 44;
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax — the value
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d + 1));
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 194);               // mov rdx, rax — the index
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 76);
+        tb(S, C, 16);
+        tb(S, C, 8);                 // mov [rax+rdx+8], rcx
+        if !expect(src, S, ";") {
+            S[S_ERR] = 42;
+            return false;
+        }
+        return true;
+    }
     if !expect(src, S, "=") {
         S[S_ERR] = 41;
         return false;
@@ -1433,7 +1706,7 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             let a = p;
             let b = ident_end(src, a);
             let q = skipws(src, b);
-            if byte_at(src, q) == 61 {
+            if byte_at(src, q) == 61 || byte_at(src, q) == 91 {
                 if !stmt_assign(src, S, C) {
                     return false;
                 }
@@ -1454,8 +1727,8 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
 // ---- the PE image ---------------------------------------------------------------
 
 const OBJ_BASE = 40;    // past the import descriptor and its terminator
-const ILT_SIZE = 32;    // three imports and a terminator
-const HN_SIZE = 42;     // "GetStdHandle" 16 + "WriteFile" 12 + "ExitProcess" 14
+const ILT_SIZE = 40;    // four imports and a terminator
+const HN_SIZE = 58;     // 16 + 12 + 14 + "VirtualAlloc" 15, each entry on an even offset
 const DLL_SIZE = 13;    // "kernel32.dll", NUL
 
 fn align(v: i64, a: i64) -> i64 {
@@ -1600,9 +1873,11 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h64(M, base + ilt, rdata_va + hn);
     h64(M, base + ilt + 8, rdata_va + hn + 16);
     h64(M, base + ilt + 16, rdata_va + hn + 28);
+    h64(M, base + ilt + 24, rdata_va + hn + 42);
     h64(M, base + iat, rdata_va + hn);
     h64(M, base + iat + 8, rdata_va + hn + 16);
     h64(M, base + iat + 16, rdata_va + hn + 28);
+    h64(M, base + iat + 24, rdata_va + hn + 42);
     // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
     // each entry starts on an even offset: 16, 12 and 14 bytes, which is `HN_SIZE`.
     h16(M, base + hn, 0);
@@ -1611,6 +1886,8 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     wstr("WriteFile", M, base + hn + 18);
     h16(M, base + hn + 28, 0);
     wstr("ExitProcess", M, base + hn + 30);
+    h16(M, base + hn + 42, 0);
+    wstr("VirtualAlloc", M, base + hn + 44);
     wstr("kernel32.dll", M, base + hn + HN_SIZE);
 
     // Fix the displacements now that `.rdata` has an address and every label has an offset.
@@ -1662,10 +1939,15 @@ fn params(src: str, S: [i64]) -> bool {
         sym_add(S, a, b);
         S[S_POS] = b;
         let c = skipws(src, S[S_POS]);
-        if byte_at(src, c) == 58 {   // ':'
+        if byte_at(src, c) == 58 {   // ':' — a type, which is not read: every value is 64 bits
             S[S_POS] = c + 1;
-            let d = skipws(src, S[S_POS]);
-            S[S_POS] = ident_end(src, d);
+            loop invariant { S[S_POS] > c } {
+                let t = byte_at(src, S[S_POS]);
+                if t == 44 || t == 41 || t == 0 {
+                    break;
+                }
+                S[S_POS] = S[S_POS] + 1;
+            }
         }
         let e = skipws(src, S[S_POS]);
         if byte_at(src, e) == 44 {
@@ -1759,6 +2041,8 @@ fn main() {
     let M = zeros(2097152);
 
     emit_kput_i64(S, C);
+    emit_kwbyte(S, C);
+    emit_kzeros(S, C);
     S[S_NLBL] = LBL_FIRST;
     loop invariant { S[S_NFIX] >= 0 } {
         let p = skipws(src, S[S_POS]);

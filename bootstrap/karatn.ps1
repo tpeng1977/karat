@@ -41,9 +41,10 @@ $expected = @{
     'strings' = "hello from karatn`nno newline here`nand a tab:`there`na quote: `", a backslash: \, a nul next: `0 end.`n"
     'expr'    = "42`n67`n-7`n0`n-10`n14`n"
     'control' = "55`n5050`n18`nnegative`nzero`npositive`n012!`n"
+    'memory'  = "5`n30`n16`n5`n101`nA`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory')) {
     $src = Join-Path $crate "examples\$name.krt"
     $exe = Join-Path $work "$name.exe"
     $out = Join-Path $work "$name.out"
@@ -81,4 +82,4 @@ Say ($said -like 'karatn: cannot parse*' -and $empty) ("refused an undeclared na
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 7/7'
+Write-Host 'karatn: 8/8'

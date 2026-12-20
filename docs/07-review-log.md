@@ -1057,3 +1057,14 @@ arrays, no `str` values — so `karatn` cannot compile `karatn` yet.
 
 What this pass does not do: arrays, `str` values, and the compiler's own builtins. Without them
 `karatn` still cannot compile `karatn`, and that is the next delivery.
+### Pass 39 — memory, and three bugs about addresses
+
+| id | where | what | disposition |
+|---|---|---|---|
+| R39-01 | `bootstrap/karatn` | One layout for both shapes — `[len][elements]` — so `len`, `byte_at` and `a[i]` are one habit, not two. It is the layout the interpreter already uses, which is what makes the gates comparable. | kept |
+| R39-02 | `bootstrap/karatn` | `[rsp+32]` is the 5th argument slot and `rbp-64` with a 96-byte frame *is* `rsp+32`. The number printer survived by luck (its buffer index 0 is used only by 24-digit numbers); `write_byte` printed a zero. Frames are 128 now. | fixed |
+| R39-03 | `bootstrap/karatn` | `48 83 EC 80` is `sub rsp, -128`: the imm8 form sign-extends. Encodings with an immediate over 127 take the imm32 form, and the comment in `emit_kwbyte` says so. | fixed |
+| R39-04 | `bootstrap/karatn` | A parameter type may be `[i64]`, which is not an identifier. Types are skipped to the delimiter, not parsed. | fixed |
+| R39-05 | `bootstrap/karatn` | Values are 64 bits and untyped at run time: `a[i]` on a `str` reads a byte only because `byte_at` says so. The compiler checks nothing. Recorded here rather than described as safe. | moved |
+
+Not done: `read_file`, `arg`, `eprintln!`, and multi-`{}` format strings. All I/O, all next.
