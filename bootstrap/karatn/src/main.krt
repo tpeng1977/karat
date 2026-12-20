@@ -1,24 +1,29 @@
 // karatn — a Karat compiler, written in Karat, emitting x86-64 and a PE32+ image.
 //
-// First stage of the native bootstrap (`docs/12 § 7.4`). It reads a source file, checks it
+// Stage 2 of the native bootstrap (`docs/12 § 7.4`, `§ 8.10`). It reads a source file, checks it
 // against the language it knows, and writes an executable image to stdout:
 //
 //     karatn src/main.krt > out.exe
 //
-// The language it accepts today is small on purpose and stated exactly:
+// The language it accepts today, stated exactly:
 //
 //     program := "fn" "main" "(" ")" block
-//     block   := "{" (print | println)* "}"
-//     print   := ("print" | "println") "!" "(" string ")" ";"
+//     block   := "{" (stmt)* "}"
+//     stmt    := ("let" "mut"?) name "=" expr ";"
+//              | name "=" expr ";"
+//              | ("print" | "println") "!" "(" ( str | "{}" "," expr ) ")" ";"
+//     expr    := term (("+" | "-") term)*
+//     term    := prim (("*" | "/") prim)*
+//     prim    := number | name | "(" expr ")" | "-" prim
 //
-// and it emits one `WriteFile` per statement. Everything else — names, arithmetic, control
-// flow, calls, `str` values, tables — is the next stage, added to this file rather than to the
-// Rust backend, because from here on the compiler is the thing written in the language.
+// Every value is an `i64`. There is no branching, no loop and no call yet: those are the next
+// stage, and they go here rather than into the Rust backend.
 //
-// Three constraints shaped it. There are no globals and no structs in the dialect, so the
+// Four constraints shaped it. There are no globals and no structs in the dialect, so the
 // compiler's state is a `[i64]` array handed to every function. There is no `write_file`, so
-// bytes leave through stdout. And a byte is printed as `substr` of a 256-byte literal, because
-// that is how a `str`-only language spells `putc`.
+// bytes leave through stdout one at a time. A byte is printed with `write_byte`, because a
+// `str` is text and `\xNN` is a code point, not a byte. And four registers are all a call has,
+// so pairs of numbers travel packed into one.
 
 // ---- state slots ----------------------------------------------------------------
 //
@@ -30,11 +35,29 @@ const S_NSTR = 1;      // string objects registered
 const S_NFIX = 2;      // fixups registered
 const S_POS = 3;       // scanner position, shared by the parser's steps
 const S_ERR = 8;       // which check refused the input, reported by `fail`
+const S_NSYM = 10;     // variables declared so far
+const S_DEPTH = 11;    // expression temporaries in flight
+const S_MAIN = 12;     // where the entry's code begins
 
 const S_STR = 64;      // 2 words per string: source start, source end (`start < 0` = newline)
 const S_FIX = 1024;    // 3 words per fixup: kind, site, argument
+const S_SYM = 5200;    // 3 words per variable: name start, name end, frame slot
+const S_LBL = 6000;    // 1 word per label: where it was marked
+
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
+const FIX_CALL = 2;    // argument: label id
+const FIX_JMP = 3;     // argument: label id
+const FIX_JZ = 4;      // argument: label id
+const FIX_JNZ = 5;     // argument: label id
+
+const LBL_KPUT = 1;    // the number printer, emitted once
+const LBL_SIG = 91;    // the labels inside it
+const LBL_LOOP = 92;
+const LBL_DONE = 93;
+
+const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
+const LOC = 128;
 
 // ---- the smallest output layer --------------------------------------------------
 
@@ -73,7 +96,10 @@ fn strobj(S: [i64], a: i64, b: i64) -> i64 {
     n
 }
 
-// ---- scanning -------------------------------------------------------------------
+/// A pair of numbers as one: start in the high 24 bits, end in the low.
+fn pack(a: i64, b: i64) -> i64 {
+    a * 16777216 + b
+}
 
 fn deq(src: str, i: i64, w: str) -> bool {
     if i + len(w) > len(src) {
@@ -114,7 +140,7 @@ fn skipws(src: str, i: i64) -> i64 {
     p
 }
 
-/// The body of a string literal whose opening quote is at `q`: answer the closing quote.
+/// The body of a string literal whose opening quote is at `q`: the closing quote.
 fn strbody(src: str, q: i64) -> i64 {
     let mut p = q + 1;
     loop invariant { p >= q + 1 } {
@@ -166,10 +192,42 @@ fn dlen(src: str, a: i64, b: i64) -> i64 {
     n
 }
 
-/// A literal body as one word: start in the high half of a 24-bit split, end in the low.
-/// Four registers are all a call has, so a range travels packed (`docs/12 § 8.8`).
-fn pack(a: i64, b: i64) -> i64 {
-    a * 16777216 + b
+/// The `k`th decoded byte of a literal body.
+fn dbyte(src: str, a: i64, b: i64, k: i64) -> i64 {
+    let mut p = a;
+    let mut n = 0;
+    while p < b invariant { p >= a } decreases { b - p } {
+        let c = byte_at(src, p);
+        let mut v = c;
+        let mut step = 1;
+        if c == 92 {
+            let e = byte_at(src, p + 1);
+            v = e;
+            step = 2;
+            if e == 110 {
+                v = 10;
+            }
+            if e == 116 {
+                v = 9;
+            }
+            if e == 114 {
+                v = 13;
+            }
+            if e == 48 {
+                v = 0;
+            }
+            if e == 120 {
+                v = hexval(byte_at(src, p + 2)) * 16 + hexval(byte_at(src, p + 3));
+                step = 4;
+            }
+        }
+        if n == k {
+            return v;
+        }
+        n += 1;
+        p += step;
+    }
+    0
 }
 
 /// Write the decoded bytes of a literal body into `M` at `off`; answer bytes written.
@@ -223,9 +281,138 @@ fn wstr(w: str, M: [i64], off: i64) -> i64 {
     off + len(w) + 1
 }
 
+/// Where a name ends: letters, digits and `_`.
+fn ident_end(src: str, p: i64) -> i64 {
+    let mut i = p;
+    loop invariant { i >= p } {
+        let c = byte_at(src, i);
+        let letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95;
+        let digit = c >= 48 && c <= 57;
+        if !letter && !digit {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Is the source range `[a, b)` the same bytes as the range packed in `pk`?
+fn seq(src: str, a: i64, b: i64, pk: i64) -> bool {
+    let a2 = pk / 16777216;
+    let b2 = pk - a2 * 16777216;
+    if b - a != b2 - a2 {
+        return false;
+    }
+    let mut k = 0;
+    while k < b - a invariant { k >= 0 } decreases { (b - a) - k } {
+        if byte_at(src, a + k) != byte_at(src, a2 + k) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// The frame slot of the name at `[a, b)`, or -1.
+fn sym_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSYM];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        let s = S[S_SYM + k * 3];
+        let e = S[S_SYM + k * 3 + 1];
+        if seq(src, a, b, pack(s, e)) {
+            return S[S_SYM + k * 3 + 2];
+        }
+        k += 1;
+    }
+    -1
+}
+
+fn sym_add(S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSYM];
+    S[S_SYM + n * 3] = a;
+    S[S_SYM + n * 3 + 1] = b;
+    S[S_SYM + n * 3 + 2] = n;
+    S[S_NSYM] = n + 1;
+    n
+}
+
 // ---- x86-64 ---------------------------------------------------------------------
-//
-// A handful of templates, because a handful is all this stage needs.
+
+/// `mov qword [rbp - off], rax`
+fn mov_store(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 133);
+    t32(S, C, off);
+}
+
+/// `mov rax, qword [rbp - off]`
+fn mov_load(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 133);
+    t32(S, C, off);
+}
+
+/// `mov rax, imm64`
+fn mov_imm(S: [i64], C: [i64], v: i64) {
+    tb(S, C, 72);
+    tb(S, C, 184);
+    t32(S, C, v & 4294967295);
+    t32(S, C, (v >> 32) & 4294967295);
+}
+
+fn mark(S: [i64], lbl: i64) {
+    S[S_LBL + lbl] = S[S_CODE];
+}
+
+fn call_l(S: [i64], C: [i64], lbl: i64) {
+    tb(S, C, 232);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_CALL, site, lbl);
+}
+
+fn jmp_l(S: [i64], C: [i64], lbl: i64) {
+    tb(S, C, 233);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_JMP, site, lbl);
+}
+
+fn jz_l(S: [i64], C: [i64], lbl: i64) {
+    tb(S, C, 15);
+    tb(S, C, 132);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_JZ, site, lbl);
+}
+
+fn jnz_l(S: [i64], C: [i64], lbl: i64) {
+    tb(S, C, 15);
+    tb(S, C, 133);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_JNZ, site, lbl);
+}
+
+fn jns_l(S: [i64], C: [i64], lbl: i64) {
+    tb(S, C, 15);
+    tb(S, C, 137);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_JNZ, site, lbl);
+}
+
+/// `call qword ptr [rip + disp32]` through the import at `idx`.
+fn call_iat(S: [i64], C: [i64], idx: i64) {
+    tb(S, C, 255);
+    tb(S, C, 21);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_IAT, site, idx);
+}
 
 fn prologue(S: [i64], C: [i64], frame: i64) {
     tb(S, C, 85);                    // push rbp
@@ -240,15 +427,6 @@ fn prologue(S: [i64], C: [i64], frame: i64) {
     tb(S, C, 129);
     tb(S, C, 236);                   // sub rsp, frame
     t32(S, C, frame);
-}
-
-/// `call qword ptr [rip + disp32]` through the import at `idx`.
-fn call_iat(S: [i64], C: [i64], idx: i64) {
-    tb(S, C, 255);
-    tb(S, C, 21);
-    let site = S[S_CODE];
-    t32(S, C, 0);
-    fx(S, FIX_IAT, site, idx);
 }
 
 fn getstdout(S: [i64], C: [i64]) {
@@ -307,18 +485,411 @@ fn epilogue(S: [i64], C: [i64]) {
     call_iat(S, C, 2);               // ExitProcess(0)
 }
 
-// ---- the parser, which is also the code generator ---------------------------------
+/// The number printer: `(rcx = value)`, decimal, into a 24-byte frame buffer backwards, then one
+/// `WriteFile`. Emitted once, called by every `{}` that carries an `i64`.
+fn emit_kput_i64(S: [i64], C: [i64]) {
+    mark(S, LBL_KPUT);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 96);                   // sub rsp, 96
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 77);
+    tb(S, C, 248);                   // mov [rbp-8], rcx
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 240);
+    t32(S, C, 24);                   // mov qword [rbp-16], 24 — digits built backwards
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 224);
+    t32(S, C, 0);                    // mov qword [rbp-32], 0 — no minus sign yet
+    tb(S, C, 185);
+    tb(S, C, 245);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    tb(S, C, 255);                   // mov ecx, -11
+    call_iat(S, C, 0);               // GetStdHandle
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 232);                   // mov [rbp-24], rax
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 69);
+    tb(S, C, 248);                   // mov rax, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax
+    jns_l(S, C, LBL_SIG);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 216);                   // neg rax
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 224);
+    t32(S, C, 1);                    // mov qword [rbp-32], 1
+    mark(S, LBL_SIG);
+    mark(S, LBL_LOOP);
+    tb(S, C, 72);
+    tb(S, C, 49);
+    tb(S, C, 210);                   // xor rdx, rdx
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 193);
+    t32(S, C, 10);                   // mov rcx, 10
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 241);                   // div rcx  (rdx:rax / 10)
+    tb(S, C, 128);
+    tb(S, C, 194);
+    tb(S, C, 48);                    // add dl, '0'
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // mov rcx, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 255);
+    tb(S, C, 201);                   // dec rcx
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // mov [rbp-16], rcx
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 69);
+    tb(S, C, 192);                   // lea r8, [rbp-64]
+    tb(S, C, 73);
+    tb(S, C, 1);
+    tb(S, C, 200);                   // add r8, rcx
+    tb(S, C, 65);
+    tb(S, C, 136);
+    tb(S, C, 16);                    // mov [r8], dl
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax
+    jnz_l(S, C, LBL_LOOP);
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 125);
+    tb(S, C, 224);
+    tb(S, C, 0);                     // cmp qword [rbp-32], 0
+    jz_l(S, C, LBL_DONE);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // mov rcx, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 255);
+    tb(S, C, 201);                   // dec rcx
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // mov [rbp-16], rcx
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 69);
+    tb(S, C, 192);                   // lea r8, [rbp-64]
+    tb(S, C, 73);
+    tb(S, C, 1);
+    tb(S, C, 200);                   // add r8, rcx
+    tb(S, C, 65);
+    tb(S, C, 198);
+    tb(S, C, 0);
+    tb(S, C, 45);                    // mov byte [r8], '-'
+    mark(S, LBL_DONE);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 85);
+    tb(S, C, 240);                   // mov rdx, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 69);
+    tb(S, C, 192);                   // lea rax, [rbp-64]
+    tb(S, C, 72);
+    tb(S, C, 1);
+    tb(S, C, 194);                   // add rdx, rax
+    tb(S, C, 73);
+    tb(S, C, 199);
+    tb(S, C, 192);
+    t32(S, C, 24);                   // mov r8, 24
+    tb(S, C, 76);
+    tb(S, C, 43);
+    tb(S, C, 69);
+    tb(S, C, 240);                   // sub r8, [rbp-16]
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 232);                   // mov rcx, [rbp-24]
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 77);
+    tb(S, C, 216);                   // lea r9, [rbp-40]
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 32);
+    t32(S, C, 0);                    // mov qword [rsp+32], 0
+    call_iat(S, C, 1);               // WriteFile
+    tb(S, C, 201);                   // leave
+    tb(S, C, 195);                   // ret
+}
+
+// ---- expressions ----------------------------------------------------------------
 //
-// One pass: this stage has no forward references, so a statement is emitted as soon as it is
-// read, and the only thing kept for later is where a string object lands.
+// One value at a time in `rax`, and a spill slot per nesting level: a binary operator evaluates
+// its left side, parks it in the frame, evaluates its right side, and comes back for it. The
+// frame is large and fixed, so a slot is a number the compiler can compute without a stack.
+
+fn slot_of(S: [i64], i: i64) -> i64 {
+    LOC + 8 * i
+}
+
+fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
+    if !expr_term(src, S, C) {
+        return false;
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        let c = byte_at(src, p);
+        if c != 43 && c != 45 {
+            break;
+        }
+        S[S_POS] = p + 1;
+        let d = S[S_DEPTH];
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expr_term(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 194);               // mov rdx, rax
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        tb(S, C, 72);
+        if c == 43 {
+            tb(S, C, 1);
+        } else {
+            tb(S, C, 41);
+        }
+        tb(S, C, 208);               // add rax, rdx / sub rax, rdx
+    }
+    true
+}
+
+fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
+    if !expr_prim(src, S, C) {
+        return false;
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        let c = byte_at(src, p);
+        if c != 42 && c != 47 {
+            break;
+        }
+        S[S_POS] = p + 1;
+        let d = S[S_DEPTH];
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expr_prim(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax — the right side
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        if c == 42 {
+            tb(S, C, 72);
+            tb(S, C, 15);
+            tb(S, C, 175);
+            tb(S, C, 193);           // imul rax, rcx
+        }
+        if c == 47 {
+            tb(S, C, 72);
+            tb(S, C, 153);           // cqo
+            tb(S, C, 72);
+            tb(S, C, 247);
+            tb(S, C, 249);           // idiv rcx
+        }
+    }
+    true
+}
+
+fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
+    let p = skipws(src, S[S_POS]);
+    let c = byte_at(src, p);
+    if c == 40 {                     // '('
+        S[S_POS] = p + 1;
+        if !expr_sum(src, S, C) {
+            return false;
+        }
+        return expect(src, S, ")");
+    }
+    if c == 45 {                     // unary '-'
+        S[S_POS] = p + 1;
+        if !expr_prim(src, S, C) {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 247);
+        tb(S, C, 216);               // neg rax
+        return true;
+    }
+    if c >= 48 && c <= 57 {
+        let mut v = 0;
+        let mut i = p;
+        loop invariant { i >= p } {
+            let d = byte_at(src, i);
+            if d < 48 || d > 57 {
+                break;
+            }
+            v = v * 10 + (d - 48);
+            i += 1;
+        }
+        S[S_POS] = i;
+        mov_imm(S, C, v);
+        return true;
+    }
+    let e = ident_end(src, p);
+    if e == p {
+        S[S_ERR] = 20;
+        return false;
+    }
+    let slot = sym_find(src, S, p, e);
+    if slot < 0 {
+        S[S_ERR] = 21;
+        return false;
+    }
+    S[S_POS] = e;
+    mov_load(S, C, slot_of(S, slot));
+    true
+}
+
+// ---- statements -----------------------------------------------------------------
 
 fn expect(src: str, S: [i64], w: str) -> bool {
     let p = skipws(src, S[S_POS]);
     if !deq(src, p, w) {
-        S[S_ERR] = 3;
-            return false;
+        return false;
     }
     S[S_POS] = p + len(w);
+    true
+}
+
+/// A name, then `=`, then the value.
+fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
+    let p = skipws(src, S[S_POS]);
+    let a = p;
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 30;
+        return false;
+    }
+    S[S_POS] = b;
+    if !expect(src, S, "=") {
+        S[S_ERR] = 31;
+        return false;
+    }
+    if !expr_sum(src, S, C) {
+        return false;
+    }
+    let slot = sym_add(S, a, b);
+    mov_store(S, C, slot_of(S, slot));
+    if !expect(src, S, ";") {
+        S[S_ERR] = 32;
+        return false;
+    }
+    true
+}
+
+fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
+    let p = skipws(src, S[S_POS]);
+    let a = p;
+    let b = ident_end(src, a);
+    let slot = sym_find(src, S, a, b);
+    if slot < 0 {
+        S[S_ERR] = 40;
+        return false;
+    }
+    S[S_POS] = b;
+    if !expect(src, S, "=") {
+        S[S_ERR] = 41;
+        return false;
+    }
+    if !expr_sum(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, slot));
+    if !expect(src, S, ";") {
+        S[S_ERR] = 42;
+        return false;
+    }
+    true
+}
+
+/// `print!`/`println!` with either a whole literal, or `"{}"` and one `i64` expression.
+fn stmt_print(src: str, S: [i64], C: [i64], newline: i64) -> bool {
+    if !expect(src, S, "!") {
+        S[S_ERR] = 50;
+        return false;
+    }
+    if !expect(src, S, "(") {
+        S[S_ERR] = 51;
+        return false;
+    }
+    let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) != 34 {
+        S[S_ERR] = 52;
+        return false;
+    }
+    let e = strbody(src, q);
+    if byte_at(src, e) != 34 {
+        S[S_ERR] = 53;
+        return false;
+    }
+    let n = dlen(src, q + 1, e);
+    S[S_POS] = e + 1;
+    if n == 2 && dbyte(src, q + 1, e, 0) == 123 && dbyte(src, q + 1, e, 1) == 125 {
+        if !expect(src, S, ",") {
+            S[S_ERR] = 54;
+            return false;
+        }
+        if !expr_sum(src, S, C) {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax
+        call_l(S, C, LBL_KPUT);
+    } else {
+        write_obj(S, C, strobj(S, q + 1, e), n);
+    }
+    if !expect(src, S, ")") {
+        S[S_ERR] = 55;
+        return false;
+    }
+    if !expect(src, S, ";") {
+        S[S_ERR] = 56;
+        return false;
+    }
+    if newline == 1 {
+        write_obj(S, C, strobj(S, -1, -1), 1);
+    }
     true
 }
 
@@ -328,7 +899,7 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
     loop invariant { S[S_POS] >= 0 } {
         p = skipws(src, S[S_POS]);
         S[S_POS] = p;
-        if byte_at(src, p) == 125 {   // '}'
+        if byte_at(src, p) == 125 {  // '}'
             S[S_POS] = p + 1;
             return true;
         }
@@ -336,47 +907,29 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             S[S_ERR] = 4;
             return false;
         }
-        let mut newline = 0;
         if deq(src, p, "println") {
             S[S_POS] = p + 7;
-            newline = 1;
+            if !stmt_print(src, S, C, 1) {
+                return false;
+            }
         } else if deq(src, p, "print") {
             S[S_POS] = p + 5;
+            if !stmt_print(src, S, C, 0) {
+                return false;
+            }
+        } else if deq(src, p, "let") && (byte_at(src, p + 3) == 32 || byte_at(src, p + 3) == 9) {
+            S[S_POS] = p + 3;
+            let q = skipws(src, S[S_POS]);
+            if deq(src, q, "mut") {
+                S[S_POS] = q + 3;
+            }
+            if !stmt_let(src, S, C) {
+                return false;
+            }
         } else {
-            S[S_ERR] = 5;
-            return false;
-        }
-        if !expect(src, S, "!") {
-            S[S_ERR] = 6;
-            return false;
-        }
-        if !expect(src, S, "(") {
-            S[S_ERR] = 7;
-            return false;
-        }
-        let q = skipws(src, S[S_POS]);
-        if byte_at(src, q) != 34 {    // '"'
-            S[S_ERR] = 8;
-            return false;
-        }
-        let e = strbody(src, q);
-        if byte_at(src, e) != 34 {
-            S[S_ERR] = 9;
-            return false;
-        }
-        let idx = strobj(S, q + 1, e);
-        write_obj(S, C, idx, dlen(src, q + 1, e));
-        S[S_POS] = e + 1;
-        if !expect(src, S, ")") {
-            S[S_ERR] = 10;
-            return false;
-        }
-        if !expect(src, S, ";") {
-            S[S_ERR] = 11;
-            return false;
-        }
-        if newline == 1 {
-            write_obj(S, C, strobj(S, -1, -1), 1);
+            if !stmt_assign(src, S, C) {
+                return false;
+            }
         }
     }
     false
@@ -390,7 +943,7 @@ const HN_SIZE = 42;     // "GetStdHandle" 16 + "WriteFile" 12 + "ExitProcess" 14
 const DLL_SIZE = 13;    // "kernel32.dll", NUL
 
 fn align(v: i64, a: i64) -> i64 {
-    (v + a - 1) / a * a;
+    (v + a - 1) / a * a
 }
 
 fn h8(M: [i64], off: i64, v: i64) {
@@ -451,7 +1004,6 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     let hn = iat + ILT_SIZE;
     let dll = hn + HN_SIZE;
 
-    // DOS header, PE signature, COFF header.
     h8(M, 0, 77);
     h8(M, 1, 90);
     h32(M, 60, 64);
@@ -462,12 +1014,11 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h32(M, 76, 0);                   // timestamp: reproducible
     h16(M, 84, 240);                 // size of the optional header
     h16(M, 86, 34);                  // executable | large address aware | relocations stripped
-    // Optional header, PE32+.
     h16(M, 88, 523);
     h8(M, 91, 1);                    // linker version: ours
     h32(M, 92, text_raw);
     h32(M, 96, rdata_raw);
-    h32(M, 104, 4096);               // entry point: an RVA, so `.text` starts at 0x1000
+    h32(M, 104, 4096 + S[S_MAIN]);   // entry point: an RVA
     h32(M, 108, 4096);
     h64(M, 112, 5368709120);         // image base 0x140000000
     h32(M, 120, 4096);
@@ -485,7 +1036,6 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h32(M, 196, 16);                 // 16 directories
     h32(M, 208, rdata_va);           // import directory
     h32(M, 212, 40);
-    // Section headers.
     h8(M, 328, 46);
     h8(M, 329, 116);
     h8(M, 330, 101);
@@ -508,13 +1058,11 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h32(M, 388, 1024 + text_raw);
     h32(M, 404, 3221225536);         // readable, writable: the IAT lives here
 
-    // The code.
     let mut i = 0;
     while i < code_len invariant { i >= 0 } decreases { code_len - i } {
         M[1024 + i] = C[i];
         i += 1;
     }
-    // The data: string objects, then the import machinery, then the DLL name.
     let base = 1024 + text_raw;
     let mut k = 0;
     while k < S[S_NSTR] invariant { k >= 0 } decreases { S[S_NSTR] - k } {
@@ -540,9 +1088,7 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h64(M, base + iat + 8, rdata_va + hn + 16);
     h64(M, base + iat + 16, rdata_va + hn + 28);
     // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
-    // each entry starts on an even offset: 16, 12 and 14 bytes, which is `HN_SIZE`. They are
-    // written at fixed offsets rather than chained, because chaining hid a one-byte slip and the
-    // slip is a DLL that "cannot be found".
+    // each entry starts on an even offset: 16, 12 and 14 bytes, which is `HN_SIZE`.
     h16(M, base + hn, 0);
     wstr("GetStdHandle", M, base + hn + 2);
     h16(M, base + hn + 16, 0);
@@ -551,20 +1097,22 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     wstr("ExitProcess", M, base + hn + 30);
     wstr("kernel32.dll", M, base + hn + HN_SIZE);
 
-    // Fix the displacements now that `.rdata` has an address.
+    // Fix the displacements now that `.rdata` has an address and every label has an offset.
     let mut f = 0;
     while f < S[S_NFIX] invariant { f >= 0 } decreases { S[S_NFIX] - f } {
         let kind = S[S_FIX + f * 3];
         let site = S[S_FIX + f * 3 + 1];
         let arg = S[S_FIX + f * 3 + 2];
-        let mut disp = rdata_va + iat + arg * 8;
+        let mut target = rdata_va + iat + arg * 8;
         if kind == FIX_OBJ {
-            disp = rdata_va + obj_off(src, S, arg);
+            target = rdata_va + obj_off(src, S, arg);
         }
-        // A `lea reg, [rip + disp]` counts from the end of the instruction, not from the image
-        // base: the displacement is the distance left to walk, not an address. The instruction
-        // is four bytes past the disp field, and the code starts at 4096.
-        h32(M, 1024 + site, disp - 4096 - site - 4);
+        if kind >= FIX_CALL {
+            target = 4096 + S[S_LBL + arg];
+        }
+        // The displacement counts from the end of the instruction: it is the distance left to
+        // walk, not an address, and the code begins at 4096.
+        h32(M, 1024 + site, target - 4096 - site - 4);
         f += 1;
     }
     1024 + text_raw + rdata_raw
@@ -573,7 +1121,7 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
 // ---- the compiler ---------------------------------------------------------------
 
 fn fail(S: [i64]) {
-    eprintln!("karatn: cannot parse near byte {} (check {})", S[S_POS], S[8]);
+    eprintln!("karatn: cannot parse near byte {} (check {})", S[S_POS], S[S_ERR]);
 }
 
 fn main() {
@@ -591,10 +1139,9 @@ fn main() {
     let C = zeros(262144);
     let M = zeros(2097152);
 
-    // 64, not 32: the 32 bytes at [rsp, rsp+32) belong to whatever we call, so the frame must
-    // stay clear of them. Locals live at [rbp-8] and [rbp-16]; the fifth argument slot at
-    // [rsp+32] is [rbp-32], inside the frame and never used for anything else.
-    prologue(S, C, 64);
+    emit_kput_i64(S, C);
+    S[S_MAIN] = S[S_CODE];
+    prologue(S, C, FRAME);
     getstdout(S, C);
     if !expect(src, S, "fn") {
         fail(S);

@@ -1,0 +1,13 @@
+fn main() {
+    // precedence: '*' before '+', and parentheses before both
+    let mut x = 6 * 7;
+    println!("{}", x);
+    let y = x + 100 / 4;
+    println!("{}", y);
+    x = 3 - 10;
+    println!("{}", x);
+    println!("{}", 0);
+    let z = (2 + 3) * (4 - 6);
+    println!("{}", z);
+    println!("{}", -x * 2);
+}

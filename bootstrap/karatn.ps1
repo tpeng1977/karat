@@ -39,9 +39,10 @@ Say ($LASTEXITCODE -eq 0 -and (Test-Path $karatn)) ('karat native built ' + (Spl
 $expected = @{
     'empty'   = ''
     'strings' = "hello from karatn`nno newline here`nand a tab:`there`na quote: `", a backslash: \, a nul next: `0 end.`n"
+    'expr'    = "42`n67`n-7`n0`n-10`n14`n"
 }
 
-foreach ($name in @('empty', 'strings')) {
+foreach ($name in @('empty', 'strings', 'expr')) {
     $src = Join-Path $crate "examples\$name.krt"
     $exe = Join-Path $work "$name.exe"
     $out = Join-Path $work "$name.out"
@@ -53,7 +54,7 @@ foreach ($name in @('empty', 'strings')) {
     $machine = [BitConverter]::ToUInt16($img, 0x44)
     $entry = [BitConverter]::ToUInt32($img, 0x58 + 16)
     $subsys = [BitConverter]::ToUInt16($img, 0x58 + 68)
-    Say ($isPe -and $machine -eq 0x8664 -and $entry -eq 0x1000 -and $subsys -eq 3) ("$name.krt → $($img.Length) B PE32+ (.text at 0x$($entry.ToString('x')), console)")
+    Say ($isPe -and $machine -eq 0x8664 -and $entry -ge 0x1000 -and $entry -lt 0x2000 -and $subsys -eq 3) ("$name.krt → $($img.Length) B PE32+ (.text at 0x$($entry.ToString('x')), console)")
 
     $r = Start-Process $exe -RedirectStandardOutput $out -PassThru -NoNewWindow
     $r.WaitForExit()
@@ -68,15 +69,15 @@ foreach ($name in @('empty', 'strings')) {
 
 # 4. Refusal. The compiler says which check refused it and writes no image.
 $badSrc = Join-Path $work 'bad.krt'
-Set-Content -Path $badSrc -Value "fn main() { let x = 1; }" -NoNewline -Encoding utf8
+Set-Content -Path $badSrc -Value "fn main() { while 1 { } }" -NoNewline -Encoding utf8
 $badExe = Join-Path $work 'bad.exe'
 $badErr = Join-Path $work 'bad.err'
 $p = Start-Process $karatn -ArgumentList $badSrc -RedirectStandardOutput $badExe -RedirectStandardError $badErr -PassThru -NoNewWindow
 $p.WaitForExit()
 $said = (Get-Content $badErr -Raw).Trim()
 $empty = (Get-Item $badExe).Length -eq 0
-Say ($said -like 'karatn: cannot parse*' -and $empty) ("refused `let`, wrote no image: `"$said`"")
+Say ($said -like 'karatn: cannot parse*' -and $empty) ("refused ``while``, wrote no image: `"$said`"")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 5/5'
+Write-Host 'karatn: 6/6'

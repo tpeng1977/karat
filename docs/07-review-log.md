@@ -1034,3 +1034,14 @@ Two decisions this pass would defend in review:
 What this pass does not do is make `karatn` compile `karatn`. It has no lexer, no expression
 grammar, no names, no control flow and no calls; the next stage adds them **to `karatn`**, in
 Karat, and the Rust backend stops gaining features at this point.
+### Pass 37 — the first real compiler written in Karat, and what it still refuses
+
+| id | where | what | disposition |
+|---|---|---|---|
+| R37-01 | `bootstrap/karatn` | The accepted language is printed at the top of `main.krt` as a grammar, not described in prose. A reader can diff the grammar against the parser. | kept |
+| R37-02 | `12 § 8.10` | The entry point stopped being `0x1000`: one runtime routine is emitted in front of `main`, so the gate asserts the entry lies inside `.text` rather than at its start. | fixed |
+| R37-03 | `bootstrap/karatn` | Fixups carry a kind, and `CALL`/`JMP`/`Jcc` resolve through a label table after emission. This is the mechanism control flow needs; the number printer is its first user, which is why it exists before `if`. | kept |
+| R37-04 | `bootstrap/karatn` | Locals moved from `rbp-8` to `rbp-(128+8*i)`. The v0.14 layout put them inside the shadow space and the first `WriteFile` erased them; that bug cannot come back while the base is a constant larger than 32. | fixed |
+
+Not done, and said so in the changelog: no branches, no loops, no calls from user code, no
+arrays, no `str` values — so `karatn` cannot compile `karatn` yet.

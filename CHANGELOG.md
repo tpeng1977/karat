@@ -5,6 +5,45 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
+## v0.15 — karatn learns expressions
+
+`bootstrap/karatn` is the compiler written in Karat that emits x86-64 and a PE32+ image with no C
+and no `cc` (v0.14: string literals only). This delivery gives it variables and arithmetic, which
+is what any real program — including itself — starts with. The language it accepts is now:
+
+```text
+stmt := ("let" "mut"?) name "=" expr ";"
+      | name "=" expr ";"
+      | ("print" | "println") "!" "(" ( str | "{}" "," expr ) ")" ";"
+expr := term (("+" | "-") term)*
+term := prim (("*" | "/") prim)*
+prim := number | name | "(" expr ")" | "-" prim
+```
+
+- **A symbol table in the state array.** Names are stored as source ranges and compared byte by
+  byte; a name resolves to a frame slot, and every local lives at `rbp - (128 + 8*slot)`, above
+  the shadow space this time.
+- **A spill slot per nesting level.** `a + b` evaluates the left side, parks it in the frame,
+  evaluates the right side into `rax`, moves it to `rdx` (or `rcx` for `imul`/`idiv`), reloads the
+  left side, and applies the operator. The frame is a fixed 1024 bytes, so the slot is a number
+  the compiler computes without a stack.
+- **`kput_i64`, emitted once.** `println!("{}", x)` needs a decimal printer at run time: fifteen
+  instructions that divide by ten, build digits backwards into a 24-byte frame buffer, and finish
+  with a single `WriteFile`. It is emitted at the front of `.text`, so the entry point is
+  `0x1000 + S[S_MAIN]` rather than a fixed `0x1000` — the gate now checks the entry is inside
+  `.text` instead of at its start.
+- **Two more fixup kinds.** `call rel32`, `jmp rel32` and `jcc rel32` are patched from a label
+  table after every function has been emitted, so a call may name a label that does not exist yet.
+  The number printer is the first user of that, and control flow will be the second.
+
+`bootstrap/karatn.ps1` is now 6/6: `empty`, `strings`, and `expr` (precedence, parentheses,
+unary minus, division, reassignment) print byte for byte what they should, and `while` is still
+refused with a check number and no image. `karat check` on 20 crates stays 0/0, `tests/native.ps1`
+17/17, `tests/run.ps1` 6/6.
+
+What this does not do yet: branches, loops, functions other than `main`, calls, arrays, and
+`str` values. `karatn` still cannot compile `karatn`; that is the next delivery, and it needs
+exactly those four things.
 ## v0.14 (this repository state)
 
 **A compiler for Karat, written in Karat, and the byte channel it needed**
