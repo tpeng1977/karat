@@ -234,11 +234,11 @@ the operations § 8 could not prove) and a formatter.
     full chunk count is launched as one grid first, and a grid the driver refuses is retried at
     `CL_DEVICE_MAX_WORK_ITEM_SIZES` with the kernel's stride covering the rest.
 
-## 7. Stages 0 and 1 of self-hosting: a lexer and an item grammar written in Karat
+## 7. Stages 0, 1 and 2 of self-hosting: a lexer, an item grammar and a statement grammar
 
-`bootstrap/lexer/src/main.krt` (376 lines) is the first compiler stage that is Karat source
+`bootstrap/lexer/src/main.krt` (385 lines) is the first compiler stage that is Karat source
 rather than Rust. `karat build bootstrap/lexer` turns it into `bootstrap/lexer/target/c/lexer.exe`
-(271 KB), and that executable reads a `.krt` file and prints the same census `karat tokens`
+(283 KB), and that executable reads a `.krt` file and prints the same census `karat tokens`
 prints:
 
 ```
@@ -249,7 +249,7 @@ examples/gui-demo/src/main.krt: 113 line(s), lexed in 1 ms
 
 **The gate is a differential test, not a smoke test.** `pwsh bootstrap/diff.ps1` builds the
 crate, runs both front ends over every `.krt` file under `examples/`, `vendor/` and `bootstrap/`,
-and requires the two census lines to be equal — 19 files, 18,250 tokens, 0 mismatches. If the
+and requires the two census lines to be equal — 20 files, 22,282 tokens, 0 mismatches. If the
 Karat lexer and the Rust lexer ever disagree, that script exits 1 and names the file.
 
 | source | tokens | idents | ints | floats | strings | punct |
@@ -302,8 +302,8 @@ $ bootstrap/lexer/target/c/lexer.exe --shape bootstrap/lexer/src/main.krt   # sa
 ```
 
 `pwsh bootstrap/shape.ps1` is the gate: it builds the crate with `karat build`, runs both front
-ends over the same 19 files, and requires the two censuses to be equal line for line — **143
-items across 19 files, 0 mismatches**, with 1 declaration form (`enum`/`trait`/`extern`/
+ends over the same 20 files, and requires the two censuses to be equal line for line — **146
+items across 20 files, 0 mismatches**, with 1 declaration form (`enum`/`trait`/`extern`/
 `macro_rules!`) counted outside the census because neither side lowers it yet. A disagreement
 prints the file, the first differing line, and both versions of it.
 
@@ -325,12 +325,58 @@ Two language facts came out of writing it, both now in the toolchain:
    be made to agree on a file containing `—` until the interpreter was fixed rather than the
    test.
 
-**What this does not prove.** A lexer and an item grammar are the smallest stages that can be
-self-hosted; the parser proper needs `enum` and generics lowered, the checker needs a symbol
-table and `Vec<..>`-shaped storage, and `cgen` has neither (`§ 6`, `§ 8.8`). "Karat compiles
-Karat" is true today through *items*, and stops at item bodies. The next step is `enum` lowering
-in `cgen.rs`; until then `bootstrap/` is the honest measure of the gap, not a claim that the gap
-is closed.
+### 7.2 Stage 2: the statement grammar, and the census that proves two parsers walked one tree
+
+`bootstrap/lexer/src/census.krt` (751 lines) walks the *statements* inside every function body
+and prints what the Rust AST walk produces, per function:
+
+```
+fn route 142 11 0 5 0 0 0 0 5 0 1 5
+```
+
+— `fn name line stmts lets ifs whiles fors loops matches returns blocks assigns exprs`, then
+`stmts <total>` for the file. `karat census <file>` is the Rust side; `pwsh
+bootstrap/census.ps1` is the gate: **20 files, 158 functions, 1,602 statements counted the same
+way, 0 mismatches**, with `bootstrap/lexer`'s own three stages counted as three more functions
+than stage 1 could see.
+
+Why counts and not an AST dump: the language cannot *hold* a tree — no `enum`, no arrays of
+structs in the `c` backend (`§ 4`, `§ 6`) — but it can walk one. Two parsers that agree on the
+class-by-class statement census of every function in every file in the repository have walked
+the same tree; a disagreement names the function and the class that moved.
+
+The grammar this stage has to get right, all of it exercised by the diff:
+
+- **`else` is a statement in this AST.** `else if` is one more `Stmt::If`; `else { .. }` is a
+  `Stmt::Block`, so the block *is* a statement and its contents are separate ones. A census
+  that counts `else` branches as part of the `if` is off by one per branch.
+- **A `match` arm's block is not a statement.** Its inner statements are. `else { }` is the
+  other way round, and both are counted the way the tree is shaped rather than the way the
+  source reads.
+- **`while c invariant { .. } decreases { .. } { .. }`** puts a brace before the body. The head
+  scan therefore stops for a clause keyword, and `clauses()` consumes each `keyword { .. }`
+  pair. Stopping only at `{` reads the `invariant` as the body.
+- **A contract clause precedes a function's body** — `fn f() -> T req { .. } ens { .. } { .. }` —
+  so the same rule applies one level up, which is how the first version of this stage counted
+  every function with an `ens` as a one-statement body.
+- **A parameter named `req` is not a `req` clause.** `if req.bad != 0 { .. }` broke the stage
+  until the head scan looked at the *next* token: a clause keyword is one followed by a brace
+  (`peek_p("{")`). This is the kind of bug a differential test finds and a smoke test does not.
+- **`a[i] = v` is a statement and `a[i] == v` is an expression**, and the lexer makes `==` one
+  token, so a bare `=`/`+=`/… at depth 0 is exactly the `Stmt::Assign` / `Stmt::Expr` line.
+
+Expressions are not descended into, on either side: a closure body, an `if` in expression
+position, a `match` inside a `let` are one expression each. That is where stage 2 stops, and it
+is stated in both files rather than implied.
+
+**What this does not prove.** The compiler is not written in Karat. Three of its stages are —
+lexer, item grammar, statement grammar — and all three are gated on the repository's own source:
+22,282 tokens, 146 items, 1,602 statements, 0 mismatches on each. The rest is Rust, and stays
+Rust until `cgen` can lower `enum` and hold an array of structs: expression trees, the
+obligation checker and the `c` emitter all need a representation this backend does not have
+(`§ 6`, `§ 8.8`). "Karat compiles Karat" is true today through *statements*, and stops at
+expressions. The next step is `enum` lowering in `cgen.rs`; until then `bootstrap/` is the
+honest measure of the gap, not a claim that the gap is closed.
 
 ## 8. Proving the overflow away instead of checking for it
 

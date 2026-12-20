@@ -842,6 +842,32 @@ is the claim, and `bootstrap/shape.ps1` is what checks it.
 
 ---
 
+## Pass 31 — the statement grammar, and four bugs a second parser finds
+
+Stage 2 is the first stage that has to *read* function bodies rather than skip them, so it is the
+first one that can disagree with the Rust parser about what a statement is. It did, four times,
+and every one of the four is a fact about the language that only shows up once someone else parses
+it.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R31-01 | `census.krt`, constants | `census.krt` re-declared the token-kind constants (`K_EOF`, `K_PUNCT`, …) that `shape.krt` already defines. One crate is one flat namespace, so the C side got two definitions of `C_K_PUNCT` and `cgen` said "this is a bug in the backend" | **fixed**: the constants are shared, not repeated. A crate's files see each other; `Manifest::sources` means one namespace |
+| R31-02 | `census.krt`, `head()` | A `while` head can be followed by `invariant { .. } decreases { .. }` before the body, and a `fn` head by `req { .. } ens { .. }`. Stopping the head scan only at `{` swallowed the `ens` block as the body: every function with a contract counted one statement | **fixed**: the head stops for a clause keyword and `clauses()` consumes each `keyword { .. }` pair. This is `12 § 7.2`'s second bullet, and it is a *grammar* fact the Rust side had and the Karat side did not |
+| R31-03 | `census.krt`, `head()` | A parameter named `req` (`if req.bad != 0 {`) was read as a `req { }` clause, because a clause keyword and an identifier are the same token until you look at the next one | **fixed**: `peek_p("{")` — a clause keyword is one followed by a brace. One token of lookahead, saved and restored, is the whole difference between a grammar and a lexer |
+| R31-04 | `bootstrap/census.ps1` | Nothing compared two parsers past item bodies, so "Karat parses Karat" stopped being measurable exactly where it got interesting | **added**: the sixth gate. 20 files, 158 functions, 1,602 statements, class by class, 0 mismatches; the five files both sides skip are printed by name, not hidden |
+
+Two of the four (R31-02, R31-03) are grammar facts the Rust parser had encoded implicitly, in the
+shape of its recursive descent, and that the Karat parser had to discover by disagreeing. That is
+the value of a differential gate over a smoke test: `census.krt` ran, exited 0, and was wrong.
+
+What this pass does *not* claim: that Karat parses Karat. The census stops at expressions —
+closures, `if` in expression position and `match` inside `let` are one expression each on both
+sides — because the backend cannot lower `enum` or hold an array of structs (`12 § 6`, `§ 8.8`).
+"Two parsers agree on every statement of every function in this repository" is the claim, and
+`bootstrap/census.ps1` is what checks it.
+
+---
+
 ## What the twenty-one passes did not fix
 
 Honesty about a review requires saying what it did not reach:

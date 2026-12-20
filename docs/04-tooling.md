@@ -25,6 +25,11 @@ karat shape <file>                                  the Rust front end's item ce
                                                     `items <n>` — the oracle `bootstrap/shape.ps1`
                                                     diffs against the Karat-written stage 1
                                                     (`12 § 7.1`)
+karat census <file>                                 the Rust front end's statement census: one
+                                                    line per function, 11 class counts, then
+                                                    `stmts <n>` — the oracle
+                                                    `bootstrap/census.ps1` diffs against the
+                                                    Karat-written stage 2 (`12 § 7.2`)
 karat run [path] [--time] [--ast] [--frames N] [--shot DIR] [--every N]
                                                     parse and evaluate (today: an evaluator,
                                                     not codegen; `11` is the contract)

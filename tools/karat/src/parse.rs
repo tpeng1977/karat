@@ -1053,3 +1053,99 @@ impl Parser {
         }
     }
 }
+
+/// A statement census: one count per statement class, filled by walking a `Block`. It is what
+/// `karat census <file>` prints, and what `bootstrap/lexer --census` must reproduce: stage 2 of
+/// self-hosting is a statement grammar, and the only honest way to compare two of them without
+/// sharing an AST is to compare what they *found*, class by class (`12 § 7.2`).
+///
+/// Expressions are not descended into on either side. A closure's body, an `if` in expression
+/// position, a `match` inside a `let` — all of them are one expression to this census, because
+/// both sides skip expressions wholesale rather than tag them.
+#[derive(Default)]
+pub struct StC {
+    pub stmts: usize,
+    pub lets: usize,
+    pub ifs: usize,
+    pub whiles: usize,
+    pub fors: usize,
+    pub loops: usize,
+    pub matches: usize,
+    pub returns: usize,
+    pub blocks: usize,
+    pub assigns: usize,
+    pub exprs: usize,
+}
+
+impl StC {
+    pub fn block(&mut self, b: &Block) {
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+    }
+
+    /// One `Stmt` node. `Stmt::If`'s `else` arm is a statement in this AST, so an `else if`
+    /// chain is one `if` per link and a plain `else { }` is one block — counted the way the
+    /// tree is shaped, not the way the source reads.
+    pub fn stmt(&mut self, s: &Stmt) {
+        self.stmts += 1;
+        match s {
+            Stmt::Let(..) => self.lets += 1,
+            Stmt::Assign(..) => self.assigns += 1,
+            Stmt::Expr(..) => self.exprs += 1,
+            Stmt::Block(b) => {
+                self.blocks += 1;
+                self.block(b);
+            }
+            Stmt::If(_, t, e) => {
+                self.ifs += 1;
+                self.block(t);
+                if let Some(x) = e {
+                    self.stmt(x);
+                }
+            }
+            Stmt::While(_, b, _) => {
+                self.whiles += 1;
+                self.block(b);
+            }
+            Stmt::Loop(b, _) => {
+                self.loops += 1;
+                self.block(b);
+            }
+            Stmt::For(_, _, b) => {
+                self.fors += 1;
+                self.block(b);
+            }
+            Stmt::Return(_) => self.returns += 1,
+            Stmt::Break | Stmt::Continue => {}
+            // Arm blocks are `Block`s reached from a statement, not statements: their *inner*
+            // statements count, the block itself does not. `else { }` is the other way round.
+            Stmt::Match(_, arms) => {
+                self.matches += 1;
+                for (_, b) in arms {
+                    self.block(b);
+                }
+            }
+        }
+    }
+}
+
+/// Every function of one file — crate-level and inside `impl` blocks — in source order, with its
+/// statement census. Bodies are what stage 2 is about; a function's contracts are `check`'s.
+pub fn census_of(prog: &Program) -> Vec<(String, u32, StC)> {
+    let mut out: Vec<(String, u32, StC)> = Vec::new();
+    for f in &prog.fns {
+        let mut c = StC::default();
+        c.block(&f.body);
+        out.push((f.name.clone(), f.line, c));
+    }
+    for im in &prog.impls {
+        for f in &im.fns {
+            let mut c = StC::default();
+            c.block(&f.body);
+            out.push((f.name.clone(), f.line, c));
+        }
+    }
+    out.sort_by_key(|(_, line, _)| *line);
+    out
+}

@@ -15,14 +15,16 @@ proved — `karat run` *evaluates* a crate, and **`karat build` now produces a n
 executable**: the AST is lowered to readable C, and the system C compiler does the last mile
 (assembly, link). Both paths share one AST, so a program that runs also compiles.
 
-Self-hosting has started where it is cheapest to verify, and is gated twice. `bootstrap/lexer` is
-written in Karat; `karat build` compiles it to a native exe with two modes. Stage 0 is the lexer:
-`bootstrap/diff.ps1` requires its token census to equal `karat tokens` on every `.krt` file in the
-repository — **19 files, 18,250 tokens, 0 mismatches**. Stage 1 is the item grammar
-(`src/shape.krt`): `bootstrap/shape.ps1` requires its item census to equal `karat shape` — **19
-files, 143 items, in the same order, 0 mismatches**. That is the front end up to item *bodies*,
-not the whole compiler; `12 § 7` and `§ 7.1` say exactly how far it goes and what the parser still
-needs.
+Self-hosting has started where it is cheapest to verify, and is gated three times. `bootstrap/lexer`
+is written in Karat; `karat build` compiles it to a native exe with three modes. Stage 0 is the
+lexer: `bootstrap/diff.ps1` requires its token census to equal `karat tokens` on every `.krt` file
+in the repository — **20 files, 22,282 tokens, 0 mismatches**. Stage 1 is the item grammar
+(`src/shape.krt`): `bootstrap/shape.ps1` requires its item census to equal `karat shape` — **20
+files, 146 items, in the same order, 0 mismatches**. Stage 2 is the statement grammar
+(`src/census.krt`): `bootstrap/census.ps1` requires its statement census to equal `karat census` —
+**20 files, 158 functions, 1,602 statements, class by class, 0 mismatches**. That is the front end
+up to *expressions*, not the whole compiler; `12 § 7`, `§ 7.1` and `§ 7.2` say exactly how far it
+goes and what the parser still needs.
 
 ```
 karat new      scaffold one of 8 crate kinds
@@ -94,6 +96,7 @@ cargo run --release -- check ../../examples ../../vendor --deny-warnings
 pwsh ../../tests/run.ps1                 # every fixture must fail, exactly as specified
 pwsh ../../bootstrap/diff.ps1            # the Karat-written lexer and the Rust front end agree
 pwsh ../../bootstrap/shape.ps1           # … and agree on every item, in source order
+pwsh ../../bootstrap/census.ps1          # … and agree on every statement, class by class
 pwsh ../../tests/proofs.ps1 -Fuzz 60     # the deleted overflow checks, re-tested by -ftrapv
 cargo run --release -- build ../../examples/cli-demo --run
 cargo run --release -- run   ../../examples/cli-demo --time
@@ -163,10 +166,10 @@ are still checked slices with no bodies.
 - No claim that `examples/` build for real hardware. `hello-os` and `gpu-kernel` are refused by
   `karat build` at the first construct the backend cannot lower, with a `file:line`.
 - The trust report is a measurement of source, not a theorem about a binary.
-- Karat does not compile itself yet — only its front end, through items. `bootstrap/lexer` is real
-  and gated (lexer and item grammar, 0 mismatches on both censuses), but a self-hosted parser
-  needs `enum` lowering in `cgen.rs`, and a self-hosted checker needs a symbol table. `12 § 7`
-  and `§ 7.1` are the honest scoreboard.
+- Karat does not compile itself yet — only its front end, through statements. `bootstrap/lexer` is
+  real and gated (lexer, item grammar, statement grammar, 0 mismatches on all three censuses), but
+  the rest of the parser needs `enum` lowering in `cgen.rs`, and a self-hosted checker needs a
+  symbol table. `12 § 7`, `§ 7.1` and `§ 7.2` are the honest scoreboard.
 
 Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, and
 `AGENTS.md` for the rules that keep the claims from drifting.

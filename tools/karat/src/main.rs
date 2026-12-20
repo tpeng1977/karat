@@ -27,6 +27,7 @@ karat — systems language toolchain (v0.3: front end, inventory, trust report, 
   karat run [path] [--frames N] [--shot DIR] [--every N] [--ast] [--time]
   karat prove [path..] [--json]
   karat trust [path] [--json]
+  karat census <file.krt>
   karat shape <file.krt>
   karat target list
   karat build [path] [--emit c] [--out FILE] [--cc PATH] [--run]
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
         "build" => cmd_build(&paths, &flags),
         "tokens" => cmd_tokens(&paths),
         "shape" => cmd_shape(&paths),
+        "census" => cmd_census(&paths),
         "fmt" | "doc" | "tree" | "add" | "remove" | "diff" | "vendor" | "publish" => {
             eprintln!("error[E-0001]: `{cmd}` is not in v0.1 (M1/M5)");
             ExitCode::from(3)
@@ -928,6 +930,59 @@ fn cmd_shape(paths: &[String]) -> ExitCode {
                 println!("{} {} {}", it.kind, it.name, it.line);
             }
             println!("items {}", items.len());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            println!("error: {}:{}: {}", path, e.line, e.msg);
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `karat census <file.krt>` — the statement census of one file, one line per function:
+/// `fn name line stmts lets ifs whiles fors loops matches returns blocks assigns exprs`.
+///
+/// This is the oracle for stage 2 of self-hosting (`12 § 7.2`): `bootstrap/lexer --census`
+/// builds the same numbers from a statement grammar written in Karat, and
+/// `bootstrap/census.ps1` diffs the two on every `.krt` file in the repository. Two parsers
+/// that disagree about *what statements a function contains* disagree about the language; the
+/// per-class counts are the smallest fingerprint that still proves they walked the same tree.
+fn cmd_census(paths: &[String]) -> ExitCode {
+    let Some(path) = paths.first() else {
+        eprintln!("error: `karat census <file.krt>` needs one file");
+        return ExitCode::from(4);
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: cannot read {}: {e}", path);
+            return ExitCode::from(1);
+        }
+    };
+    match parse::parse_program(&text) {
+        Ok(prog) => {
+            let rows = parse::census_of(&prog);
+            let mut total = 0;
+            for (name, line, c) in &rows {
+                total += c.stmts;
+                println!(
+                    "fn {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    name,
+                    line,
+                    c.stmts,
+                    c.lets,
+                    c.ifs,
+                    c.whiles,
+                    c.fors,
+                    c.loops,
+                    c.matches,
+                    c.returns,
+                    c.blocks,
+                    c.assigns,
+                    c.exprs
+                );
+            }
+            println!("stmts {}", total);
             ExitCode::SUCCESS
         }
         Err(e) => {

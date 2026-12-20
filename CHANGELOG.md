@@ -5,7 +5,33 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.9 (this repository state)
+## v0.10 (this repository state)
+
+**Stage 2 of self-hosting: the statement grammar, and the four bugs it found**
+
+- **`bootstrap/lexer/src/census.krt` (751 lines) — the statement grammar, in Karat.** The third
+  stage after the lexer and the item grammar: it reads the *bodies* stage 1 skipped and prints
+  what the Rust AST walk produces, per function — `fn name line stmts lets ifs whiles fors loops
+  matches returns blocks assigns exprs`, then `stmts <total>`. Same crate, so the one exe gains a
+  third mode, `--census <file>`. The crate is now 3 files / 1,626 lines / 58 functions / 45 goals;
+  `karat build` reports 64 proved / 108 kept.
+- **`karat census <file>` is the Rust side of that diff** — `StC` plus `census_of(&Program)` in
+  `parse.rs`, a `cmd_census` in `main.rs` — and `bootstrap/census.ps1` is the sixth gate: **20
+  files, 158 functions, 1,602 statements counted the same way, 0 mismatches**.
+- **Four bugs, all found by the second parser.** Constants re-declared across one crate's files
+  (one namespace, so the C side saw two `C_K_PUNCT`); a `while`/`fn` head scan that stopped only at
+  `{` and therefore took an `ens { .. }` block for the body; a parameter named `req` read as a
+  `req { .. }` clause until `peek_p("{")` looked one token ahead; and a `println!` with one `{}`
+  too few, which showed up as two lines that looked identical and compared unequal. `12 § 7.2` and
+  `07`'s Pass 31 record them; two of the four are *grammar* facts the Rust recursive descent had
+  encoded implicitly.
+- **What is still not self-hosted, stated as a number.** The census stops at expressions: a
+  closure body, an `if` in expression position and a `match` inside a `let` are one expression
+  each, on both sides. The rest of the parser needs `enum` lowering in `cgen.rs` and a symbol
+  table for the checker (`12 § 6`, `§ 8.8`). `karat` still compiles itself through *statements*,
+  not in full, and the three gates are the measure of the gap.
+
+## v0.9
 
 **Stage 1 of self-hosting, `substr`, and `len(str)` becomes bytes for real**
 
@@ -87,7 +113,7 @@ about the language; the language's own stability rules are `04 § 2` (editions) 
   6 crates** (`physics` and `raytracer` are skipped as refused, which is a row the gate prints).
   `tools/karat` is 9,521 lines, 10 files, 0 dependencies.
 
-## v0.7 (this repository state)
+## v0.7 (previous delivery)
 
 **The name: Cairn → Karat, `.cai` → `.krt`, and everything derived from either**
 

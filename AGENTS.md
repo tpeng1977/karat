@@ -66,10 +66,12 @@ vendor/cli/            arguments, padded rows, rules, scientific notation: real 
 vendor/core/ net/ ui/  item names the OS, service and window crates check against; no bodies (`09 § 10`)
 bootstrap/             compiler stages written in Karat and compiled by `karat build`
 bootstrap/lexer/       the front end written in Karat: two stages, one crate, one exe
-  src/main.krt         stage 0: a lexer whose census is diffed against `karat tokens` (376 lines)
+  src/main.krt         stage 0: a lexer whose census is diffed against `karat tokens` (385 lines)
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
-bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 19 files, 0 mismatches
-bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 143 items, 0 mismatches
+  src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 20 files, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 146 items, 0 mismatches
+bootstrap/census.ps1   the statement diff: 158 functions, 1,602 statements, 0 mismatches
 tests/                 negative-path fixtures: crates that must fail, with expected codes and lines
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
@@ -122,6 +124,8 @@ cargo run --release -- build ../../bootstrap/lexer            # -> bootstrap/lex
 pwsh ../../bootstrap/diff.ps1          # both front ends agree on every token of every .krt file
 cargo run --release -- shape ../../bootstrap/lexer/src/main.krt   # the item census (12 § 7.1)
 pwsh ../../bootstrap/shape.ps1         # both front ends agree on every item, in source order
+cargo run --release -- census ../../bootstrap/lexer/src/main.krt  # statement census (12 § 7.2)
+pwsh ../../bootstrap/census.ps1        # both front ends agree on every statement, class by class
 
 # audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
 pwsh ../../tests/proofs.ps1 -Fuzz 60
@@ -143,10 +147,12 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All five gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All six gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
-front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` must report 0
+front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` and
+`bootstrap/census.ps1` must report 0 mismatches for the same reason one level up — items, then
+the statements inside every function — and `bootstrap/shape.ps1` must report 0
 mismatches, because it is the only check that they agree on what an *item* is — where it starts,
 what it is called, and in what order items appear; and `tests/proofs.ps1` must report 0
 failures, because it is the only check that the overflow checks `docs/12 § 8` *deleted* were not
@@ -180,11 +186,14 @@ loop with hand-written overflow guards, 331 ms for `rustc -O` and 314 ms for `gc
 `build examples/gui-demo` exits 3 with `E-0001` and the
 `ui` help line; `build bootstrap/lexer` exits 0 and writes a 271 KB `target/c/lexer.exe` in
 ~2 s (two source files, 35 functions, 27 goals) with 44 proved / 63 kept and no indexing,
-`bootstrap/diff.ps1` reports 19 files / 18,250 tokens / 0 mismatches against `karat tokens`
+`bootstrap/diff.ps1` reports 20 files / 22,282 tokens / 0 mismatches against `karat tokens`
 (1 ms to lex a 113-line file; ~47 ms per process run, ~109 ms for `karat tokens` on the same
-file in the same 200-run loop), and `bootstrap/shape.ps1` reports 19 files / 143 items in the
+file in the same 200-run loop), and `bootstrap/shape.ps1` reports 20 files / 146 items in the
 same order on both sides / 0 mismatches, with 1 `enum`/`trait`/`extern`/`macro_rules!` form
-outside the census because neither front end lowers it yet (`docs/12 § 7.1`); `tests/proofs.ps1 -Fuzz
+outside the census because neither front end lowers it yet (`docs/12 § 7.1`); `bootstrap/census.ps1`
+reports 20 files / 158 functions / 1,602 statements counted the same way by two parsers, 0
+mismatches (`docs/12 § 7.2`), and building the three-stage crate gives 3 files / 58 functions /
+45 goals with 64 proved / 108 kept; `tests/proofs.ps1 -Fuzz
 60` reports 137 comparisons / 0 failures (117 at `-Fuzz 40`); `build examples/compute` exits 0
 with 22 proved / 18 kept and its binary prints `116390` from `mandel_chunk`, from 32 chunks and
 from the RTX 3060, then `agree`, while `run examples/physics` closes the figure-eight orbit with
@@ -257,7 +266,7 @@ the two is wrong — say which in your change.
 
 ## Reviewing these documents
 
-`docs/07-review-log.md` is the record of twenty-nine review passes (twenty-one at twenty
+`docs/07-review-log.md` is the record of thirty-one review passes (twenty-one at twenty
 comments, then one per delivery). It is
 not a museum: if you disagree with a `kept` item, reopen it there with a new entry rather
 than silently changing the text. When you change a document, the log gets a line, and any

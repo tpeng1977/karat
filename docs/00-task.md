@@ -44,9 +44,10 @@ measurement wins.
 | gates | 4: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `tests/proofs.ps1` | `AGENTS.md`; `12 § 8.6` |
 | elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv` | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
 | documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,102 lines |
-| Karat-written compiler code | 866 lines in two stages in one crate (`bootstrap/lexer`): `main.krt` 376 lines, lexer, 17 functions; `shape.krt` 490 lines, item grammar, 18 functions; 35 functions, 27 goals; compiled by `karat build` into a 271 KB native exe | measured: `karat check bootstrap/lexer`; `12 § 7` |
-| Karat-written front end, token census | matches `karat tokens` on all 19 `.krt` files, 18,250 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
-| Karat-written front end, item census | matches `karat shape` on 19 `.krt` files, 143 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
+| Karat-written compiler code | 1,626 lines in three stages in one crate (`bootstrap/lexer`): `main.krt` 385 lines, lexer, 17 functions; `shape.krt` 490 lines, item grammar, 18 functions; `census.krt` 751 lines, statement grammar, 23 functions; 58 functions, 45 goals; compiled by `karat build` into a 283 KB native exe | measured: `karat check bootstrap/lexer`; `12 § 7` |
+| Karat-written front end, token census | matches `karat tokens` on all 20 `.krt` files, 22,282 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, item census | matches `karat shape` on 20 `.krt` files, 146 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
+| Karat-written front end, statement census | matches `karat census` on 20 `.krt` files, 158 functions, 1,602 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
 
 ## Why a fourth language
 

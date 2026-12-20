@@ -358,6 +358,15 @@ fn main() {
         shape(read_file(second));
         return;
     }
+    // Stage 2 (`census.krt`): the statement census of every function body.
+    if str_eq(first, "--census") {
+        if given < 2 {
+            println!("usage: lexer --census <file.krt>");
+            return;
+        }
+        census(read_file(second));
+        return;
+    }
     let src = read_file(first);
     let mut c = Census::new();
     let t = now_ms();

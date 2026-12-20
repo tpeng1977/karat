@@ -1,0 +1,751 @@
+//! census: stage 2 of self-hosting — the statement grammar, written in Karat.
+//!
+//! Stage 0 counts tokens (`main.krt`). Stage 1 finds items (`shape.krt`). This stage walks the
+//! *statements* inside every function body and prints the same per-function census the Rust
+//! front end's AST produces: `fn <name> <line> <stmts> <lets> <ifs> <whiles> <fors> <loops>
+//! <matches> <returns> <blocks> <assigns> <exprs>`, then `stmts <total>`.
+//!
+//! `bootstrap/census.ps1` diffs it against `karat census` on every `.krt` file in the
+//! repository. Two parsers agreeing on that vector for every function in 19 files is the
+//! strongest claim this project can make without an AST it can store: Karat does not have
+//! arrays of structs or `enum`s in the `c` backend yet (`12 § 4`, `§ 6`), so an AST is not
+//! representable — but *counting* what a tree would contain is.
+//!
+//! **Expressions are not descended into, on either side.** A closure body, an `if` in
+//! expression position, a `match` inside a `let`: one expression each. That is a deliberate
+//! line, not an oversight — it is what makes the two sides comparable without sharing a tree,
+//! and it is where this stage stops.
+//!
+//! The scanner below is `shape.krt`'s, repeated rather than shared: the language has no traits
+//! and no generics, so two front-end stages that need a cursor own one each. That duplication
+//! is the price of `12 § 4`, and it is cheaper than a macro system the backend cannot lower.
+
+// The five token kinds are `shape.krt`'s constants: one crate is one flat namespace, so a
+// second stage reuses them instead of defining a second `K_EOF` (`karat build` refuses the
+// duplicate, which is how this line got written).
+
+/// A cursor plus the eleven counters a function's body contributes to.
+struct Walk {
+    s: str,
+    i: i64,
+    start: i64,
+    at_line: i64,
+    kind: i64,
+    lines: i64,
+    /// Per function, reset before its body.
+    stmts: i64,
+    lets: i64,
+    ifs: i64,
+    whiles: i64,
+    fors: i64,
+    loops: i64,
+    matches: i64,
+    returns: i64,
+    blocks: i64,
+    assigns: i64,
+    exprs: i64,
+    /// Across the file.
+    total: i64,
+}
+
+impl Walk {
+    fn new(s: str) -> Walk {
+        Walk {
+            s: s,
+            i: 0,
+            start: 0,
+            at_line: 1,
+            kind: K_EOF,
+            lines: 1,
+            stmts: 0,
+            lets: 0,
+            ifs: 0,
+            whiles: 0,
+            fors: 0,
+            loops: 0,
+            matches: 0,
+            returns: 0,
+            blocks: 0,
+            assigns: 0,
+            exprs: 0,
+            total: 0,
+        }
+    }
+
+    fn zero(&mut self) {
+        self.stmts = 0;
+        self.lets = 0;
+        self.ifs = 0;
+        self.whiles = 0;
+        self.fors = 0;
+        self.loops = 0;
+        self.matches = 0;
+        self.returns = 0;
+        self.blocks = 0;
+        self.assigns = 0;
+        self.exprs = 0;
+    }
+
+    fn text(&self) -> str {
+        substr(self.s, self.start, self.i)
+    }
+
+    fn is(&self, w: str) -> bool {
+        if self.kind != K_IDENT {
+            return false;
+        }
+        eq_range(self.s, self.start, self.i, w)
+    }
+
+    fn is_p(&self, p: str) -> bool {
+        if self.kind != K_PUNCT {
+            return false;
+        }
+        eq_range(self.s, self.start, self.i, p)
+    }
+
+    fn at_eof(&self) -> bool {
+        self.kind == K_EOF
+    }
+
+    /// Is the token *after* this one `p`? A `req { .. }` clause and a parameter named `req` in
+    /// `if req.bad != 0 { .. }` differ only in the next token, and the head scan has to tell
+    /// them apart before it decides where the condition ends.
+    fn peek_p(&mut self, p: str) -> bool {
+        let si = self.i;
+        let ss = self.start;
+        let sl = self.at_line;
+        let sk = self.kind;
+        let sln = self.lines;
+        self.advance();
+        let r = self.is_p(p);
+        self.i = si;
+        self.start = ss;
+        self.at_line = sl;
+        self.kind = sk;
+        self.lines = sln;
+        r
+    }
+
+    fn advance(&mut self) {
+        let n = len(self.s);
+        let mut go = true;
+        while go
+            invariant { self.i >= 0 }
+            decreases { n + 1 - self.i }
+        {
+            go = false;
+            if self.i >= n {
+                self.kind = K_EOF;
+                self.start = n;
+                self.i = n;
+                self.at_line = self.lines;
+                return;
+            }
+            let b = at(self.s, self.i);
+            if is_space(b) {
+                if b == 10 {
+                    self.lines += 1;
+                }
+                self.i += 1;
+                go = true;
+            } else if b == 47 && at(self.s, self.i + 1) == 47 {
+                while self.i < n && at(self.s, self.i) != 10
+                    invariant { self.i >= 0 }
+                    decreases { n + 1 - self.i }
+                {
+                    self.i += 1;
+                }
+                go = true;
+            } else if b == 47 && at(self.s, self.i + 1) == 42 {
+                let r = skip_block(self.s, self.i);
+                self.i = r.end;
+                self.lines = self.lines + r.lines;
+                go = true;
+            }
+        }
+        self.start = self.i;
+        self.at_line = self.lines;
+        let b = at(self.s, self.i);
+        if b == 34 {
+            self.kind = K_STR;
+            self.i = skip_string(self.s, self.i);
+        } else if is_digit(b) {
+            let r = skip_number(self.s, self.i);
+            if r.frac {
+                self.kind = K_FLOAT;
+            } else {
+                self.kind = K_INT;
+            }
+            self.i = r.end;
+        } else if is_alpha(b) {
+            while self.i < n && is_alnum(at(self.s, self.i))
+                invariant { self.i >= 0 }
+                decreases { n + 1 - self.i }
+            {
+                self.i += 1;
+            }
+            self.kind = K_IDENT;
+        } else if is_three(self.s, self.i) {
+            self.kind = K_PUNCT;
+            self.i += 3;
+        } else if is_two(self.s, self.i) {
+            self.kind = K_PUNCT;
+            self.i += 2;
+        } else {
+            self.kind = K_PUNCT;
+            self.i += 1;
+        }
+    }
+
+    /// One balanced `<open> .. <close>` group, starting at the opener. `>>` is two closers.
+    fn skip_balanced(&mut self, o: str, c: str) {
+        self.advance();
+        let mut depth = 1;
+        let mut guard = 0;
+        while !self.at_eof() && depth > 0 && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is_p(o) {
+                depth += 1;
+            } else if self.is_p(">>") {
+                depth -= 2;
+            } else if self.is_p(c) {
+                depth -= 1;
+            }
+            self.advance();
+            guard += 1;
+        }
+    }
+
+    /// `#[total]`, `#![safety]`: not a statement, and `[..]` may nest.
+    fn attr(&mut self) {
+        self.advance();
+        if self.is_p("!") {
+            self.advance();
+        }
+        if self.is_p("[") {
+            self.skip_balanced("[", "]");
+        }
+    }
+
+    /// A declaration with no body: enum, trait, extern, macro. Consumed whole.
+    fn skip_decl(&mut self) {
+        let mut guard = 0;
+        while !self.at_eof() && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is_p(";") {
+                self.advance();
+                return;
+            }
+            if self.is_p("{") {
+                self.skip_balanced("{", "}");
+                if self.is_p(";") {
+                    self.advance();
+                }
+                return;
+            }
+            self.advance();
+            guard += 1;
+        }
+    }
+
+    fn skip_to_semi(&mut self) {
+        let mut guard = 0;
+        while !self.at_eof() && guard < 1000000
+            invariant { guard >= 0 }
+            decreases { 1000000 - guard }
+        {
+            if self.is_p(";") {
+                self.advance();
+                return;
+            }
+            self.advance();
+            guard += 1;
+        }
+    }
+
+    // ---- skipping an expression, without parsing it ---------------------------------
+
+    /// Skip to the `;` that ends a declaration or a statement, tracking `() [] {}` so a
+    /// `;` inside a `for` head or a struct literal cannot end it. A `}` at depth 0 belongs to
+    /// the enclosing block: leave it, the block loop consumes it.
+    fn to_semi(&mut self) {
+        let mut depth = 0;
+        let mut guard = 0;
+        let mut go = true;
+        while go && !self.at_eof() && guard < 200000
+            invariant { guard >= 0 }
+            decreases { 200000 - guard }
+        {
+            if depth == 0 {
+                if self.is_p(";") {
+                    self.advance();
+                    go = false;
+                } else if self.is_p("}") {
+                    go = false;
+                } else if self.is_p("(") || self.is_p("[") || self.is_p("{") {
+                    depth += 1;
+                    self.advance();
+                } else if self.is_p(")") || self.is_p("]") {
+                    go = false;
+                } else {
+                    self.advance();
+                }
+            } else {
+                if self.is_p("(") || self.is_p("[") || self.is_p("{") {
+                    depth += 1;
+                } else if self.is_p(")") || self.is_p("]") || self.is_p("}") {
+                    depth -= 1;
+                }
+                self.advance();
+            }
+            guard += 1;
+        }
+    }
+
+    /// One expression statement or assignment: scan it, note whether a bare `=`/`+=`/… appeared
+    /// at depth 0 (that is the only difference between `Stmt::Assign` and `Stmt::Expr`), and
+    /// count it. `==` is one token, so it cannot be mistaken for `=`.
+    fn expr_stmt(&mut self) {
+        let mut depth = 0;
+        let mut assign = 0;
+        let mut guard = 0;
+        let mut go = true;
+        while go && !self.at_eof() && guard < 200000
+            invariant { guard >= 0 }
+            decreases { 200000 - guard }
+        {
+            if depth == 0 {
+                if self.is_p(";") {
+                    self.advance();
+                    go = false;
+                } else if self.is_p("=") || self.is_p("+=") || self.is_p("-=")
+                    || self.is_p("*=") || self.is_p("/=") || self.is_p("%=")
+                {
+                    assign = 1;
+                    self.advance();
+                } else if self.is_p("{") {
+                    depth += 1;
+                    self.advance();
+                } else if self.is_p("}") || self.is_p(")") || self.is_p("]") {
+                    go = false;
+                } else if self.is_p("(") || self.is_p("[") {
+                    depth += 1;
+                    self.advance();
+                } else {
+                    self.advance();
+                }
+            } else {
+                if self.is_p("(") || self.is_p("[") || self.is_p("{") {
+                    depth += 1;
+                } else if self.is_p(")") || self.is_p("]") || self.is_p("}") {
+                    depth -= 1;
+                }
+                self.advance();
+            }
+            guard += 1;
+        }
+        self.stmts += 1;
+        if assign == 1 {
+            self.assigns += 1;
+        } else {
+            self.exprs += 1;
+        }
+    }
+
+    /// Skip an `if`/`while`/`for`/`match` head: up to the `{` that starts a block **or** a
+    /// contract clause, because `while c invariant { .. } { .. }` has a brace before the body.
+    /// Inside a head, `Name { .. }` is a block, not a struct literal — the rule the Rust parser
+    /// spells `no_struct`.
+    fn head(&mut self) {
+        let mut depth = 0;
+        let mut guard = 0;
+        let mut go = true;
+        while go && !self.at_eof() && guard < 200000
+            invariant { guard >= 0 }
+            decreases { 200000 - guard }
+        {
+            if depth == 0 {
+                if self.is_p("{") {
+                    go = false;
+                } else if self.is("where") {
+                    go = false;
+                } else if self.is("invariant") && self.peek_p("{") {
+                    // A contract clause starts with a brace, and it comes *before* the body:
+                    // stopping only at `{` would take the `ens` block for the function. The
+                    // brace test is what keeps a parameter named `req` from looking like one.
+                    go = false;
+                } else if self.is("decreases") && self.peek_p("{") {
+                    go = false;
+                } else if self.is("req") && self.peek_p("{") {
+                    go = false;
+                } else if self.is("ens") && self.peek_p("{") {
+                    go = false;
+                } else if self.is("requires") && self.peek_p("{") {
+                    go = false;
+                } else if self.is("ensures") && self.peek_p("{") {
+                    go = false;
+                } else if self.is_p(";") {
+                    self.advance();
+                    go = false;
+                } else if self.is_p("}") || self.is_p(")") || self.is_p("]") {
+                    go = false;
+                } else if self.is_p("(") || self.is_p("[") {
+                    depth += 1;
+                    self.advance();
+                } else {
+                    self.advance();
+                }
+            } else {
+                if self.is_p("(") || self.is_p("[") || self.is_p("{") {
+                    depth += 1;
+                } else if self.is_p(")") || self.is_p("]") || self.is_p("}") {
+                    depth -= 1;
+                }
+                self.advance();
+            }
+            guard += 1;
+        }
+    }
+
+    /// `invariant { .. }`, `decreases { .. }`, `req { .. }`, `ens { .. }`, `where ..`: each is a
+    /// keyword and a braced expression. The expressions are `check`'s; this stage skips them.
+    fn clauses(&mut self) {
+        let mut guard = 0;
+        while guard < 1000
+            invariant { guard >= 0 }
+            decreases { 1000 - guard }
+        {
+            if self.is("invariant") || self.is("decreases") || self.is("req") || self.is("ens")
+                || self.is("requires") || self.is("ensures")
+            {
+                self.advance();
+                if self.is_p("{") {
+                    self.skip_balanced("{", "}");
+                }
+            } else if self.is("where") {
+                self.advance();
+                if self.is_p("{") {
+                    self.skip_balanced("{", "}");
+                } else {
+                    self.head();
+                }
+            } else {
+                return;
+            }
+            guard += 1;
+        }
+    }
+
+    // ---- the statement grammar ------------------------------------------------------
+
+    fn block(&mut self) {
+        if !self.is_p("{") {
+            return;
+        }
+        self.advance();
+        let mut guard = 0;
+        while !self.at_eof() && !self.is_p("}") && guard < 100000
+            invariant { guard >= 0 }
+            decreases { 100000 - guard }
+        {
+            let before = self.i;
+            self.stmt();
+            if self.i == before {
+                // Nothing consumed: a token this stage has no rule for. Step over it rather
+                // than spin — a census that stops is a census that lies about the rest.
+                self.advance();
+            }
+            guard += 1;
+        }
+        if self.is_p("}") {
+            self.advance();
+        }
+    }
+
+    fn stmt(&mut self) {
+        let mut attrs = 0;
+        while self.is_p("#") && attrs < 8
+            invariant { attrs >= 0 }
+            decreases { 8 - attrs }
+        {
+            self.attr();
+            attrs += 1;
+        }
+        if self.is("let") {
+            self.stmts += 1;
+            self.lets += 1;
+            self.advance();
+            self.to_semi();
+        } else if self.is("if") {
+            self.stmts += 1;
+            self.ifs += 1;
+            self.advance();
+            self.head();
+            self.block();
+            if self.is("else") {
+                self.advance();
+                if self.is("if") {
+                    // `else if`: a nested `Stmt::If`, so it counts as one more `if` statement.
+                    self.stmt();
+                } else {
+                    // `else { .. }`: a `Stmt::Block`, so the block *is* a statement.
+                    self.stmts += 1;
+                    self.blocks += 1;
+                    self.block();
+                }
+            }
+        } else if self.is("while") {
+            self.stmts += 1;
+            self.whiles += 1;
+            self.advance();
+            self.head();
+            self.clauses();
+            self.block();
+        } else if self.is("loop") {
+            self.stmts += 1;
+            self.loops += 1;
+            self.advance();
+            self.clauses();
+            self.block();
+        } else if self.is("for") {
+            self.stmts += 1;
+            self.fors += 1;
+            self.advance();
+            self.head();
+            self.clauses();
+            self.block();
+        } else if self.is("match") {
+            self.stmts += 1;
+            self.matches += 1;
+            self.advance();
+            self.head();
+            self.match_arms();
+        } else if self.is("return") {
+            self.stmts += 1;
+            self.returns += 1;
+            self.advance();
+            self.to_semi();
+        } else if self.is("break") || self.is("continue") {
+            self.stmts += 1;
+            self.advance();
+            if self.is_p(";") {
+                self.advance();
+            }
+        } else if self.is("unsafe") {
+            // `unsafe(reason: "..") { .. }` is a `Stmt::Block` in the Rust AST.
+            self.stmts += 1;
+            self.blocks += 1;
+            self.advance();
+            if self.is_p("(") {
+                self.skip_balanced("(", ")");
+            }
+            self.block();
+        } else if self.is_p("{") {
+            self.stmts += 1;
+            self.blocks += 1;
+            self.block();
+        } else {
+            self.expr_stmt();
+        }
+    }
+
+    /// Arms are `Pat => Block` or `Pat => expr`. An arm's block is not a statement of the
+    /// enclosing function — its *inner* statements are — which is the shape the Rust walker
+    /// counts, so this loops the block without counting one.
+    fn match_arms(&mut self) {
+        if !self.is_p("{") {
+            return;
+        }
+        self.advance();
+        let mut guard = 0;
+        while !self.at_eof() && !self.is_p("}") && guard < 10000
+            invariant { guard >= 0 }
+            decreases { 10000 - guard }
+        {
+            let before = self.i;
+            // pattern, up to `=>`
+            let mut g2 = 0;
+            while !self.at_eof() && !self.is_p("=>") && !self.is_p("}")
+                invariant { g2 >= 0 }
+                decreases { 200000 - g2 }
+            {
+                if g2 > 100000 {
+                    return;
+                }
+                self.advance();
+                g2 += 1;
+            }
+            if self.is_p("=>") {
+                self.advance();
+            }
+            if self.is_p("{") {
+                self.block();
+            } else {
+                // `Pat => expr`: one statement's worth of expression, ended by `,` or `}`.
+                self.arm_expr();
+            }
+            if self.is_p(",") {
+                self.advance();
+            }
+            if self.i == before {
+                self.advance();
+            }
+            guard += 1;
+        }
+        if self.is_p("}") {
+            self.advance();
+        }
+    }
+
+    /// The expression of a non-block match arm: up to `,` or the closing `}`.
+    fn arm_expr(&mut self) {
+        let mut depth = 0;
+        let mut guard = 0;
+        let mut go = true;
+        while go && !self.at_eof() && guard < 200000
+            invariant { guard >= 0 }
+            decreases { 200000 - guard }
+        {
+            if depth == 0 {
+                if self.is_p(",") {
+                    go = false;
+                } else if self.is_p("}") {
+                    go = false;
+                } else if self.is_p("(") || self.is_p("[") || self.is_p("{") {
+                    depth += 1;
+                    self.advance();
+                } else {
+                    self.advance();
+                }
+            } else {
+                if self.is_p("(") || self.is_p("[") || self.is_p("{") {
+                    depth += 1;
+                } else if self.is_p(")") || self.is_p("]") || self.is_p("}") {
+                    depth -= 1;
+                }
+                self.advance();
+            }
+            guard += 1;
+        }
+    }
+
+    /// One function: name and line, then everything between the name and the body (generics,
+    /// params, `-> T`, contract clauses), then the body — which is where the counters live.
+    fn func(&mut self) {
+        let line = self.at_line;
+        self.advance();
+        let name = self.text();
+        self.advance();
+        if self.is_p("<") {
+            self.skip_balanced("<", ">");
+        }
+        if self.is_p("(") {
+            self.skip_balanced("(", ")");
+        }
+        self.head();
+        self.clauses();
+        self.zero();
+        if self.is_p("{") {
+            self.block();
+        }
+        self.total = self.total + self.stmts;
+        println!(
+            "fn {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            name,
+            line,
+            self.stmts,
+            self.lets,
+            self.ifs,
+            self.whiles,
+            self.fors,
+            self.loops,
+            self.matches,
+            self.returns,
+            self.blocks,
+            self.assigns,
+            self.exprs
+        );
+    }
+
+    /// An `impl` block contributes its methods, in source order — the same functions the Rust
+    /// walker visits, because `census_of` reads `Program::impls` too.
+    fn impl_block(&mut self) {
+        self.advance();
+        if self.is_p("<") {
+            self.skip_balanced("<", ">");
+        }
+        self.advance();
+        if self.is_p("<") {
+            self.skip_balanced("<", ">");
+        }
+        if !self.is_p("{") {
+            self.skip_decl();
+            return;
+        }
+        self.advance();
+        let mut guard = 0;
+        while !self.at_eof() && !self.is_p("}") && guard < 10000
+            invariant { guard >= 0 }
+            decreases { 10000 - guard }
+        {
+            let before = self.i;
+            let mut attrs = 0;
+            while self.is_p("#") && attrs < 8
+                invariant { attrs >= 0 }
+                decreases { 8 - attrs }
+            {
+                self.attr();
+                attrs += 1;
+            }
+            if self.is("pub") {
+                self.advance();
+            }
+            if self.is("fn") {
+                self.func();
+            } else if self.is_p("}") {
+                guard = 10000;
+            } else {
+                self.skip_decl();
+            }
+            if self.i == before {
+                self.advance();
+            }
+            guard += 1;
+        }
+        if self.is_p("}") {
+            self.advance();
+        }
+    }
+}
+
+// ---- the file census ----------------------------------------------------------------
+
+fn census(src: str) {
+    let mut w = Walk::new(src);
+    w.advance();
+    let n = len(src);
+    while !w.at_eof()
+        invariant { w.i >= 0 }
+        decreases { n + 1 - w.i }
+    {
+        if w.is_p("#") {
+            w.attr();
+        } else if w.is("pub") {
+            w.advance();
+        } else if w.is("fn") {
+            w.func();
+        } else if w.is("impl") {
+            w.impl_block();
+        } else if w.is("use") || w.is("mod") || w.is("type") || w.is("static") {
+            w.skip_to_semi();
+        } else {
+            w.skip_decl();
+        }
+    }
+    println!("stmts {}", w.total);
+}
