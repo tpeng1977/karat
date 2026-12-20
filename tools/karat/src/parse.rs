@@ -949,10 +949,34 @@ impl Parser {
             K::P(p) if p == "[" => {
                 self.bump();
                 let mut items = Vec::new();
-                while !self.at_p("]") && !self.at_eof() {
-                    items.push(self.expr()?);
-                    if !self.eat_p(",") {
-                        break;
+                if !self.at_p("]") {
+                    let first = self.expr()?;
+                    // `[v; n]` is the repeat form: `n` fixed copies of `v`. It exists because a
+                    // table with a capacity the compiler states is the shape a front end or a
+                    // backend is written in (`12 § 7.3`), and writing 4,096 zeros by hand is not a
+                    // program. It is expanded here into the array literal it means, so every
+                    // consumer — interpreter, range analysis, `c` backend — sees one form.
+                    if self.eat_p(";") {
+                        let n = match self.expr()? {
+                            Expr::Int(n) if n >= 0 => n as usize,
+                            _ => {
+                                return self.err(
+                                    "`[v; n]` needs a non-negative integer count, not an expression",
+                                )
+                            }
+                        };
+                        self.expect_p("]")?;
+                        for _ in 0..n {
+                            items.push(first.clone());
+                        }
+                        return Ok(Expr::Array(items));
+                    }
+                    items.push(first);
+                    while self.eat_p(",") {
+                        if self.at_p("]") {
+                            break;
+                        }
+                        items.push(self.expr()?);
                     }
                 }
                 self.expect_p("]")?;

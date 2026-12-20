@@ -1,0 +1,19 @@
+const K: i64 = 3;
+const J: i64 = K + 1;
+
+fn at(s: str, i: i64) -> i64 {
+    byte_at(s, i)
+}
+
+fn two(s: str) -> bool {
+    let a = at(s, 0);
+    let b = at(s, 1);
+    a == 98 && b == K
+}
+
+fn main() {
+    println!("{}", two("bx"));
+    let mut T = [0; 8];
+    T[K] = 7;
+    println!("{}", T[K]);
+}

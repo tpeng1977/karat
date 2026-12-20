@@ -5,7 +5,39 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.10 (this repository state)
+## v0.11 (this repository state)
+
+**Stage 3 of self-hosting: `karatc`, a Karat compiler written in Karat, and the fixpoint gate**
+
+- **`bootstrap/karatc/src/main.krt` (2,416 lines, 89 functions, 44 goals) — a compiler, not a
+  census.** It reads one `.krt` file and prints C: lexer, three passes (declarations, prototypes,
+  bodies), a Pratt expression parser, a type-inference pass over its own node kinds, lvalue
+  emission, format-string lowering and the C naming scheme. `karat build bootstrap/karatc` gives a
+  343 KB `karatc.exe` that compiles itself into a 93,804-byte `stage1.c` with an empty stderr.
+- **`bootstrap/selfhost.ps1` is the seventh gate, and it is a fixpoint.** Stage 1 (built by the
+  Rust backend) emits `stage1.c`; `cc -std=c11 -O2` builds stage 2; stage 2 emits `stage2.c`; the
+  two must be **byte-identical** — one 312,937-byte binary reproducing the other exactly. Then
+  stage 2 compiles four test programs and each must print exactly its checked-in `.expected`:
+  `sum 42 / negative -7 / float 1.5`, `false / 7`, `len2 25 / n 4`, `sum 140`.
+- **The backend grew three things a compiler needs,** each of them a documented decision rather
+  than a workaround: `[T]` as a struct field, a parameter and a return type (`ty_text`, one
+  decision point, `12 § 2`); `[v; n]` expanded at parse time; and `zeros(n)`, heap-allocated, in
+  all three engines — because `[0; 98304]` is a *value* and four of them put `fn_main`'s frame at
+  1,914,336 bytes, past a 1 MB stack.
+- **One real backend bug, found because a compiler needs stderr.** `eprintln!` sent its text to
+  **stdout** and only the newline to stderr. `macro_call_slots` now takes `to_err`, and
+  `krt_put_*_f` variants write to a `FILE*`.
+- **One real emitter bug, recorded as a fact about C.** `(*(int64_t*)(a).p + (i))` casts the
+  *sum*; `p` is `const void*`, so GCC scales by one byte. On the compiler's own source it wrote
+  `S[0]` where it meant `S[3]`. The fix is `(*((int64_t*)(a).p + (i)))`, and `12 § 8.7` now says
+  why — the fixpoint gate could not catch it, because both stages were equally wrong.
+- **`karat build --emit-runtime [FILE]`** writes the fixed C runtime the emitted units include, so
+  the Rust backend and the Karat compiler share one runtime text and the gate can hash it.
+- **What `karatc` does not compile, by name:** `match`, closures, traits, generics, `enum`, `impl
+  Trait for Type` and the `ui` module. Those are refused with a line number, not approximated
+  (`12 § 7.3`, `§ 8.8`).
+
+## v0.10
 
 **Stage 2 of self-hosting: the statement grammar, and the four bugs it found**
 

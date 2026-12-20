@@ -69,20 +69,26 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/main.krt         stage 0: a lexer whose census is diffed against `karat tokens` (385 lines)
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
-bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 20 files, 0 mismatches
-bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 146 items, 0 mismatches
-bootstrap/census.ps1   the statement diff: 158 functions, 1,602 statements, 0 mismatches
+bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,416 lines)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (799 lines)
+  tests/               four programs whose output is checked in beside them as `.expected`
+bootstrap/selfhost.ps1 the sixth gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
+                       stage1.c must equal stage2.c byte for byte (the fixpoint)
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
+bootstrap/census.ps1   the statement diff: 260 functions, 3,234 statements, 0 mismatches
 tests/                 negative-path fixtures: crates that must fail, with expected codes and lines
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
-  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,441 lines)
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,491 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (3,627 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (3,852 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -127,6 +133,12 @@ pwsh ../../bootstrap/shape.ps1         # both front ends agree on every item, in
 cargo run --release -- census ../../bootstrap/lexer/src/main.krt  # statement census (12 § 7.2)
 pwsh ../../bootstrap/census.ps1        # both front ends agree on every statement, class by class
 
+# Karat compiles Karat (docs/12 § 7.3): the fixpoint, and the programs it must still get right
+cargo run --release -- build ../../bootstrap/karatc   # -> bootstrap/karatc/target/c/karatc.exe
+pwsh ../../bootstrap/selfhost.ps1      # stage1.c == stage2.c byte for byte, 4/4 .expected
+pwsh ../../bootstrap/selfhost.ps1 -Keep
+cargo run --release -- build --emit-runtime ../../bootstrap/karatc/krt_runtime.h
+
 # audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
 pwsh ../../tests/proofs.ps1 -Fuzz 60
 $env:KARAT_RG_TRACE=1; cargo run --release -- build ../../examples/cli-demo --emit c
@@ -147,14 +159,15 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All six gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All seven gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
 front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` and
 `bootstrap/census.ps1` must report 0 mismatches for the same reason one level up — items, then
-the statements inside every function — and `bootstrap/shape.ps1` must report 0
-mismatches, because it is the only check that they agree on what an *item* is — where it starts,
-what it is called, and in what order items appear; and `tests/proofs.ps1` must report 0
+the statements inside every function; `bootstrap/selfhost.ps1` must report the fixpoint, because
+it is the only check that the compiler written in Karat is a compiler — one that reproduces itself
+byte for byte and whose test programs print what was written down before it ran; and
+`tests/proofs.ps1` must report 0
 failures, because it is the only check that the overflow checks `docs/12 § 8` *deleted* were not
 doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion independent of ours, and
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. A
@@ -171,7 +184,8 @@ compiler said no.
 ## Baseline, measured 2026-12-20
 
 Not a claim, a transcript: `cargo build --release -j4` finishes in ~8 s; `check
-examples vendor --deny-warnings` exits 0 over 17 crates / 17 files / 136 functions / 102 goals;
+examples vendor bootstrap --deny-warnings` exits 0 over 19 crates / 21 files / 283 functions /
+191 goals;
 `tests/run.ps1` reports 6 fixtures failing exactly as specified; a deliberately broken crate
 produces `E-0101`, `E-0201`, `E-0202`, `E-0301`, `E-0303`, `E-0401`, `W-0501`, `W-0502` at the
 right lines; `run examples/cli-demo` exits 0 in ~0.9 s (parse 0.6–0.9 ms, 5M-iteration loop
@@ -186,15 +200,20 @@ loop with hand-written overflow guards, 331 ms for `rustc -O` and 314 ms for `gc
 `build examples/gui-demo` exits 3 with `E-0001` and the
 `ui` help line; `build bootstrap/lexer` exits 0 and writes a 271 KB `target/c/lexer.exe` in
 ~2 s (two source files, 35 functions, 27 goals) with 44 proved / 63 kept and no indexing,
-`bootstrap/diff.ps1` reports 20 files / 22,282 tokens / 0 mismatches against `karat tokens`
+`bootstrap/diff.ps1` reports 28 files / 41,576 tokens / 0 mismatches against `karat tokens`
 (1 ms to lex a 113-line file; ~47 ms per process run, ~109 ms for `karat tokens` on the same
-file in the same 200-run loop), and `bootstrap/shape.ps1` reports 20 files / 146 items in the
+file in the same 200-run loop), and `bootstrap/shape.ps1` reports 28 files / 304 items in the
 same order on both sides / 0 mismatches, with 1 `enum`/`trait`/`extern`/`macro_rules!` form
 outside the census because neither front end lowers it yet (`docs/12 § 7.1`); `bootstrap/census.ps1`
-reports 20 files / 158 functions / 1,602 statements counted the same way by two parsers, 0
+reports 28 files / 260 functions / 3,234 statements counted the same way by two parsers, 0
 mismatches (`docs/12 § 7.2`), and building the three-stage crate gives 3 files / 58 functions /
-45 goals with 64 proved / 108 kept; `tests/proofs.ps1 -Fuzz
-60` reports 137 comparisons / 0 failures (117 at `-Fuzz 40`); `build examples/compute` exits 0
+45 goals with 64 proved / 108 kept; `build bootstrap/karatc` exits 0 with 58 proved / 249 kept /
+154 index checks kept and 56 assumed, its `karatc.exe` (343 KB) compiles its own 2,416-line
+source into a 93,804-byte `stage1.c` with an empty stderr, `cc -std=c11 -O2` turns that into a
+312,937-byte stage 2, and stage 2's `stage2.c` is `stage1.c` byte for byte — `bootstrap/selfhost.ps1`
+reports the fixpoint and 4/4 test programs matching their `.expected` (`docs/12 § 7.3`);
+`tests/proofs.ps1 -Fuzz
+60` reports 137 comparisons / 0 failures (117 at `-Fuzz 40`, 108 at `-Fuzz 30`); `build examples/compute` exits 0
 with 22 proved / 18 kept and its binary prints `116390` from `mandel_chunk`, from 32 chunks and
 from the RTX 3060, then `agree`, while `run examples/physics` closes the figure-eight orbit with
 `max |dE/E| = 1.46e-13` and `closure = 0.000109` after 6,326 RK4 steps in 2.1 s, and

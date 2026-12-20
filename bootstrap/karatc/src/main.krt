@@ -1,0 +1,2416 @@
+//! karatc: the Karat compiler, written in Karat, compiled by Karat.
+//!
+//! It reads one `.krt` source file and prints C on stdout. `bootstrap/selfhost.ps1` builds this
+//! file with the Rust backend (stage 1), compiles the C stage 1 prints, runs *that* binary on
+//! this same file (stage 2), and requires the two C texts to be identical. Stage 2 reproduces
+//! stage 1 byte for byte on the compiler's own source: that is the fixpoint, and it is the
+//! claim (`12 § 7.3`).
+//!
+//! ## Where the state lives
+//!
+//! Karat has no mutable globals, and an array is the one value whose *buffer* is shared between
+//! caller and callee (`12 § 4.3`): `krt_arr` is `{ void* p; int64_t n; }`, so a callee writing
+//! `T[i] = v` writes through the caller's pointer. Every piece of compiler state is a word in
+//! one of four arrays that `main` creates and every function receives:
+//!
+//!   `T`  tokens  — four words each: kind, start, end, line
+//!   `N`  nodes   — four words each: kind, a, b, c  (the expression tree, flat)
+//!   `S`  state   — counters at `0..16`, then the symbol / struct / field / fn / const tables
+//!   `A`  args    — the argument stack a format statement fills in order
+//!
+//! That is how compilers were written before compilers had data structures. It is not better; it
+//! is what the language holds today, and it is why `12 § 4.3` is the section that made this file
+//! possible at all.
+
+// ---- capacities, and where each table starts inside `S` --------------------------------
+
+const SYM: i64 = 16;          // symbol table: count at SYM, entries from SYM + 8
+const SF: i64 = 3088;         // struct table
+const FD: i64 = 3344;         // field table
+const FN: i64 = 4368;         // function table
+const CN: i64 = 5392;         // const table
+const NS: i64 = 5776;         // words in S
+
+// token kinds
+const K_ID: i64 = 1;
+const K_INT: i64 = 2;
+const K_FLOAT: i64 = 3;
+const K_STR: i64 = 4;
+const K_P: i64 = 5;
+const K_EOF: i64 = 6;
+
+// node kinds
+const ND_INT: i64 = 1;
+const ND_FLOAT: i64 = 2;
+const ND_STR: i64 = 3;
+const ND_BOOL: i64 = 4;
+const ND_PATH: i64 = 5;
+const ND_FIELD: i64 = 6;
+const ND_INDEX: i64 = 7;
+const ND_CALL: i64 = 8;
+const ND_STRUCT: i64 = 9;
+const ND_CAST: i64 = 10;
+const ND_ARRAY: i64 = 11;
+const ND_LIST: i64 = 12;
+const ND_UN: i64 = 13;
+const ND_BIN: i64 = 14;
+const ND_METHOD: i64 = 15;
+const ND_FLIST: i64 = 16;
+
+// types
+const TY_I64: i64 = 1;
+const TY_F64: i64 = 2;
+const TY_BOOL: i64 = 3;
+const TY_STR: i64 = 4;
+const TY_UNIT: i64 = 5;
+const TY_UNK: i64 = 6;
+const TY_STRUCT: i64 = 1000;
+const TY_ARR: i64 = 2000;
+
+// state slots
+const S_LINE: i64 = 1;
+const S_NTOK: i64 = 2;
+const S_TOK: i64 = 3;
+const S_NNODE: i64 = 4;
+const S_NERR: i64 = 5;
+const S_IND: i64 = 6;
+const S_NSTRUCT: i64 = 7;
+const S_NFIELD: i64 = 8;
+const S_NFN: i64 = 9;
+const S_NCONST: i64 = 10;
+const S_RET: i64 = 11;
+const S_IMPL: i64 = 12;
+const S_NARG: i64 = 13;
+const S_UID: i64 = 14;
+
+// ---- bytes -----------------------------------------------------------------------------
+
+fn at(s: str, i: i64) -> i64 {
+    byte_at(s, i)
+}
+
+fn is_space(b: i64) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn is_digit(b: i64) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn is_hex(b: i64) -> bool {
+    is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+fn is_alpha(b: i64) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+}
+
+fn is_alnum(b: i64) -> bool {
+    is_alpha(b) || is_digit(b)
+}
+
+fn eq_range(src: str, from: i64, to: i64, lit: str) -> bool {
+    if to - from != len(lit) {
+        return false;
+    }
+    let mut k = 0;
+    while k < len(lit)
+        invariant { 0 <= k && k <= len(lit) }
+        decreases { len(lit) - k }
+    {
+        if at(src, from + k) != at(lit, k) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+fn limit(src: str, i: i64) -> i64 {
+    let n = len(src);
+    if i < n { i } else { n }
+}
+
+fn three_char(s: str, i: i64) -> bool {
+    at(s, i) == 46 && at(s, limit(s, i + 1)) == 46 && at(s, limit(s, i + 2)) == 61
+}
+
+fn two_char(s: str, i: i64) -> bool {
+    let a = at(s, i);
+    let b = at(s, limit(s, i + 1));
+    (a == 45 && b == 62)
+        || (a == 61 && b == 62)
+        || (a == 61 && b == 61)
+        || (a == 33 && b == 61)
+        || (a == 60 && b == 61)
+        || (a == 62 && b == 61)
+        || (a == 38 && b == 38)
+        || (a == 124 && b == 124)
+        || (a == 43 && b == 61)
+        || (a == 45 && b == 61)
+        || (a == 42 && b == 61)
+        || (a == 47 && b == 61)
+        || (a == 37 && b == 61)
+        || (a == 58 && b == 58)
+        || (a == 46 && b == 46)
+        || (a == 60 && b == 60)
+        || (a == 62 && b == 62)
+}
+
+fn push_tok(T: [i64], S: [i64], kind: i64, from: i64, to: i64) {
+    let i = S[S_NTOK];
+    if i >= 24576 {
+        S[S_NERR] += 1;
+        return;
+    }
+    T[i * 4] = kind;
+    T[i * 4 + 1] = from;
+    T[i * 4 + 2] = to;
+    T[i * 4 + 3] = S[S_LINE];
+    S[S_NTOK] = i + 1;
+}
+
+/// Lex `src` into `T`: comments nest, strings carry escapes, numbers carry every radix, `'` is
+/// punctuation — the same facts the Rust lexer encodes, kept honest by `bootstrap/diff.ps1`.
+fn lex(src: str, T: [i64], S: [i64]) {
+    let n = len(src);
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        let b = at(src, i);
+        if is_space(b) {
+            if b == 10 {
+                S[S_LINE] += 1;
+            }
+            i += 1;
+        } else if b == 47 && at(src, limit(src, i + 1)) == 47 {
+            while i < n && at(src, limit(src, i)) != 10
+                invariant { 0 <= i && i <= n }
+                decreases { n - i }
+            {
+                i += 1;
+            }
+        } else if b == 47 && at(src, limit(src, i + 1)) == 42 {
+            let mut depth = 1;
+            i += 2;
+            while i < n && depth > 0
+                invariant { 0 <= i && i <= n + 2 }
+                decreases { n - i + depth }
+            {
+                if at(src, i) == 47 && at(src, limit(src, i + 1)) == 42 {
+                    depth += 1;
+                    i += 2;
+                } else if at(src, i) == 42 && at(src, limit(src, i + 1)) == 47 {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    if at(src, i) == 10 {
+                        S[S_LINE] += 1;
+                    }
+                    i += 1;
+                }
+            }
+        } else if b == 34 {
+            let from = i;
+            i += 1;
+            while i < n
+                invariant { from <= i && i <= n }
+                decreases { n - i }
+            {
+                let c = at(src, i);
+                if c == 92 {
+                    i += 2;
+                } else if c == 34 {
+                    i += 1;
+                    break;
+                } else if c == 10 {
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            push_tok(T, S, K_STR, from, i);
+        } else if is_digit(b) {
+            let from = i;
+            let mut fl = false;
+            if b == 48 && i + 1 < n && (at(src, i + 1) == 120 || at(src, i + 1) == 88) {
+                i += 2;
+                while i < n && (is_hex(at(src, i)) || at(src, i) == 95)
+                    invariant { from <= i && i <= n }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+            } else if b == 48 && i + 1 < n
+                && (at(src, i + 1) == 98 || at(src, i + 1) == 111
+                    || at(src, i + 1) == 66 || at(src, i + 1) == 79)
+            {
+                i += 2;
+                while i < n && (is_digit(at(src, i)) || at(src, i) == 95)
+                    invariant { from <= i && i <= n }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+            } else {
+                while i < n && (is_digit(at(src, i)) || at(src, i) == 95)
+                    invariant { from <= i && i <= n }
+                    decreases { n - i }
+                {
+                    i += 1;
+                }
+                if i + 1 < n && at(src, i) == 46 && is_digit(at(src, i + 1)) {
+                    fl = true;
+                    i += 1;
+                    while i < n && (is_digit(at(src, i)) || at(src, i) == 95)
+                        invariant { from <= i && i <= n }
+                        decreases { n - i }
+                    {
+                        i += 1;
+                    }
+                }
+                if i < n && (at(src, i) == 101 || at(src, i) == 69) {
+                    let mut j = i + 1;
+                    if j < n && (at(src, j) == 43 || at(src, j) == 45) {
+                        j += 1;
+                    }
+                    if j < n && is_digit(at(src, j)) {
+                        fl = true;
+                        i = j;
+                        while i < n && is_digit(at(src, i))
+                            invariant { from <= i && i <= n }
+                            decreases { n - i }
+                        {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            while i < n && is_alnum(at(src, i))
+                invariant { from <= i && i <= n }
+                decreases { n - i }
+            {
+                i += 1;
+            }
+            if fl {
+                push_tok(T, S, K_FLOAT, from, i);
+            } else {
+                push_tok(T, S, K_INT, from, i);
+            }
+        } else if is_alpha(b) {
+            let from = i;
+            while i < n && is_alnum(at(src, i))
+                invariant { from <= i && i <= n }
+                decreases { n - i }
+            {
+                i += 1;
+            }
+            push_tok(T, S, K_ID, from, i);
+        } else if three_char(src, i) {
+            push_tok(T, S, K_P, i, i + 3);
+            i += 3;
+        } else if two_char(src, i) {
+            push_tok(T, S, K_P, i, i + 2);
+            i += 2;
+        } else {
+            push_tok(T, S, K_P, i, i + 1);
+            i += 1;
+        }
+    }
+    push_tok(T, S, K_EOF, n, n);
+}
+
+// ---- tokens ----------------------------------------------------------------------------
+
+fn tk_k(T: [i64], i: i64) -> i64 {
+    T[i * 4]
+}
+
+fn tk_s(T: [i64], i: i64) -> i64 {
+    T[i * 4 + 1]
+}
+
+fn tk_e(T: [i64], i: i64) -> i64 {
+    T[i * 4 + 2]
+}
+
+fn tk_line(T: [i64], i: i64) -> i64 {
+    T[i * 4 + 3]
+}
+
+fn tk_text(src: str, T: [i64], i: i64) -> str {
+    substr(src, tk_s(T, i), tk_e(T, i))
+}
+
+fn peek_k(T: [i64], S: [i64]) -> i64 {
+    tk_k(T, S[S_TOK])
+}
+
+fn peek2_k(T: [i64], S: [i64]) -> i64 {
+    tk_k(T, S[S_TOK] + 1)
+}
+
+fn adv(S: [i64]) {
+    S[S_TOK] = S[S_TOK] + 1;
+}
+
+fn is_pat(src: str, T: [i64], S: [i64], p: str) -> bool {
+    let i = S[S_TOK];
+    tk_k(T, i) == K_P && eq_range(src, tk_s(T, i), tk_e(T, i), p)
+}
+
+fn is_id(src: str, T: [i64], S: [i64], p: str) -> bool {
+    let i = S[S_TOK];
+    tk_k(T, i) == K_ID && eq_range(src, tk_s(T, i), tk_e(T, i), p)
+}
+
+fn eat_p(src: str, T: [i64], S: [i64], p: str) -> bool {
+    if is_pat(src, T, S, p) {
+        adv(S);
+        return true;
+    }
+    false
+}
+
+fn fail(src: str, T: [i64], S: [i64], msg: str) {
+    let i = S[S_TOK];
+    S[S_NERR] += 1;
+    eprintln!("karatc: line {}: {} (at `{}`)", tk_line(T, i), msg, tk_text(src, T, i));
+}
+
+fn expect_p(src: str, T: [i64], S: [i64], p: str) {
+    if eat_p(src, T, S, p) {
+        return;
+    }
+    fail(src, T, S, p);
+}
+
+fn expect_id(src: str, T: [i64], S: [i64]) -> i64 {
+    if peek_k(T, S) != K_ID {
+        fail(src, T, S, "expected an identifier");
+        return S[S_TOK];
+    }
+    let i = S[S_TOK];
+    adv(S);
+    i
+}
+
+fn unknown(src: str, T: [i64], S: [i64]) {
+    let i = S[S_TOK];
+    S[S_NERR] += 1;
+    eprintln!(
+        "karatc: line {}: `{}` is not in the subset karatc compiles",
+        tk_line(T, i),
+        tk_text(src, T, i)
+    );
+}
+
+fn skip_block(src: str, T: [i64], S: [i64]) {
+    if !is_pat(src, T, S, "{") {
+        return;
+    }
+    adv(S);
+    let mut depth = 1;
+    while depth > 0 && peek_k(T, S) != K_EOF
+        invariant { depth >= 0 }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "{") {
+            depth += 1;
+        } else if is_pat(src, T, S, "}") {
+            depth -= 1;
+        }
+        adv(S);
+    }
+}
+
+fn skip_to(src: str, T: [i64], S: [i64], p: str) {
+    while !is_pat(src, T, S, p) && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        adv(S);
+    }
+}
+
+fn node(N: [i64], S: [i64], kind: i64, a: i64, b: i64, c: i64) -> i64 {
+    let i = S[S_NNODE];
+    if i >= 32768 {
+        S[S_NERR] += 1;
+        return 0;
+    }
+    N[i * 4] = kind;
+    N[i * 4 + 1] = a;
+    N[i * 4 + 2] = b;
+    N[i * 4 + 3] = c;
+    S[S_NNODE] = i + 1;
+    i
+}
+
+fn nd_k(N: [i64], i: i64) -> i64 {
+    N[i * 4]
+}
+
+fn nd_a(N: [i64], i: i64) -> i64 {
+    N[i * 4 + 1]
+}
+
+fn nd_b(N: [i64], i: i64) -> i64 {
+    N[i * 4 + 2]
+}
+
+fn nd_c(N: [i64], i: i64) -> i64 {
+    N[i * 4 + 3]
+}
+
+// ---- output ----------------------------------------------------------------------------
+
+fn nl(S: [i64]) {
+     print!("\n");
+    let pad = "                                                                ";
+     print!("{}", substr(pad, 0, S[S_IND] * 4));
+}
+
+fn nl_at(n: i64) {
+     print!("\n");
+    let pad = "                                                                ";
+     print!("{}", substr(pad, 0, n));
+}
+
+fn out_line(S: [i64], s: str) {
+    nl(S);
+     print!("{}", s);
+}
+
+// ---- types -----------------------------------------------------------------------------
+
+fn struct_index(src: str, S: [i64], name: str) -> i64 {
+    let n = S[S_NSTRUCT];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        let base = SF + k * 4;
+        if eq_range(src, S[base], S[base + 1], name) {
+            return TY_STRUCT + k;
+        }
+        k += 1;
+    }
+    TY_UNK
+}
+
+fn is_struct(ty: i64) -> bool {
+    ty >= TY_STRUCT && ty < TY_ARR
+}
+
+fn elem_of(ty: i64) -> i64 {
+    if ty >= TY_ARR {
+        return ty - TY_ARR;
+    }
+    TY_UNK
+}
+
+fn ty_c(src: str, S: [i64], ty: i64) {
+    if ty == TY_I64 {
+         print!("int64_t");
+    } else if ty == TY_F64 {
+         print!("double");
+    } else if ty == TY_BOOL {
+         print!("bool");
+    } else if ty == TY_STR {
+         print!("krt_str");
+    } else if ty == TY_UNIT {
+         print!("void");
+    } else if ty >= TY_ARR {
+         print!("krt_arr");
+    } else if ty >= TY_STRUCT {
+        let k = ty - TY_STRUCT;
+         print!("struct S_");
+         print!("{}", substr(src, S[SF + k * 4], S[SF + k * 4 + 1]));
+    } else {
+         print!("int64_t");
+    }
+}
+
+fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {
+    if is_pat(src, T, S, "[") {
+        adv(S);
+        let inner = parse_ty(src, T, S);
+        expect_p(src, T, S, "]");
+        return TY_ARR + inner;
+    }
+    if is_pat(src, T, S, "(") {
+        adv(S);
+        if is_pat(src, T, S, ")") {
+            adv(S);
+            return TY_UNIT;
+        }
+        let inner = parse_ty(src, T, S);
+        expect_p(src, T, S, ")");
+        return inner;
+    }
+    let i = S[S_TOK];
+    if tk_k(T, i) != K_ID {
+        fail(src, T, S, "expected a type");
+        return TY_UNK;
+    }
+    let from = tk_s(T, i);
+    let to = tk_e(T, i);
+    adv(S);
+    if eq_range(src, from, to, "i64") || eq_range(src, from, to, "i32")
+        || eq_range(src, from, to, "u8") || eq_range(src, from, to, "u16")
+        || eq_range(src, from, to, "u32") || eq_range(src, from, to, "u64")
+        || eq_range(src, from, to, "usize") || eq_range(src, from, to, "isize")
+        || eq_range(src, from, to, "i8") || eq_range(src, from, to, "i16")
+    {
+        return TY_I64;
+    }
+    if eq_range(src, from, to, "f64") || eq_range(src, from, to, "f32") {
+        return TY_F64;
+    }
+    if eq_range(src, from, to, "bool") {
+        return TY_BOOL;
+    }
+    if eq_range(src, from, to, "str") || eq_range(src, from, to, "String") {
+        return TY_STR;
+    }
+    struct_index(src, S, substr(src, from, to))
+}
+
+// ---- symbols and tables ----------------------------------------------------------------
+
+fn declare(src: str, T: [i64], S: [i64], tok: i64, ty: i64) {
+    let n = S[SYM];
+    let base = SYM + 8 + n * 3;
+    S[base] = tk_s(T, tok);
+    S[base + 1] = tk_e(T, tok);
+    S[base + 2] = ty;
+    S[SYM] = n + 1;
+}
+
+fn lookup(src: str, S: [i64], name: str) -> i64 {
+    let n = S[SYM];
+    let mut k = n - 1;
+    while k >= 0
+        invariant { -1 <= k && k < n }
+        decreases { k + 1 }
+    {
+        let base = SYM + 8 + k * 3;
+        if eq_range(src, S[base], S[base + 1], name) {
+            return S[base + 2];
+        }
+        k -= 1;
+    }
+    TY_UNK
+}
+
+fn fn_index(src: str, S: [i64], name: str) -> i64 {
+    let n = S[S_NFN];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        let base = FN + k * 4;
+        if eq_range(src, S[base], S[base + 1], name) {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+fn const_index(src: str, S: [i64], name: str) -> i64 {
+    let n = S[S_NCONST];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        let base = CN + k * 3;
+        if eq_range(src, S[base], S[base + 1], name) {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+fn field_index(src: str, S: [i64], sty: i64, name: str) -> i64 {
+    let n = S[S_NFIELD];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        let base = FD + k * 4;
+        if S[base + 3] == sty - TY_STRUCT && eq_range(src, S[base], S[base + 1], name) {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+// ---- pass 0: consts and struct declarations --------------------------------------------
+
+fn emit_const_tail(src: str, T: [i64], S: [i64]) {
+    // the cursor sits on `=`
+    adv(S);
+    while !is_pat(src, T, S, ";") && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        let i = S[S_TOK];
+        if tk_k(T, i) == K_INT || tk_k(T, i) == K_FLOAT {
+            print_num(src, T, i);
+        } else if tk_k(T, i) == K_STR {
+             print!("{}", substr(src, tk_s(T, i), tk_e(T, i)));
+        } else {
+            let s = tk_text(src, T, i);
+            if eq_range(src, tk_s(T, i), tk_e(T, i), "true") {
+                 print!("true");
+            } else if eq_range(src, tk_s(T, i), tk_e(T, i), "false") {
+                 print!("false");
+            } else if const_index(src, S, s) >= 0 {
+                 print!("C_");
+                 print!("{}", s);
+            } else {
+                 print!("{}", s);
+            }
+        }
+        adv(S);
+    }
+    print_char(59);
+    expect_p(src, T, S, ";");
+}
+
+fn pass_decls(src: str, T: [i64], S: [i64]) {
+    while peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "#") {
+            adv(S);
+            skip_to(src, T, S, "]");
+            adv(S);
+        } else if is_id(src, T, S, "const") {
+            adv(S);
+            let name = expect_id(src, T, S);
+            expect_p(src, T, S, ":");
+            let ty = parse_ty(src, T, S);
+            let ci = S[S_NCONST];
+            S[S_NCONST] = ci + 1;
+            S[CN + ci * 3] = tk_s(T, name);
+            S[CN + ci * 3 + 1] = tk_e(T, name);
+            S[CN + ci * 3 + 2] = ty;
+            nl(S);
+             print!("static const ");
+            ty_c(src, S, ty);
+             print!(" C_");
+             print!("{}", tk_text(src, T, name));
+             print!(" = ");
+            emit_const_tail(src, T, S);
+        } else if is_id(src, T, S, "struct") {
+            adv(S);
+            let name = expect_id(src, T, S);
+            let idx = S[S_NSTRUCT];
+            S[S_NSTRUCT] = idx + 1;
+            S[SF + idx * 4] = tk_s(T, name);
+            S[SF + idx * 4 + 1] = tk_e(T, name);
+            S[SF + idx * 4 + 2] = -1;
+            S[SF + idx * 4 + 3] = 0;
+            nl(S);
+             print!("struct S_");
+             print!("{}", tk_text(src, T, name));
+             print_char(32); print_char(123);
+            expect_p(src, T, S, "{");
+            while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+                invariant { 0 <= S[S_TOK] }
+                decreases { 262144 - S[S_TOK] }
+            {
+                if is_pat(src, T, S, "#") {
+                    adv(S);
+                    skip_to(src, T, S, "]");
+                    adv(S);
+                }
+                let f = expect_id(src, T, S);
+                expect_p(src, T, S, ":");
+                let ty = parse_ty(src, T, S);
+                let fi = S[S_NFIELD];
+                S[S_NFIELD] = fi + 1;
+                S[FD + fi * 4] = tk_s(T, f);
+                S[FD + fi * 4 + 1] = tk_e(T, f);
+                S[FD + fi * 4 + 2] = ty;
+                S[FD + fi * 4 + 3] = idx;
+                nl_at(4);
+                ty_c(src, S, ty);
+                 print!(" ");
+                 print!("{}", tk_text(src, T, f));
+                 print!(";");
+                if !eat_p(src, T, S, ",") {
+                    break;
+                }
+            }
+            expect_p(src, T, S, "}");
+             print_char(32); print_char(125); print_char(59);
+        } else if is_id(src, T, S, "impl") {
+            adv(S);
+            skip_to(src, T, S, "{");
+            skip_block(src, T, S);
+        } else if is_id(src, T, S, "fn") {
+            adv(S);
+            skip_to(src, T, S, "{");
+            skip_block(src, T, S);
+        } else {
+            adv(S);
+        }
+    }
+}
+
+// ---- function heads --------------------------------------------------------------------
+
+/// Skip the contract clauses in front of a body, then the body.
+fn skip_fn_head(src: str, T: [i64], S: [i64]) {
+    while peek_k(T, S) != K_EOF && !is_pat(src, T, S, "{") && !is_pat(src, T, S, ";")
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_id(src, T, S, "req") || is_id(src, T, S, "ens")
+            || is_id(src, T, S, "requires") || is_id(src, T, S, "ensures")
+            || is_id(src, T, S, "where")
+        {
+            adv(S);
+            skip_block(src, T, S);
+        } else {
+            adv(S);
+        }
+    }
+}
+
+/// From `(`: scan to the matching `)` and read the return type. Leaves the cursor past it, and
+/// the type in `S[S_RET]`.
+fn scan_head(src: str, T: [i64], S: [i64]) {
+    let mut depth = 0;
+    while peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "(") {
+            depth += 1;
+        } else if is_pat(src, T, S, ")") {
+            depth -= 1;
+            if depth == 0 {
+                adv(S);
+                break;
+            }
+        }
+        adv(S);
+    }
+    if eat_p(src, T, S, "->") {
+        S[S_RET] = parse_ty(src, T, S);
+    } else {
+        S[S_RET] = TY_UNIT;
+    }
+}
+
+/// `(<params>)` with `self` first when the function is a method.
+fn print_params(src: str, T: [i64], S: [i64], owner: i64) {
+    expect_p(src, T, S, "(");
+    let mut first = true;
+    if owner >= 0 {
+         print!("struct S_");
+         print!("{}", substr(src, S[SF + owner * 4], S[SF + owner * 4 + 1]));
+         print!("* self");
+        first = false;
+    }
+    while !is_pat(src, T, S, ")") && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "&") {
+            adv(S);
+            if is_id(src, T, S, "mut") {
+                adv(S);
+            }
+        }
+        if owner >= 0 && is_id(src, T, S, "self") {
+            // the receiver was already printed as `struct S_X* self`
+            adv(S);
+            eat_p(src, T, S, ",");
+        } else {
+            let p = expect_id(src, T, S);
+            expect_p(src, T, S, ":");
+            let ty = parse_ty(src, T, S);
+            if !first {
+                 print!(", ");
+            }
+            ty_c(src, S, ty);
+             print!(" ");
+             print!("{}", tk_text(src, T, p));
+            first = false;
+        }
+        if eat_p(src, T, S, ",") {
+            // next
+        }
+    }
+    if first {
+         print!("void");
+    }
+    expect_p(src, T, S, ")");
+}
+
+fn print_mangled_name(src: str, T: [i64], S: [i64], owner: i64, name: i64) {
+    if owner >= 0 {
+         print!("m_S_");
+         print!("{}", substr(src, S[SF + owner * 4], S[SF + owner * 4 + 1]));
+         print!("_");
+    } else {
+         print!("fn_");
+    }
+     print!("{}", tk_text(src, T, name));
+}
+
+// ---- pass 1: prototypes ----------------------------------------------------------------
+
+fn pass_protos(src: str, T: [i64], S: [i64]) {
+    let mut owner = -1;
+    while peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "#") {
+            adv(S);
+            skip_to(src, T, S, "]");
+            adv(S);
+        } else if is_id(src, T, S, "const") {
+            adv(S);
+            skip_to(src, T, S, ";");
+            adv(S);
+        } else if is_id(src, T, S, "struct") {
+            adv(S);
+            skip_to(src, T, S, "{");
+            skip_block(src, T, S);
+        } else if is_id(src, T, S, "impl") {
+            adv(S);
+            let t = expect_id(src, T, S);
+            let mut o = struct_index(src, S, tk_text(src, T, t));
+            if o == TY_UNK {
+                fail(src, T, S, "`impl` on a type this file does not declare");
+                o = TY_STRUCT;
+            }
+            owner = o - TY_STRUCT;
+            skip_to(src, T, S, "{");
+            adv(S);
+        } else if is_pat(src, T, S, "}") {
+            adv(S);
+            owner = -1;
+        } else if is_id(src, T, S, "fn") {
+            adv(S);
+            let name = expect_id(src, T, S);
+            S[S_TOK] = name + 1;
+            scan_head(src, T, S);
+            let rty = S[S_RET];
+            nl(S);
+             print!("static ");
+            ty_c(src, S, rty);
+             print!(" ");
+            print_mangled_name(src, T, S, owner, name);
+             print!("(");
+            S[S_TOK] = name + 1;
+            print_params(src, T, S, owner);
+             print!(");");
+            let fi = S[S_NFN];
+            S[S_NFN] = fi + 1;
+            S[FN + fi * 4] = tk_s(T, name);
+            S[FN + fi * 4 + 1] = tk_e(T, name);
+            S[FN + fi * 4 + 2] = rty;
+            S[FN + fi * 4 + 3] = owner;
+            skip_fn_head(src, T, S);
+            skip_block(src, T, S);
+        } else {
+            adv(S);
+        }
+    }
+}
+
+// ---- expressions -----------------------------------------------------------------------
+
+fn prec_of(src: str, T: [i64], S: [i64]) -> i64 {
+    let i = S[S_TOK];
+    if tk_k(T, i) != K_P {
+        return 0;
+    }
+    let s = tk_s(T, i);
+    let e = tk_e(T, i);
+    if eq_range(src, s, e, "||") {
+        return 1;
+    }
+    if eq_range(src, s, e, "&&") {
+        return 2;
+    }
+    if eq_range(src, s, e, "==") || eq_range(src, s, e, "!=") || eq_range(src, s, e, "<")
+        || eq_range(src, s, e, "<=") || eq_range(src, s, e, ">") || eq_range(src, s, e, ">=")
+    {
+        return 3;
+    }
+    if eq_range(src, s, e, "+") || eq_range(src, s, e, "-") {
+        return 4;
+    }
+    if eq_range(src, s, e, "*") || eq_range(src, s, e, "/") || eq_range(src, s, e, "%") {
+        return 5;
+    }
+    0
+}
+
+fn expr(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
+    expr_prec(N, src, T, S, A, 1)
+}
+
+fn expr_prec(N: [i64], src: str, T: [i64], S: [i64], A: [i64], minp: i64) -> i64 {
+    let mut left = unary(N, src, T, S, A);
+    let mut p = prec_of(src, T, S);
+    while p >= minp
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        let op = S[S_TOK];
+        adv(S);
+        let right = expr_prec(N, src, T, S, A, p + 1);
+        left = node(N, S, ND_BIN, op, left, right);
+        p = prec_of(src, T, S);
+    }
+    left
+}
+
+fn unary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
+    if is_pat(src, T, S, "-") || is_pat(src, T, S, "!") {
+        let op = S[S_TOK];
+        adv(S);
+        let x = unary(N, src, T, S, A);
+        return node(N, S, ND_UN, op, x, 0);
+    }
+    if is_pat(src, T, S, "&") {
+        adv(S);
+        if is_id(src, T, S, "mut") {
+            adv(S);
+        }
+        return unary(N, src, T, S, A);
+    }
+    postfix(N, src, T, S, A, primary(N, src, T, S, A))
+}
+
+fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
+    let i = S[S_TOK];
+    let k = tk_k(T, i);
+    if k == K_INT {
+        adv(S);
+        return node(N, S, ND_INT, i, 0, 0);
+    }
+    if k == K_FLOAT {
+        adv(S);
+        return node(N, S, ND_FLOAT, i, 0, 0);
+    }
+    if k == K_STR {
+        adv(S);
+        return node(N, S, ND_STR, i, 0, 0);
+    }
+    if is_pat(src, T, S, "(") {
+        adv(S);
+        let e = expr(N, src, T, S, A);
+        expect_p(src, T, S, ")");
+        return e;
+    }
+    if is_pat(src, T, S, "[") {
+        adv(S);
+        let mut head = 0;
+        let mut rep = 0;
+        if !is_pat(src, T, S, "]") {
+            let first = expr(N, src, T, S, A);
+            if eat_p(src, T, S, ";") {
+                rep = expr(N, src, T, S, A);
+                expect_p(src, T, S, "]");
+                return node(N, S, ND_ARRAY, node(N, S, ND_LIST, first, 0, 0), rep, 0);
+            }
+            head = node(N, S, ND_LIST, first, 0, 0);
+            while eat_p(src, T, S, ",")
+                invariant { 0 <= S[S_TOK] }
+                decreases { 262144 - S[S_TOK] }
+            {
+                if is_pat(src, T, S, "]") {
+                    break;
+                }
+                let x = expr(N, src, T, S, A);
+                head = node(N, S, ND_LIST, x, head, 0);
+            }
+        }
+        expect_p(src, T, S, "]");
+        return node(N, S, ND_ARRAY, head, 0, 0);
+    }
+    if k == K_ID {
+        if is_id(src, T, S, "true") {
+            adv(S);
+            return node(N, S, ND_BOOL, 1, 0, 0);
+        }
+        if is_id(src, T, S, "false") {
+            adv(S);
+            return node(N, S, ND_BOOL, 0, 0, 0);
+        }
+        let sx = tk_s(T, i);
+        let ex = tk_e(T, i);
+        let sty = struct_index(src, S, substr(src, sx, ex));
+        adv(S);
+        if sty != TY_UNK && is_pat(src, T, S, "{") {
+            adv(S);
+            let mut head = 0;
+            while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+                invariant { 0 <= S[S_TOK] }
+                decreases { 262144 - S[S_TOK] }
+            {
+                let f = expect_id(src, T, S);
+                expect_p(src, T, S, ":");
+                let v = expr(N, src, T, S, A);
+                head = node(N, S, ND_FLIST, f, v, head);
+                if !eat_p(src, T, S, ",") {
+                    break;
+                }
+            }
+            expect_p(src, T, S, "}");
+            return node(N, S, ND_STRUCT, i, head, 0);
+        }
+        return node(N, S, ND_PATH, i, 0, 0);
+    }
+    unknown(src, T, S);
+    adv(S);
+    node(N, S, ND_INT, i, 0, 0)
+}
+
+fn postfix(N: [i64], src: str, T: [i64], S: [i64], A: [i64], base: i64) -> i64 {
+    let mut b = base;
+    while true
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, ".") {
+            adv(S);
+            let m = expect_id(src, T, S);
+            if is_pat(src, T, S, "(") {
+                adv(S);
+                let mut head = 0;
+                while !is_pat(src, T, S, ")") && peek_k(T, S) != K_EOF
+                    invariant { 0 <= S[S_TOK] }
+                    decreases { 262144 - S[S_TOK] }
+                {
+                    let x = expr(N, src, T, S, A);
+                    head = node(N, S, ND_LIST, x, head, 0);
+                    if !eat_p(src, T, S, ",") {
+                        break;
+                    }
+                }
+                expect_p(src, T, S, ")");
+                b = node(N, S, ND_METHOD, m, b, head);
+            } else {
+                b = node(N, S, ND_FIELD, b, m, 0);
+            }
+        } else if is_pat(src, T, S, "!") && peek2_k(T, S) == K_P {
+            // `name!(...)`: a macro call is a call to a builtin with a format string
+            adv(S);
+            if is_pat(src, T, S, "(") {
+                adv(S);
+                let name = nd_a(N, b);
+                b = call_args(N, src, T, S, A, name);
+            } else {
+                fail(src, T, S, "expected `(` after `!`");
+            }
+        } else if is_pat(src, T, S, "(") {
+            adv(S);
+            if nd_k(N, b) != ND_PATH {
+                fail(src, T, S, "only a name can be called");
+            }
+            let name = nd_a(N, b);
+            b = call_args(N, src, T, S, A, name);
+        } else if is_pat(src, T, S, "[") {
+            adv(S);
+            let idx = expr(N, src, T, S, A);
+            expect_p(src, T, S, "]");
+            b = node(N, S, ND_INDEX, b, idx, 0);
+        } else if is_id(src, T, S, "as") {
+            adv(S);
+            let ty = parse_ty(src, T, S);
+            b = node(N, S, ND_CAST, b, ty, 0);
+        } else {
+            return b;
+        }
+    }
+    0
+}
+
+fn call_args(N: [i64], src: str, T: [i64], S: [i64], A: [i64], name: i64) -> i64 {
+    let mut head = 0;
+    while !is_pat(src, T, S, ")") && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        let x = expr(N, src, T, S, A);
+        head = node(N, S, ND_LIST, x, head, 0);
+        if !eat_p(src, T, S, ",") {
+            break;
+        }
+    }
+    expect_p(src, T, S, ")");
+    node(N, S, ND_CALL, name, head, 0)
+}
+
+// ---- types of expressions --------------------------------------------------------------
+
+fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
+    let k = nd_k(N, n);
+    if k == ND_INT {
+        return TY_I64;
+    }
+    if k == ND_FLOAT {
+        return TY_F64;
+    }
+    if k == ND_STR {
+        return TY_STR;
+    }
+    if k == ND_BOOL {
+        return TY_BOOL;
+    }
+    if k == ND_PATH {
+        let t = nd_a(N, n);
+        if eq_range(src, tk_s(T, t), tk_e(T, t), "self") {
+            return TY_STRUCT + S[S_IMPL];
+        }
+        let nm = tk_text(src, T, t);
+        let ty = lookup(src, S, nm);
+        if ty != TY_UNK {
+            return ty;
+        }
+        let ci = const_index(src, S, nm);
+        if ci >= 0 {
+            return S[CN + ci * 3 + 2];
+        }
+        return TY_UNK;
+    }
+    if k == ND_FIELD {
+        let ft = nd_b(N, n);
+        let st = ty_of(N, src, T, S, nd_a(N, n));
+        if is_struct(st) {
+            let fi = field_index(src, S, st, tk_text(src, T, ft));
+            if fi >= 0 {
+                return S[FD + fi * 4 + 2];
+            }
+        }
+        return TY_UNK;
+    }
+    if k == ND_INDEX {
+        return elem_of(ty_of(N, src, T, S, nd_a(N, n)));
+    }
+    if k == ND_ARRAY {
+        let head = nd_a(N, n);
+        if head == 0 {
+            return TY_ARR + TY_I64;
+        }
+        return TY_ARR + ty_of(N, src, T, S, nd_a(N, head));
+    }
+    if k == ND_STRUCT {
+        let t = nd_a(N, n);
+        return struct_index(src, S, tk_text(src, T, t));
+    }
+    if k == ND_CAST {
+        return nd_b(N, n);
+    }
+    if k == ND_UN {
+        let op = nd_a(N, n);
+        if eq_range(src, tk_s(T, op), tk_e(T, op), "!") {
+            return TY_BOOL;
+        }
+        return ty_of(N, src, T, S, nd_b(N, n));
+    }
+    if k == ND_BIN {
+        let op = nd_a(N, n);
+        let s = tk_s(T, op);
+        let e = tk_e(T, op);
+        if eq_range(src, s, e, "==") || eq_range(src, s, e, "!=") || eq_range(src, s, e, "<")
+            || eq_range(src, s, e, "<=") || eq_range(src, s, e, ">") || eq_range(src, s, e, ">=")
+            || eq_range(src, s, e, "&&") || eq_range(src, s, e, "||")
+        {
+            return TY_BOOL;
+        }
+        let lt = ty_of(N, src, T, S, nd_b(N, n));
+        if lt != TY_UNK {
+            return lt;
+        }
+        return ty_of(N, src, T, S, nd_c(N, n));
+    }
+    if k == ND_METHOD {
+        let m = nd_a(N, n);
+        let rt = ty_of(N, src, T, S, nd_b(N, n));
+        let ms = tk_s(T, m);
+        let me = tk_e(T, m);
+        if eq_range(src, ms, me, "len") || eq_range(src, ms, me, "parse") {
+            return TY_I64;
+        }
+        if eq_range(src, ms, me, "to_string") || eq_range(src, ms, me, "trim")
+            || eq_range(src, ms, me, "to_upper") || eq_range(src, ms, me, "to_lower")
+            || eq_range(src, ms, me, "repeat")
+        {
+            return TY_STR;
+        }
+        if eq_range(src, ms, me, "contains") || eq_range(src, ms, me, "starts_with") {
+            return TY_BOOL;
+        }
+        if eq_range(src, ms, me, "abs") {
+            return rt;
+        }
+        return TY_UNK;
+    }
+    if k == ND_CALL {
+        let t = nd_a(N, n);
+        let s = tk_s(T, t);
+        let e = tk_e(T, t);
+        if eq_range(src, s, e, "sqrt") || eq_range(src, s, e, "sin") || eq_range(src, s, e, "cos")
+            || eq_range(src, s, e, "floor") || eq_range(src, s, e, "ceil")
+            || eq_range(src, s, e, "round") || eq_range(src, s, e, "pow")
+        {
+            return TY_F64;
+        }
+        if eq_range(src, s, e, "len") || eq_range(src, s, e, "byte_at")
+            || eq_range(src, s, e, "now_ms") || eq_range(src, s, e, "arg")
+            || eq_range(src, s, e, "min") || eq_range(src, s, e, "max")
+            || eq_range(src, s, e, "abs") || eq_range(src, s, e, "cores")
+            || eq_range(src, s, e, "rand")
+        {
+            return TY_I64;
+        }
+        if eq_range(src, s, e, "read_file") || eq_range(src, s, e, "substr")
+            || eq_range(src, s, e, "gpu_device") || eq_range(src, s, e, "format")
+        {
+            return TY_STR;
+        }
+        if eq_range(src, s, e, "args") {
+            return TY_ARR + TY_STR;
+        }
+        if eq_range(src, s, e, "zeros") {
+            return TY_ARR + TY_I64;
+        }
+        let fi = fn_index(src, S, substr(src, s, e));
+        if fi >= 0 {
+            return S[FN + fi * 4 + 2];
+        }
+        return TY_UNK;
+    }
+    TY_UNK
+}
+
+// ---- emitting expressions --------------------------------------------------------------
+
+fn emit_bin(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
+    let op = nd_a(N, n);
+    let s = tk_s(T, op);
+    let e = tk_e(T, op);
+    let lt = ty_of(N, src, T, S, nd_b(N, n));
+    let rt = ty_of(N, src, T, S, nd_c(N, n));
+    let num = lt != TY_F64 && rt != TY_F64;
+    if num && (eq_range(src, s, e, "+") || eq_range(src, s, e, "-") || eq_range(src, s, e, "*")
+        || eq_range(src, s, e, "/") || eq_range(src, s, e, "%"))
+    {
+        if eq_range(src, s, e, "+") {
+             print!("krt_add(");
+        } else if eq_range(src, s, e, "-") {
+             print!("krt_sub(");
+        } else if eq_range(src, s, e, "*") {
+             print!("krt_mul(");
+        } else if eq_range(src, s, e, "/") {
+             print!("krt_div(");
+        } else {
+             print!("krt_rem(");
+        }
+        emit(N, src, T, S, A, nd_b(N, n));
+         print!(", ");
+        emit(N, src, T, S, A, nd_c(N, n));
+         print!(")");
+        return;
+    }
+    if (lt == TY_STR || rt == TY_STR) && (eq_range(src, s, e, "==") || eq_range(src, s, e, "!=")) {
+         print!("(strcmp(");
+        emit(N, src, T, S, A, nd_b(N, n));
+         print!(", ");
+        emit(N, src, T, S, A, nd_c(N, n));
+        if eq_range(src, s, e, "==") {
+             print!(") == 0)");
+        } else {
+             print!(") != 0)");
+        }
+        return;
+    }
+    emit(N, src, T, S, A, nd_b(N, n));
+     print!(" ");
+     print!("{}", substr(src, s, e));
+     print!(" ");
+    emit(N, src, T, S, A, nd_c(N, n));
+}
+
+fn emit_list(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64) {
+    if head == 0 {
+        return;
+    }
+    let next = nd_b(N, head);
+    emit_list(N, src, T, S, A, next);
+    if next != 0 {
+         print!(", ");
+    }
+    emit(N, src, T, S, A, nd_a(N, head));
+}
+
+fn emit_flist(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64) {
+    if head == 0 {
+        return;
+    }
+    let next = nd_c(N, head);
+    emit_flist(N, src, T, S, A, next);
+    if next != 0 {
+         print!(", ");
+    }
+     print!(".");
+     print!("{}", tk_text(src, T, nd_a(N, head)));
+     print!(" = ");
+    emit(N, src, T, S, A, nd_b(N, head));
+}
+
+fn count_list(N: [i64], head: i64) -> i64 {
+    let mut n = 0;
+    let mut h = head;
+    while h != 0
+        invariant { 0 <= n && n <= 262144 }
+        decreases { 262144 - n }
+    {
+        n += 1;
+        h = nd_b(N, h);
+    }
+    n
+}
+
+fn emit_lvalue(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
+    let k = nd_k(N, n);
+    if k == ND_PATH {
+        let t = nd_a(N, n);
+        let s = tk_s(T, t);
+        let e = tk_e(T, t);
+        if eq_range(src, s, e, "self") {
+             print!("(*self)");
+        } else {
+            if const_index(src, S, substr(src, s, e)) >= 0 {
+                 print!("C_");
+            }
+             print!("{}", substr(src, s, e));
+        }
+    } else if k == ND_FIELD {
+        let b = nd_a(N, n);
+        let f = nd_b(N, n);
+        if nd_k(N, b) == ND_PATH && eq_range(src, tk_s(T, nd_a(N, b)), tk_e(T, nd_a(N, b)), "self") {
+             print!("self->");
+             print!("{}", tk_text(src, T, f));
+        } else {
+             print!("(");
+            emit(N, src, T, S, A, b);
+             print!(").");
+             print!("{}", tk_text(src, T, f));
+        }
+    } else if k == ND_INDEX {
+        let b = nd_a(N, n);
+        let i = nd_b(N, n);
+        let et = elem_of(ty_of(N, src, T, S, b));
+        print!("(*((");
+        ty_c(src, S, et);
+         print!("*)(");
+        emit(N, src, T, S, A, b);
+        print!(").p + (");
+        emit(N, src, T, S, A, i);
+        print!(")))");
+    } else {
+         print!("(*karatc_not_an_lvalue)");
+    }
+}
+
+fn emit(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
+    let k = nd_k(N, n);
+    if k == ND_INT || k == ND_FLOAT {
+        print_num(src, T, nd_a(N, n));
+    } else if k == ND_STR {
+        let t = nd_a(N, n);
+         print!("{}", substr(src, tk_s(T, t), tk_e(T, t)));
+    } else if k == ND_BOOL {
+        if nd_a(N, n) == 1 {
+             print!("true");
+        } else {
+             print!("false");
+        }
+    } else if k == ND_PATH || k == ND_FIELD || k == ND_INDEX {
+        emit_lvalue(N, src, T, S, A, n);
+    } else if k == ND_BIN {
+         print!("(");
+        emit_bin(N, src, T, S, A, n);
+         print!(")");
+    } else if k == ND_UN {
+        let op = nd_a(N, n);
+         print!("(");
+         print!("{}", substr(src, tk_s(T, op), tk_e(T, op)));
+        emit(N, src, T, S, A, nd_b(N, n));
+         print!(")");
+    } else if k == ND_CAST {
+         print!("((");
+        ty_c(src, S, nd_b(N, n));
+         print!(")");
+        emit(N, src, T, S, A, nd_a(N, n));
+         print!(")");
+    } else if k == ND_ARRAY {
+        emit_array(N, src, T, S, A, n);
+    } else if k == ND_STRUCT {
+        let t = nd_a(N, n);
+         print!("((struct S_");
+         print!("{}", tk_text(src, T, t));
+         print_char(41); print_char(123); print_char(32);
+        emit_flist(N, src, T, S, A, nd_b(N, n));
+         print_char(32); print_char(125); print_char(41);
+    } else if k == ND_METHOD {
+        emit_method(N, src, T, S, A, n);
+    } else if k == ND_CALL {
+        emit_call(N, src, T, S, A, n);
+    } else {
+         print!("0");
+    }
+}
+
+fn emit_array(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
+    let head = nd_a(N, n);
+    let rep = nd_b(N, n);
+    let ty = ty_of(N, src, T, S, n) - TY_ARR;
+     print!("krt_arr_lit((const void*)(");
+    ty_c(src, S, ty);
+     print_char(91); print_char(93); print_char(41); print_char(123); print_char(32);
+    if rep != 0 {
+        let mut count = 0;
+        if nd_k(N, rep) == ND_INT {
+            count = parse_count(src, T, nd_a(N, rep));
+        } else {
+            fail(src, T, S, "`[v; n]` needs a literal count");
+        }
+        if count == 0 {
+             print!("0");
+        }
+        let mut j = 0;
+        while j < count
+            invariant { 0 <= j && j <= count }
+            decreases { count - j }
+        {
+            if j > 0 {
+                 print!(", ");
+            }
+            emit(N, src, T, S, A, nd_a(N, head));
+            j += 1;
+        }
+         print_char(32); print_char(125); print_char(44); print_char(32);
+        print_i64(count);
+    } else {
+        let cnt = count_list(N, head);
+        if cnt == 0 {
+             print!("0");
+        } else {
+            emit_list(N, src, T, S, A, head);
+        }
+         print_char(32); print_char(125); print_char(44); print_char(32);
+        print_i64(cnt);
+    }
+     print!(", (int64_t)sizeof(");
+    ty_c(src, S, ty);
+     print!("))");
+}
+
+fn print_i64(v: i64) {
+     print!("{}", v);
+}
+
+/// The digits of a numeric literal without `_` separators and without a type suffix.
+fn print_num(src: str, T: [i64], t: i64) {
+    let s = tk_s(T, t);
+    let e = tk_e(T, t);
+    let mut hex = false;
+    if e - s > 1 && at(src, s) == 48 && (at(src, s + 1) == 120 || at(src, s + 1) == 88) {
+        hex = true;
+    }
+    let mut i = s;
+    while i < e
+        invariant { s <= i && i <= e }
+        decreases { e - i }
+    {
+        let b = at(src, i);
+        if is_digit(b) || b == 46 || b == 120 || b == 88 || b == 98 || b == 66 || b == 111 || b == 79
+            || b == 101 || b == 69
+        {
+            print_char(b);
+        } else if (b == 43 || b == 45) && i > s && (at(src, i - 1) == 101 || at(src, i - 1) == 69) {
+            print_char(b);
+        } else if hex && is_hex(b) {
+            print_char(b);
+        }
+        i += 1;
+    }
+}
+
+fn print_char(b: i64) {
+    if b == 10 {
+         print!("\n");
+    } else if b == 9 {
+         print!("\t");
+    } else if b == 34 {
+         print!("\\\"");
+    } else if b == 92 {
+         print!("\\\\");
+    } else if b >= 32 && b < 127 {
+        let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+         print!("{}", substr(table, b - 32, b - 31));
+    } else {
+         print!("?");
+    }
+}
+
+fn parse_count(src: str, T: [i64], t: i64) -> i64 {
+    let s = tk_s(T, t);
+    let e = tk_e(T, t);
+    let mut v = 0;
+    let mut i = s;
+    while i < e && is_digit(at(src, i))
+        invariant { s <= i && i <= e }
+        decreases { e - i }
+    {
+        v = v * 10 + (at(src, i) - 48);
+        i += 1;
+    }
+    v
+}
+
+fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
+    let t = nd_a(N, n);
+    let s = tk_s(T, t);
+    let e = tk_e(T, t);
+    let head = nd_b(N, n);
+    if eq_range(src, s, e, "len") {
+        let a0 = nd_a(N, head);
+        if ty_of(N, src, T, S, a0) >= TY_ARR {
+             print!("((int64_t)(");
+            emit(N, src, T, S, A, a0);
+             print!(").n)");
+        } else {
+             print!("((int64_t)strlen(");
+            emit(N, src, T, S, A, a0);
+             print!("))");
+        }
+        return;
+    }
+    if eq_range(src, s, e, "min") || eq_range(src, s, e, "max") {
+        if eq_range(src, s, e, "min") {
+             print!("krt_min(");
+        } else {
+             print!("krt_max(");
+        }
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "abs") {
+         print!("krt_abs(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "read_file") {
+         print!("krt_read_file(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "byte_at") {
+         print!("krt_byte_at(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "substr") {
+         print!("krt_substr(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "now_ms") {
+         print!("krt_now_ms()");
+        return;
+    }
+    if eq_range(src, s, e, "arg") {
+         print!("krt_arg(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "args") {
+         print!("krt_args_v");
+        return;
+    }
+    if eq_range(src, s, e, "zeros") {
+        print!("krt_zeros(");
+        emit_list(N, src, T, S, A, head);
+        print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "cores") {
+         print!("krt_cores()");
+        return;
+    }
+    if eq_range(src, s, e, "rand") {
+         print!("krt_rand()");
+        return;
+    }
+    if eq_range(src, s, e, "sqrt") || eq_range(src, s, e, "floor") || eq_range(src, s, e, "ceil")
+        || eq_range(src, s, e, "sin") || eq_range(src, s, e, "cos")
+    {
+         print!("{}", substr(src, s, e));
+         print!("(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+     print!("fn_");
+     print!("{}", substr(src, s, e));
+     print!("(");
+    emit_list(N, src, T, S, A, head);
+     print!(")");
+}
+
+fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
+    let m = nd_a(N, n);
+    let recv = nd_b(N, n);
+    let args = nd_c(N, n);
+    let rt = ty_of(N, src, T, S, recv);
+    let s = tk_s(T, m);
+    let e = tk_e(T, m);
+    if is_struct(rt) {
+         print!("m_S_");
+        let k = rt - TY_STRUCT;
+         print!("{}", substr(src, S[SF + k * 4], S[SF + k * 4 + 1]));
+         print!("_");
+         print!("{}", substr(src, s, e));
+         print!("(&(");
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        if args != 0 {
+             print!(", ");
+            emit_list(N, src, T, S, A, args);
+        }
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "len") {
+        if rt >= TY_ARR {
+             print!("((int64_t)(");
+            emit(N, src, T, S, A, recv);
+             print!(").n)");
+        } else {
+             print!("((int64_t)strlen(");
+            emit(N, src, T, S, A, recv);
+             print!("))");
+        }
+        return;
+    }
+    if eq_range(src, s, e, "to_string") {
+        if rt == TY_STR {
+            emit(N, src, T, S, A, recv);
+        } else if rt == TY_F64 {
+             print!("krt_f64_str(");
+            emit(N, src, T, S, A, recv);
+             print!(")");
+        } else if rt == TY_BOOL {
+             print!("krt_bool_str(");
+            emit(N, src, T, S, A, recv);
+             print!(")");
+        } else {
+             print!("krt_i64_str(");
+            emit(N, src, T, S, A, recv);
+             print!(")");
+        }
+        return;
+    }
+    if eq_range(src, s, e, "parse") {
+         print!("krt_parse_i64(");
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "trim") {
+         print!("krt_trim(");
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "contains") {
+         print!("krt_contains(");
+        emit(N, src, T, S, A, recv);
+         print!(", ");
+        emit_list(N, src, T, S, A, args);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "starts_with") {
+         print!("krt_starts_with(");
+        emit(N, src, T, S, A, recv);
+         print!(", ");
+        emit_list(N, src, T, S, A, args);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "to_upper") || eq_range(src, s, e, "to_lower") {
+        if eq_range(src, s, e, "to_upper") {
+             print!("krt_upper(");
+        } else {
+             print!("krt_lower(");
+        }
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "abs") {
+         print!("krt_abs(");
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        return;
+    }
+    fail(src, T, S, "a method karatc does not lower");
+}
+
+// ---- statements ------------------------------------------------------------------------
+
+fn stmt(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
+    if is_pat(src, T, S, "{") {
+        block(N, src, T, S, A);
+        return;
+    }
+    if is_id(src, T, S, "let") {
+        let_it(N, src, T, S, A);
+        return;
+    }
+    if is_id(src, T, S, "if") {
+        adv(S);
+        let c = expr(N, src, T, S, A);
+        nl(S);
+         print!("if (");
+        emit(N, src, T, S, A, c);
+         print!(") ");
+        block(N, src, T, S, A);
+        if is_id(src, T, S, "else") {
+            adv(S);
+            if is_id(src, T, S, "if") {
+                nl(S);
+                 print!("else ");
+                stmt(N, src, T, S, A);
+            } else {
+                nl(S);
+                 print!("else ");
+                block(N, src, T, S, A);
+            }
+        }
+        return;
+    }
+    if is_id(src, T, S, "while") {
+        adv(S);
+        let c = expr(N, src, T, S, A);
+        while_clauses(src, T, S);
+        nl(S);
+         print!("while (");
+        emit(N, src, T, S, A, c);
+         print!(") ");
+        block(N, src, T, S, A);
+        return;
+    }
+    if is_id(src, T, S, "loop") {
+        adv(S);
+        while_clauses(src, T, S);
+        nl(S);
+         print!("for (;;) ");
+        block(N, src, T, S, A);
+        return;
+    }
+    if is_id(src, T, S, "for") {
+        for_it(N, src, T, S, A);
+        return;
+    }
+    if is_id(src, T, S, "return") {
+        adv(S);
+        nl(S);
+        if is_pat(src, T, S, ";") {
+             print!("return;");
+            adv(S);
+            return;
+        }
+         print!("return ");
+        let e = expr(N, src, T, S, A);
+        emit(N, src, T, S, A, e);
+         print!(";");
+        expect_p(src, T, S, ";");
+        return;
+    }
+    if is_id(src, T, S, "break") {
+        adv(S);
+        nl(S);
+         print!("break;");
+        expect_p(src, T, S, ";");
+        return;
+    }
+    if is_id(src, T, S, "continue") {
+        adv(S);
+        nl(S);
+         print!("continue;");
+        expect_p(src, T, S, ";");
+        return;
+    }
+    if is_id(src, T, S, "unsafe") {
+        adv(S);
+        if is_pat(src, T, S, "(") {
+            skip_to(src, T, S, ")");
+            adv(S);
+        }
+        block(N, src, T, S, A);
+        return;
+    }
+    if is_id(src, T, S, "match") || is_id(src, T, S, "enum") || is_id(src, T, S, "trait") {
+        unknown(src, T, S);
+        skip_to(src, T, S, "{");
+        skip_block(src, T, S);
+        return;
+    }
+    if is_id(src, T, S, "println") || is_id(src, T, S, "print") || is_id(src, T, S, "eprintln") {
+        fmt_stmt(src, T, S, N, A);
+        return;
+    }
+    if is_id(src, T, S, "assert") {
+        assert_stmt(src, T, S, N, A);
+        return;
+    }
+    let e = expr(N, src, T, S, A);
+    if is_pat(src, T, S, "=") {
+        adv(S);
+        let v = expr(N, src, T, S, A);
+        nl(S);
+        emit_lvalue(N, src, T, S, A, e);
+         print!(" = ");
+        emit(N, src, T, S, A, v);
+         print!(";");
+        expect_p(src, T, S, ";");
+        return;
+    }
+    if is_pat(src, T, S, "+=") || is_pat(src, T, S, "-=") || is_pat(src, T, S, "*=")
+        || is_pat(src, T, S, "/=") || is_pat(src, T, S, "%=")
+    {
+        assign_op(N, src, T, S, A, e);
+        return;
+    }
+    // A tail expression — the last thing in a body, no `;` — is the return value. The function's
+    // own return type decides, because `return e;` inside a `void` function is not C.
+    if is_pat(src, T, S, "}") && S[S_RET] != TY_UNIT {
+        nl(S);
+        print!("return ");
+        emit(N, src, T, S, A, e);
+        print!(";");
+        return;
+    }
+    nl(S);
+    print!("(void)(");
+    emit(N, src, T, S, A, e);
+    print!(");");
+    expect_p(src, T, S, ";");
+}
+
+fn let_it(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
+    adv(S);
+    if is_id(src, T, S, "mut") {
+        adv(S);
+    }
+    let name = expect_id(src, T, S);
+    let mut ty = TY_UNK;
+    if eat_p(src, T, S, ":") {
+        ty = parse_ty(src, T, S);
+    }
+    expect_p(src, T, S, "=");
+    let e = expr(N, src, T, S, A);
+    if ty == TY_UNK {
+        ty = ty_of(N, src, T, S, e);
+    }
+    if ty == TY_UNK {
+        fail(src, T, S, "cannot type this `let`");
+        ty = TY_I64;
+    }
+    declare(src, T, S, name, ty);
+    nl(S);
+    ty_c(src, S, ty);
+     print!(" ");
+     print!("{}", tk_text(src, T, name));
+     print!(" = ");
+    emit(N, src, T, S, A, e);
+     print!(";");
+    expect_p(src, T, S, ";");
+}
+
+fn assign_op(N: [i64], src: str, T: [i64], S: [i64], A: [i64], place: i64) {
+    let op = S[S_TOK];
+    adv(S);
+    let v = expr(N, src, T, S, A);
+    let lt = ty_of(N, src, T, S, place);
+    let vt = ty_of(N, src, T, S, v);
+    let num = lt != TY_F64 && vt != TY_F64;
+    let c = at(src, tk_s(T, op));
+    nl(S);
+    emit_lvalue(N, src, T, S, A, place);
+     print!(" = ");
+    if num {
+        if c == 43 {
+             print!("krt_add(");
+        } else if c == 45 {
+             print!("krt_sub(");
+        } else if c == 42 {
+             print!("krt_mul(");
+        } else if c == 47 {
+             print!("krt_div(");
+        } else {
+             print!("krt_rem(");
+        }
+        emit_lvalue(N, src, T, S, A, place);
+         print!(", ");
+        emit(N, src, T, S, A, v);
+         print!(")");
+    } else {
+         print!("(");
+        emit_lvalue(N, src, T, S, A, place);
+         print!(" ");
+        print_char(c);
+         print!(" ");
+        emit(N, src, T, S, A, v);
+         print!(")");
+    }
+     print!(";");
+    expect_p(src, T, S, ";");
+}
+
+fn while_clauses(src: str, T: [i64], S: [i64]) {
+    while is_id(src, T, S, "invariant") || is_id(src, T, S, "decreases") || is_id(src, T, S, "where")
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        adv(S);
+        skip_block(src, T, S);
+    }
+}
+
+fn for_it(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
+    adv(S);
+    let var = expect_id(src, T, S);
+    if !is_id(src, T, S, "in") {
+        fail(src, T, S, "expected `in`");
+    }
+    adv(S);
+    let first = expr(N, src, T, S, A);
+    if is_pat(src, T, S, "..") || is_pat(src, T, S, "..=") {
+        let incl = is_pat(src, T, S, "..=");
+        adv(S);
+        let last = expr(N, src, T, S, A);
+        declare(src, T, S, var, TY_I64);
+        nl(S);
+         print!("for (int64_t ");
+         print!("{}", tk_text(src, T, var));
+         print!(" = ");
+        emit(N, src, T, S, A, first);
+        if incl {
+             print!("; ");
+             print!("{}", tk_text(src, T, var));
+             print!(" <= ");
+        } else {
+             print!("; ");
+             print!("{}", tk_text(src, T, var));
+             print!(" < ");
+        }
+        emit(N, src, T, S, A, last);
+         print!("; ");
+         print!("{}", tk_text(src, T, var));
+         print!(" += 1) ");
+        block(N, src, T, S, A);
+        return;
+    }
+    let mut ety = elem_of(ty_of(N, src, T, S, first));
+    if ety == TY_UNK {
+        ety = TY_I64;
+    }
+    let uid = S[S_UID];
+    S[S_UID] = uid + 1;
+    nl(S);
+     print_char(123);
+    S[S_IND] += 1;
+    nl(S);
+     print!("krt_arr karr");
+    print_i64(uid);
+     print!(" = ");
+    emit(N, src, T, S, A, first);
+     print!(";");
+    nl(S);
+     print!("for (int64_t ki");
+    print_i64(uid);
+     print!(" = 0; ki");
+    print_i64(uid);
+     print!(" < karr");
+    print_i64(uid);
+     print!(".n; ki");
+    print_i64(uid);
+     print_char(32); print_char(43); print_char(61); print_char(32); print_char(49); print_char(41); print_char(32); print_char(123);
+    S[S_IND] += 1;
+    nl(S);
+    ty_c(src, S, ety);
+     print!(" ");
+     print!("{}", tk_text(src, T, var));
+     print!(" = ((");
+    ty_c(src, S, ety);
+     print!("*)karr");
+    print_i64(uid);
+     print!(".p)[ki");
+    print_i64(uid);
+     print!("];");
+    declare(src, T, S, var, ety);
+    if is_pat(src, T, S, "{") {
+        adv(S);
+        while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+            invariant { 0 <= S[S_TOK] }
+            decreases { 262144 - S[S_TOK] }
+        {
+            stmt(N, src, T, S, A);
+        }
+        expect_p(src, T, S, "}");
+    }
+    S[S_IND] -= 1;
+    nl(S);
+     print_char(125);
+    S[S_IND] -= 1;
+    nl(S);
+     print_char(125);
+}
+
+fn block(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
+    let saved = S[SYM];
+    nl(S);
+     print_char(123);
+    S[S_IND] += 1;
+    if is_pat(src, T, S, "{") {
+        adv(S);
+        while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+            invariant { 0 <= S[S_TOK] }
+            decreases { 262144 - S[S_TOK] }
+        {
+            stmt(N, src, T, S, A);
+        }
+        expect_p(src, T, S, "}");
+    }
+    S[S_IND] -= 1;
+    nl(S);
+     print_char(125);
+    S[SYM] = saved;
+}
+
+fn assert_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
+    adv(S);
+    if is_pat(src, T, S, "!") {
+        adv(S);
+    }
+    expect_p(src, T, S, "(");
+    let c = expr(N, src, T, S, A);
+    skip_to(src, T, S, ")");
+    adv(S);
+    expect_p(src, T, S, ";");
+    nl(S);
+     print!("if (!(");
+    emit(N, src, T, S, A, c);
+     print_char(41); print_char(41); print_char(32); print_char(123); print_char(32); print!("fputs(\"assertion failed"); print_char(92); print!("n\", stderr); exit(1);"); print_char(32); print_char(125);
+}
+
+/// `println!("..", e, ..)`: the format string decides where the arguments go, and each argument
+/// is printed by the helper for its type. The argument nodes go on `A` in source order.
+fn fmt_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
+    let is_ln = is_id(src, T, S, "println");
+    let is_err = is_id(src, T, S, "eprintln");
+    adv(S);
+    if is_pat(src, T, S, "!") {
+        adv(S);
+    }
+    if !is_pat(src, T, S, "(") {
+        fail(src, T, S, "expected `(`");
+        return;
+    }
+    adv(S);
+    let f = S[S_TOK];
+    if tk_k(T, f) != K_STR {
+        fail(src, T, S, "a format string was expected");
+        return;
+    }
+    adv(S);
+    let base = S[S_NARG];
+    while eat_p(src, T, S, ",")
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        let x = expr(N, src, T, S, A);
+        let a = S[S_NARG];
+        if a < 4096 {
+            A[a] = x;
+            S[S_NARG] = a + 1;
+        }
+    }
+    expect_p(src, T, S, ")");
+    expect_p(src, T, S, ";");
+    let s = tk_s(T, f);
+    let e = tk_e(T, f);
+    let mut chunk = s + 1;
+    let mut i = s + 1;
+    let mut k = base;
+    while i < e - 1
+        invariant { s <= i && i <= e }
+        decreases { e - i }
+    {
+        if at(src, i) == 123 && i + 1 < e && at(src, i + 1) == 125 {
+            chunk_text(src, chunk, i, is_err);
+            if k < S[S_NARG] {
+                emit_arg(N, src, T, S, A, A[k], is_err);
+                k += 1;
+            } else {
+                fail(src, T, S, "a `{}` with no argument");
+            }
+            i += 2;
+            chunk = i;
+        } else {
+            i += 1;
+        }
+    }
+    chunk_text(src, chunk, e - 1, is_err);
+    S[S_NARG] = base;
+    if is_ln {
+        nl(S);
+        if is_err {
+             print!("fputc('\\n', stderr);");
+        } else {
+             print!("fputc('\\n', stdout);");
+        }
+    }
+}
+
+fn chunk_text(src: str, from: i64, to: i64, err: bool) {
+    if to <= from {
+        return;
+    }
+    nl_at(8);
+     print!("fputs(\"");
+     print!("{}", substr(src, from, to));
+    if err {
+         print!("\", stderr);");
+    } else {
+         print!("\", stdout);");
+    }
+}
+
+fn emit_arg(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64, err: bool) {
+    let mut tail = ", 0, 0);";
+    let mut head = "krt_put_i64(";
+    let ty = ty_of(N, src, T, S, n);
+    // `eprintln!` puts its text on stderr; the argument printers have to follow it there, or a
+    // diagnostic gets its numbers in the output and its words in the log.
+    if err {
+        tail = ", 0, 0, stderr);";
+        head = "krt_put_i64_f(";
+    }
+    if ty == TY_STR {
+        if err {
+            head = "krt_put_s_f(";
+        } else {
+            head = "krt_put_s(";
+        }
+    } else if ty == TY_F64 {
+        if err {
+            head = "krt_put_f64_f(";
+            tail = ", 0, 0, -1, stderr);";
+        } else {
+            head = "krt_put_f64(";
+            tail = ", 0, 0, -1);";
+        }
+    } else if ty == TY_BOOL {
+        if err {
+            head = "krt_put_s_f(krt_bool_str(";
+            tail = "), 0, 0, stderr);";
+        } else {
+            head = "krt_put_s(krt_bool_str(";
+            tail = "), 0, 0);";
+        }
+    }
+    nl_at(8);
+    print!("{}", head);
+    emit(N, src, T, S, A, n);
+    print!("{}", tail);
+}
+
+// ---- pass 2: bodies --------------------------------------------------------------------
+
+fn fn_body(N: [i64], src: str, T: [i64], S: [i64], A: [i64], name: i64, owner: i64) {
+    S[SYM] = 0;
+    S[S_IMPL] = owner;
+    S[S_TOK] = name + 1;
+    expect_p(src, T, S, "(");
+    while !is_pat(src, T, S, ")") && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "&") {
+            adv(S);
+            if is_id(src, T, S, "mut") {
+                adv(S);
+            }
+        }
+        if owner >= 0 && is_id(src, T, S, "self") {
+            // the receiver: nothing to declare, `self` is emitted as `self->field`
+            adv(S);
+            eat_p(src, T, S, ",");
+        } else {
+            let p = expect_id(src, T, S);
+            expect_p(src, T, S, ":");
+            let ty = parse_ty(src, T, S);
+            declare(src, T, S, p, ty);
+            if eat_p(src, T, S, ",") {
+                // next
+            }
+        }
+    }
+    expect_p(src, T, S, ")");
+    if eat_p(src, T, S, "->") {
+        S[S_RET] = parse_ty(src, T, S);
+    } else {
+        S[S_RET] = TY_UNIT;
+    }
+    skip_fn_head(src, T, S);
+    if !is_pat(src, T, S, "{") {
+        return;
+    }
+    adv(S);
+    nl(S);
+     print_char(123);
+    S[S_IND] += 1;
+    while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        stmt(N, src, T, S, A);
+    }
+    expect_p(src, T, S, "}");
+    S[S_IND] -= 1;
+    nl(S);
+     print_char(125);
+}
+
+fn pass_bodies(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
+    let mut owner = -1;
+    while peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        if is_pat(src, T, S, "#") {
+            adv(S);
+            skip_to(src, T, S, "]");
+            adv(S);
+        } else if is_id(src, T, S, "const") {
+            adv(S);
+            skip_to(src, T, S, ";");
+            adv(S);
+        } else if is_id(src, T, S, "struct") {
+            adv(S);
+            skip_to(src, T, S, "{");
+            skip_block(src, T, S);
+        } else if is_id(src, T, S, "impl") {
+            adv(S);
+            let t = expect_id(src, T, S);
+            let mut o = struct_index(src, S, tk_text(src, T, t));
+            if o == TY_UNK {
+                o = TY_STRUCT;
+            }
+            owner = o - TY_STRUCT;
+            skip_to(src, T, S, "{");
+            adv(S);
+        } else if is_pat(src, T, S, "}") {
+            adv(S);
+            owner = -1;
+        } else if is_id(src, T, S, "fn") {
+            adv(S);
+            let name = expect_id(src, T, S);
+            S[S_TOK] = name + 1;
+            scan_head(src, T, S);
+            let rty = S[S_RET];
+            nl(S);
+             print!("static ");
+            ty_c(src, S, rty);
+             print!(" ");
+            print_mangled_name(src, T, S, owner, name);
+             print!("(");
+            S[S_TOK] = name + 1;
+            print_params(src, T, S, owner);
+             print!(") ");
+            fn_body(N, src, T, S, A, name, owner);
+        } else {
+            adv(S);
+        }
+    }
+}
+
+// ---- main ------------------------------------------------------------------------------
+
+fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
+     print!("/* generated by karatc — the Karat compiler, written in Karat */");
+     print!("\n#include \"krt_runtime.h\"\n");
+    pass_decls(src, T, S);
+    S[S_TOK] = 0;
+    pass_protos(src, T, S);
+    S[S_TOK] = 0;
+    pass_bodies(src, T, S, N, A);
+     print!("\n\nint main(int argc, char** argv) "); print_char(123);
+     print!("\n    krt_args_v.p = (const void*)(argv + 1);");
+     print!("\n    krt_args_v.n = argc > 0 ? argc - 1 : 0;");
+     print!("\n    fn_main();");
+     print!("\n    return 0;");
+     print_char(10); print_char(125); print_char(10);
+    if S[S_NERR] > 0 {
+        eprintln!("karatc: {} error(s)", S[S_NERR]);
+    }
+}
+
+fn main() {
+    let a = args();
+    // `a[i]` on a `[str]` is not lowered by the `c` backend (`12 § 8.7` covers arrays of i64), so
+    // the first argument is taken by iteration rather than by index.
+    let mut path = "";
+    for x in a {
+        if len(path) == 0 {
+            path = x;
+        }
+    }
+    if len(path) == 0 {
+        println!("usage: karatc <file.krt>");
+        return;
+    }
+    let src = read_file(path);
+    let mut T = zeros(98304);
+    let mut N = zeros(131072);
+    let mut S = zeros(5776);
+    let mut A = zeros(4096);
+    lex(src, T, S);
+    compile(src, T, S, N, A);
+}

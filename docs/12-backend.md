@@ -15,7 +15,14 @@ and stops, so the output can be reviewed instead of trusted.
 
 ```
 karat build [path] [--emit c] [--out FILE] [--cc PATH] [--native] [--run] [-- args…]
+karat build --emit-runtime [FILE]
 ```
+
+`--emit-runtime` writes the fixed C runtime — the text every emitted translation unit starts
+with — to `FILE` (default `<crate>/target/c/krt_runtime.h`) and exits without compiling
+anything. It exists for stage 3 (§ 7.3): a compiler written in Karat emits `#include
+"krt_runtime.h"`, and the only way for the two backends to share one runtime is for the runtime
+to be a file the backend prints. The gate hashes it, so the copy cannot drift.
 
 `karat tokens <file>` is the companion command that belongs to this section: it prints the
 census of one file in the same five-class form the Karat-written lexer prints (`§ 6`), which is
@@ -47,6 +54,16 @@ Types. `i8 i16 i32 i64 u8 u16 u32 u64 usize isize` → `int64_t` (one machine wi
 semantics stay checked, § 3); `f32 f64` → `double`; `bool` → `bool`; `str` → `const char*`;
 `()` → `void`; `struct S` → `struct S_S`; an array literal → `krt_arr { const void* p; int64_t n; }`.
 
+An array is a type in three places, not one: `[T]` is a struct field, a parameter and a return
+type, lowered to `krt_arr` in all three (`ty_text` in `cgen.rs` is the single decision point).
+This is what stage 3 needs — a compiler that keeps its token stream in an array cannot pass it
+around otherwise — and it was `E-0001 no layout` before `§ 7.3` existed. A literal array is
+`krt_arr_lit(src, n, esz)`, which copies, so returning one from a function is not a dangling
+pointer to a compound literal on the frame that just returned; `[v; n]` is expanded at parse time
+into `n` copies of `v` (`n` must be an integer literal), and `zeros(n)` allocates n `i64` zeroes
+on the heap. `[0; 98304]` would be a 768 KB object on the stack — the compiler's four tables are
+`zeros`, and `fn_main`'s frame is why.
+
 Items. `fn`, `impl` blocks (methods and associated functions), `struct`, `const`, `use`
 (skipped — a flat namespace), attributes (skipped: they are `check`'s job, not a lowering
 decision).
@@ -66,7 +83,7 @@ Methods the backend knows: `str` → `len to_string to_upper to_lower trim repea
 starts_with ends_with parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
 floor`; `bool` → `to_string`; arrays → `join len`. Builtins: `len abs min max sqrt sin cos tan
 atan2 floor ceil round pow now_ms sleep_ms read_file byte_at substr args arg cores par_run
-gpu_run gpu_device`.
+gpu_run gpu_device zeros`.
 
 `read_file(path) -> str` reads a whole file and dies with a diagnostic if it cannot; `byte_at(s,
 i) -> i64` is the byte at `i`, and `0` on a negative or past-the-end index; `substr(s, from, to)
@@ -102,6 +119,8 @@ header, so an empty array runs zero times instead of reading a null pointer.
 - **Format strings are compiled, not interpreted.** `println!("{:<12}{:>10}", a, b)` becomes a
   sequence of `fputs`, `krt_put_i64`, `krt_put_s` calls with the width, alignment and precision
   as constants. There is no varargs formatter and no run-time format parser in the output.
+  `eprintln!` is the same sequence against `stderr` (`krt_put_*_f`), which was a bug until stage 3
+  needed it: the first version sent the text to stdout and only the `\n` to stderr.
 - **No `main` → no exe.** A crate with no `fn main()` is refused (`E-0001`), and a `main` that
   has a return type is refused too: a window needs the `ui` host, which is `karat run`'s
   business (`11 § 2`).
@@ -234,7 +253,7 @@ the operations § 8 could not prove) and a formatter.
     full chunk count is launched as one grid first, and a grid the driver refuses is retried at
     `CL_DEVICE_MAX_WORK_ITEM_SIZES` with the kernel's stride covering the rest.
 
-## 7. Stages 0, 1 and 2 of self-hosting: a lexer, an item grammar and a statement grammar
+## 7. Stages 0, 1, 2 and 3 of self-hosting: a lexer, two grammars, and the compiler
 
 `bootstrap/lexer/src/main.krt` (385 lines) is the first compiler stage that is Karat source
 rather than Rust. `karat build bootstrap/lexer` turns it into `bootstrap/lexer/target/c/lexer.exe`
@@ -249,7 +268,7 @@ examples/gui-demo/src/main.krt: 113 line(s), lexed in 1 ms
 
 **The gate is a differential test, not a smoke test.** `pwsh bootstrap/diff.ps1` builds the
 crate, runs both front ends over every `.krt` file under `examples/`, `vendor/` and `bootstrap/`,
-and requires the two census lines to be equal — 20 files, 22,282 tokens, 0 mismatches. If the
+and requires the two census lines to be equal — 28 files, 41,576 tokens, 0 mismatches. If the
 Karat lexer and the Rust lexer ever disagree, that script exits 1 and names the file.
 
 | source | tokens | idents | ints | floats | strings | punct |
@@ -302,8 +321,8 @@ $ bootstrap/lexer/target/c/lexer.exe --shape bootstrap/lexer/src/main.krt   # sa
 ```
 
 `pwsh bootstrap/shape.ps1` is the gate: it builds the crate with `karat build`, runs both front
-ends over the same 20 files, and requires the two censuses to be equal line for line — **146
-items across 20 files, 0 mismatches**, with 1 declaration form (`enum`/`trait`/`extern`/
+ends over the same 28 files, and requires the two censuses to be equal line for line — **304
+items across 28 files, 0 mismatches**, with 1 declaration form (`enum`/`trait`/`extern`/
 `macro_rules!`) counted outside the census because neither side lowers it yet. A disagreement
 prints the file, the first differing line, and both versions of it.
 
@@ -336,7 +355,7 @@ fn route 142 11 0 5 0 0 0 0 5 0 1 5
 
 — `fn name line stmts lets ifs whiles fors loops matches returns blocks assigns exprs`, then
 `stmts <total>` for the file. `karat census <file>` is the Rust side; `pwsh
-bootstrap/census.ps1` is the gate: **20 files, 158 functions, 1,602 statements counted the same
+bootstrap/census.ps1` is the gate: **28 files, 260 functions, 3,234 statements counted the same
 way, 0 mismatches**, with `bootstrap/lexer`'s own three stages counted as three more functions
 than stage 1 could see.
 
@@ -369,14 +388,72 @@ Expressions are not descended into, on either side: a closure body, an `if` in e
 position, a `match` inside a `let` are one expression each. That is where stage 2 stops, and it
 is stated in both files rather than implied.
 
-**What this does not prove.** The compiler is not written in Karat. Three of its stages are —
-lexer, item grammar, statement grammar — and all three are gated on the repository's own source:
-22,282 tokens, 146 items, 1,602 statements, 0 mismatches on each. The rest is Rust, and stays
-Rust until `cgen` can lower `enum` and hold an array of structs: expression trees, the
-obligation checker and the `c` emitter all need a representation this backend does not have
-(`§ 6`, `§ 8.8`). "Karat compiles Karat" is true today through *statements*, and stops at
-expressions. The next step is `enum` lowering in `cgen.rs`; until then `bootstrap/` is the
-honest measure of the gap, not a claim that the gap is closed.
+**What this does not prove.** Until stage 3 (§ 7.3) none of these three stages compiled anything:
+they walked a tree and printed a census. A census can be right about a grammar whose lowering is
+wrong. Stage 3 is the answer to that, and it is a compiler that emits C — not a counter.
+
+### 7.3 Stage 3: `karatc`, a Karat compiler written in Karat, and the fixpoint gate
+
+`bootstrap/karatc/src/main.krt` (2,416 lines, 89 functions, 44 `inventory` goals, 0 errors and 0
+warnings under `--deny-warnings`) reads one `.krt` file and prints C on stdout. It is a whole
+front end and a whole emitter: lexer, three passes over the token stream (declarations, prototypes,
+bodies), a Pratt expression parser with the precedence table, a type inference pass over its own
+node kinds, lvalue emission, format-string lowering, and the C naming scheme (`fn_<name>`,
+`m_S_<Type>_<name>`, `struct S_<Type>`, `C_<const>`). It is written in the subset the `c`
+backend lowers (`§ 8.8`), so the Rust toolchain can compile it — and it can compile itself.
+
+The state it keeps lives in four `[i64]` arrays created by `main` and passed by value to every
+function: tokens (4 words each), nodes (4 words each), a `S` state array of counters and five
+symbol tables, and the format-argument stack. There is no global mutable state in the language, so
+this is the shape a compiler has here: arrays whose `p` is shared, so a callee's `T[i] = v` is
+visible to its caller, with every write bounds-checked by `§ 8.7`'s second obligation (154 checks
+kept, 56 assumed, 0 proved — a compiler's indices are not provable from its own text, and the
+counter says so rather than the prose).
+
+`bootstrap/karatc/krt_runtime.h` (799 lines) is not a copy of the runtime: it is what
+`karat build --emit-runtime FILE` prints, so the C that `karatc` emits and the C that `karat build`
+emits share one runtime text, and the gate below fails if the checked-in header has drifted.
+
+**The gate is a fixpoint, not an output comparison.** `pwsh bootstrap/selfhost.ps1`:
+
+1. `karat build --emit-runtime` and hash the result against the checked-in `krt_runtime.h`;
+2. `karat build bootstrap/karatc` → stage 1, a `karatc` binary produced by the Rust backend;
+3. stage 1 compiles `bootstrap/karatc/src/main.krt` → `stage1.c` (93,804 bytes, exit 0, empty
+   stderr — the compiler has no diagnostics on its own source);
+4. `cc -std=c11 -O2` → stage 2, and stage 2 compiles the same source → `stage2.c`;
+5. **`stage2.c` must equal `stage1.c` byte for byte.** Then the compiler compiled by itself
+   produces, from the same input, the same compiler it was built from: a fixpoint. That is the
+   definition of self-hosting, and it is checkable without trusting either binary's prose;
+6. stage 2 compiles every `bootstrap/karatc/tests/*.krt`, `cc` builds each, and the output must
+   equal the `.expected` file beside it — four programs today: arithmetic and format strings
+   (`sum 42 / negative -7 / float 1.5`), constants and an array store (`false / 7`), a struct, a
+   method and a field (`len2 25 / n 4`), and a loop that writes and reads an array
+   (`sum 140`).
+
+Measured on the dev box, one run: `krt_runtime.h` 31,483 bytes and unchanged; stage 1 343,159
+bytes; `stage1.c` 93,804 bytes; stage 2 312,937 bytes; `stage2.c` identical
+(`89F32D65D06A7EDA…`); **4/4 test programs agree with their `.expected`**. The whole gate takes
+~9 s, of which ~5 s is two `cc` runs over 94 KB of C.
+
+**What it does not cover, stated as a list rather than a hope.** `karatc` compiles the subset it is
+written in: `i64`/`f64`/`bool`/`str`, arrays of `i64` (read, write, `zeros`), structs and methods,
+`const`, `if`/`else`, `while` with clauses, `for x in a`, `return`, assignments and compound
+assignments, calls, methods, fields, casts, the operators of `§ 2`, and the format macros. It does
+not compile `match`, closures, traits, generics, `impl Trait for Type`, `enum`, or the `ui`
+module — it refuses them with a line number instead of emitting something wrong, which is the same
+rule the Rust backend follows. Neither the trivia (`//!` doc comments, `///`) nor the contracts
+(`req`/`ens`/`invariant` clauses) reach the C: they are scanned and dropped, because a contract is
+`check`'s business, not an emitter's.
+
+**What the fixpoint does and does not say.** It says the two compilers agree on one input — the
+compiler's own source — and that agreement is exact, not statistical. It does not say `karatc` is
+correct: a compiler can be consistently wrong, and a fixed point would survive it. What stops that
+is the second half of the gate (each `tests/*.krt` is a program whose output was written down
+before the tool ran, `§ 00`'s rule 9) and `karat check`, which type-checks the compiler's own source
+with the Rust front end on every run. `karatc` is also itself compiled by the Rust backend at step
+2, so a construct that `karatc` emits but the Rust backend would refuse cannot hide: the artifact
+stage 2 links would not exist.
+
 
 ## 8. Proving the overflow away instead of checking for it
 
@@ -654,6 +731,16 @@ something `=` can be applied to by the host emitter. The buffer itself is *not* 
 literal is an ordinary `(int64_t[]){…}` object — so casting the constness off at the one place
 that writes is defined behaviour, not a lie told to the compiler.
 
+**The cast goes on the pointer, not on the sum.** `p` has type `const void*`, and arithmetic on
+a `void*` in GCC is byte arithmetic (a GNU extension, absent from C11). So `(*(int64_t*)(a).p +
+(i))` — cast the *result*, which is what stage 3's first emitter did — addresses byte `i` of the
+array and reads an unaligned `int64_t` across it. It compiled, and it was wrong: on the compiler's
+own source it wrote `S[0]` where it meant `S[3]`, and the symptom was every token index past 200
+turning into garbage. The form above casts first and adds second, so the scaling is by
+`sizeof(int64_t)`. Recorded here because the compiler that emits C has to know this about C, and
+because a fixpoint gate would not have caught it — both `karatc` stages would have been equally
+wrong, and only the test programs with a `.expected` line caught it.
+
 **What the analysis proves.** `0 <= i < len`, in the same interval domain as § 8.1. The length
 is known in two shapes only: an array literal, and a binding whose initialiser was one
 (`let ys = xs` carries it; `let ys = f()` does not). The length map is keyed by the *declared* C
@@ -718,7 +805,8 @@ Three items, all refused **by name with a file and a line**, none of them silent
 | the `ui` module, `asm!`, effect handlers | one line each (`§ 4`) | a Win32 host in the binary, an assembler, a runtime for effects — none of them is a compiler question |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
-`i64` (read and written), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
+`i64` (read, written, allocated with `zeros`, in a field, in a parameter, in a return type),
+structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
 `continue`, `return`, recursion, methods on structs, `req`/`ens`/`invariant`, and every builtin in
 `11 § 4` — including `rand`, which was missing until the audit that produced this section (it now
 shares the evaluator's xorshift64\* and constant seed, so the same program prints the same four
@@ -727,7 +815,9 @@ numbers from both engines, which is what makes it fuzzable).
 Verification is differential, not assertional: section A rebuilds each crate with `gcc -ftrapv`
 and compares the binary against `karat run`, and section D asserts on the emitted C. A feature that
 one engine accepts and the other refuses turns a gate red in the same run — which is how the two
-gaps above stayed visible, and how `rand` and the array store stopped being gaps.
+gaps above stayed visible, and how `rand` and the array store stopped being gaps. The sixth gate
+(`bootstrap/selfhost.ps1`, § 7.3) is the same idea one level up: the compiler this section
+describes compiles a compiler, and the two agree byte for byte.
 
 ## 9. Every core, and the device when there is one
 

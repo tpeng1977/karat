@@ -434,6 +434,18 @@ impl Interp {
                 Value::Float(f) => Ok(Value::Float(f.abs())),
                 other => err(format!("`abs` needs a number, found {}", other.type_name())),
             },
+            // `zeros(n)`: `n` zeroed `i64`s. The reason it exists is that `[0; n]` is a *value* —
+            // the `c` backend materialises it as a compound literal on the stack, which a program
+            // with four tables of ten thousand words (a compiler) cannot afford. `zeros` asks the
+            // runtime for a buffer instead, so the size of a table stops being a size of a stack
+            // frame (`12 § 4.3`).
+            "zeros" => {
+                let n = a0.as_int()?;
+                if n < 0 {
+                    return err("`zeros` needs a non-negative length");
+                }
+                Ok(Value::Arr(Rc::new(RefCell::new(vec![Value::Int(0); n as usize]))))
+            }
             "sqrt" => Ok(Value::Float(a0.as_f64()?.sqrt())),
             "sin" => Ok(Value::Float(a0.as_f64()?.sin())),
             "cos" => Ok(Value::Float(a0.as_f64()?.cos())),

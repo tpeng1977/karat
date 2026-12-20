@@ -37,17 +37,18 @@ measurement wins.
 | dialects | 3 (`safety`, `proved`, `bridge`) | `01 § 10` |
 | C++ parity rows | 32: 25 native, 3 bridge, 4 refuse (3 of the native rows are `(M8)`) | `03 § 6` |
 | diagnostic codes | 35 error codes (10 implemented) + 6 warnings (2 implemented); bands in `04 § 6`, semantics in `08 § 4` | `04 § 6` |
-| `tools/karat` size | 9,521 lines, 10 files, 0 dependencies (front end 3,503 + evaluator, `c` backend with interval, trip-count, index-read/write and thread/device codegen, window host and PNG writer 6,018) | measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 9` |
+| `tools/karat` size | 9,946 lines, 10 files, 0 dependencies (`cgen.rs` 3,852 of them: the `c` backend with interval, trip-count, index-read/write and thread/device codegen; the rest is the front end, the evaluator, the window host and the PNG writer) | measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 9` |
 | fixture crates | 6, one per implemented error class; each checked in both renderings | `tests/README.md` |
 | example crates | 12, all check-clean; 4 of them (`cli-demo`, `index`, `accel`, `compute`) also build and run natively | measured: `karat check examples`; `12 § 4` |
-| vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 17 crates checked in total, 136 functions, 102 goals | measured: `karat check examples vendor`; `09 § 10` |
-| gates | 4: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `tests/proofs.ps1` | `AGENTS.md`; `12 § 8.6` |
-| elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv` | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
-| documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,102 lines |
-| Karat-written compiler code | 1,626 lines in three stages in one crate (`bootstrap/lexer`): `main.krt` 385 lines, lexer, 17 functions; `shape.krt` 490 lines, item grammar, 18 functions; `census.krt` 751 lines, statement grammar, 23 functions; 58 functions, 45 goals; compiled by `karat build` into a 283 KB native exe | measured: `karat check bootstrap/lexer`; `12 § 7` |
-| Karat-written front end, token census | matches `karat tokens` on all 20 `.krt` files, 22,282 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
-| Karat-written front end, item census | matches `karat shape` on 20 `.krt` files, 146 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
-| Karat-written front end, statement census | matches `karat census` on 20 `.krt` files, 158 functions, 1,602 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
+| vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 19 crates checked in total, 283 functions, 191 goals | measured: `karat check examples vendor`; `09 § 10` |
+| gates | 7: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1` | `AGENTS.md`; `12 § 8.6` |
+| elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv`; 108 comparisons / 0 failures at `-Fuzz 30` over 6 crates | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
+| self-hosting fixpoint | `karatc` compiled by the Rust backend emits `stage1.c` (93,804 bytes), `cc` builds stage 2, stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected` | measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3` |
+| documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,388 lines |
+| Karat-written compiler code | 4,042 lines in two crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,416 lines, 89 fn, 44 goals | measured: `karat check bootstrap/lexer bootstrap/karatc`; `12 § 7`, `12 § 7.3` |
+| Karat-written front end, token census | matches `karat tokens` on all 28 `.krt` files, 41,576 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, item census | matches `karat shape` on 28 `.krt` files, 304 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
+| Karat-written front end, statement census | matches `karat census` on 28 `.krt` files, 260 functions, 3,234 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
 
 ## Why a fourth language
 

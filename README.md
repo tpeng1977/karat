@@ -8,23 +8,26 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.3 has a front end, an executable core, a real backend, and one compiler stage
-written in Karat.** It parses manifests, tokenizes source, checks structure, inventories every
+Status: **v0.4 has a front end, an executable core, a real backend, and a compiler written in
+Karat that compiles itself.** It parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
 executable**: the AST is lowered to readable C, and the system C compiler does the last mile
 (assembly, link). Both paths share one AST, so a program that runs also compiles.
 
-Self-hosting has started where it is cheapest to verify, and is gated three times. `bootstrap/lexer`
-is written in Karat; `karat build` compiles it to a native exe with three modes. Stage 0 is the
-lexer: `bootstrap/diff.ps1` requires its token census to equal `karat tokens` on every `.krt` file
-in the repository — **20 files, 22,282 tokens, 0 mismatches**. Stage 1 is the item grammar
-(`src/shape.krt`): `bootstrap/shape.ps1` requires its item census to equal `karat shape` — **20
-files, 146 items, in the same order, 0 mismatches**. Stage 2 is the statement grammar
-(`src/census.krt`): `bootstrap/census.ps1` requires its statement census to equal `karat census` —
-**20 files, 158 functions, 1,602 statements, class by class, 0 mismatches**. That is the front end
-up to *expressions*, not the whole compiler; `12 § 7`, `§ 7.1` and `§ 7.2` say exactly how far it
-goes and what the parser still needs.
+Self-hosting is done, and gated five times. `bootstrap/lexer`, written in Karat, is the front end
+in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **28 files,
+41,576 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **28 files, 304 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **28 files, 260 functions, 3,234
+statements, 0 mismatches**).
+
+`bootstrap/karatc` (2,416 lines of Karat) is the compiler itself: it reads a `.krt` file and
+prints C. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
+compiles the compiler into `stage1.c`, `cc` builds that into stage 2, stage 2 compiles the same
+source into `stage2.c`, and **the two are byte-identical**. Four test programs must print exactly
+what was written down for them before the tool ran. A compiler that reproduces itself and gets
+four independent programs right is a compiler; `12 § 7.3` states the subset it covers and names
+what it refuses.
 
 ```
 karat new      scaffold one of 8 crate kinds
@@ -97,6 +100,7 @@ pwsh ../../tests/run.ps1                 # every fixture must fail, exactly as s
 pwsh ../../bootstrap/diff.ps1            # the Karat-written lexer and the Rust front end agree
 pwsh ../../bootstrap/shape.ps1           # … and agree on every item, in source order
 pwsh ../../bootstrap/census.ps1          # … and agree on every statement, class by class
+pwsh ../../bootstrap/selfhost.ps1         # the Karat compiler reproduces itself, byte for byte
 pwsh ../../tests/proofs.ps1 -Fuzz 60     # the deleted overflow checks, re-tested by -ftrapv
 cargo run --release -- build ../../examples/cli-demo --run
 cargo run --release -- run   ../../examples/cli-demo --time
@@ -166,10 +170,11 @@ are still checked slices with no bodies.
 - No claim that `examples/` build for real hardware. `hello-os` and `gpu-kernel` are refused by
   `karat build` at the first construct the backend cannot lower, with a `file:line`.
 - The trust report is a measurement of source, not a theorem about a binary.
-- Karat does not compile itself yet — only its front end, through statements. `bootstrap/lexer` is
-  real and gated (lexer, item grammar, statement grammar, 0 mismatches on all three censuses), but
-  the rest of the parser needs `enum` lowering in `cgen.rs`, and a self-hosted checker needs a
-  symbol table. `12 § 7`, `§ 7.1` and `§ 7.2` are the honest scoreboard.
+- Karat compiles itself for the subset it is written in, and that is a smaller claim than "Karat
+  compiles Karat". `bootstrap/karatc` reads a `.krt` file and prints C, and `stage1.c` equals
+  `stage2.c` byte for byte; it also refuses `match`, closures, traits, generics, `enum` and the
+  `ui` module by name. `bootstrap/lexer` covers the front end up to statements. `12 § 7`–`§ 7.3`
+  are the honest scoreboard, and `§ 8.8` is the list of gaps.
 
 Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, and
 `AGENTS.md` for the rules that keep the claims from drifting.

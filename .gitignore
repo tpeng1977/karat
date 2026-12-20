@@ -15,3 +15,8 @@ tests/fixtures/*/target/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Generated C and binaries beside a bootstrap test (see bootstrap/selfhost.ps1)
+bootstrap/karatc/tests/*.c
+bootstrap/karatc/tests/*.exe
+bootstrap/karatc/tests/*.err

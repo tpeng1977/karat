@@ -1,0 +1,19 @@
+// structs, fields, a method, and a const used as a size
+struct Vec2 {
+    x: f64,
+    y: f64,
+}
+
+impl Vec2 {
+    fn len2(self) -> f64 {
+        self.x * self.x + self.y * self.y
+    }
+}
+
+const N: i64 = 4;
+
+fn main() {
+    let v = Vec2 { x: 3.0, y: 4.0 };
+    println!("len2 {}", v.len2());
+    println!("n {}", N);
+}

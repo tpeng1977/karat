@@ -1,0 +1,12 @@
+// a first program for karatc: a function, arithmetic, strings, a format string
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let x = 40;
+    let y = 2;
+    println!("sum {}", add(x, y));
+    println!("negative {}", 0 - 7);
+    println!("float {}", 1.5);
+}

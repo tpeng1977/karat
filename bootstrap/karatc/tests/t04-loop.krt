@@ -1,0 +1,26 @@
+// a loop that carries an index into an array, and a function that writes through it
+const N: i64 = 8;
+
+fn fill(a: [i64]) {
+    let i = 0;
+    while i < N invariant { 0 <= i && i <= N } decreases { N - i } {
+        a[i] = i * i;
+        i = i + 1;
+    }
+}
+
+fn sum(a: [i64]) -> i64 {
+    let i = 0;
+    let s = 0;
+    while i < N invariant { 0 <= i && i <= N } decreases { N - i } {
+        s = s + a[i];
+        i = i + 1;
+    }
+    s
+}
+
+fn main() {
+    let a = zeros(N);
+    fill(a);
+    println!("sum {}", sum(a));
+}

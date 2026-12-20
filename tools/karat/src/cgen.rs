@@ -1497,6 +1497,23 @@ impl Cg {
             "bool" => Ok(Ty::Bool),
             "str" | "String" => Ok(Ty::Str),
             "()" | "" => Ok(Ty::Unit),
+            // `[T]` is an array of `T` wherever a type is written: a local, a parameter, a
+            // struct field, a return type. `krt_arr` is `{ const void* p; int64_t n; }`, so a
+            // field or a parameter of this type is two words and the buffer behind `p` is
+            // shared, which is what makes an array a place to keep state rather than a value
+            // to copy (`12 § 4.3`). The *length* is still written once — `a[i] = v` stores into
+            // the buffer, `.push` is still refused by name — so `12 § 8.7`'s premise stands.
+            t if t.starts_with('[') && t.ends_with(']') => {
+                let inner = t[1..t.len() - 1].trim();
+                if inner.is_empty() {
+                    return err("`[]` is not a type: an array needs an element type (`12 § 4.3`)");
+                }
+                let elem = self.ty_text(inner)?;
+                if elem == Ty::Unit {
+                    return err("`[()]` is not a type: an array needs a sized element type");
+                }
+                Ok(Ty::Arr(Box::new(elem)))
+            }
             other if self.structs.iter().any(|s| s == other) => {
                 if self.dev {
                     // The device translation unit carries no struct declarations, so a struct
@@ -2255,11 +2272,14 @@ impl Cg {
                     // Not `const`: the buffer is an ordinary object, and a program may store into
                     // it (`a[i] = v`). `krt_arr.p` stays `const void*` for reads; the one place
                     // that writes casts the constness off, which is defined precisely because the
-                    // object itself was never const (`12 § 8.7`).
-                    "((krt_arr){{ (const void*)({}[]){{ {} }}, {} }})",
+                    // object itself was never const (`12 § 8.7`). The compound literal is only the
+                    // *source*: `krt_arr_lit` copies it, because a literal that escapes the frame
+                    // it was written in must outlive it (`12 § 4.3`).
+                    "krt_arr_lit((const void*)({}[]){{ {} }}, {}, (int64_t)sizeof({}))",
                     ty.c(),
                     vals.join(", "),
-                    items.len()
+                    items.len(),
+                    ty.c()
                 )
             }
             Expr::Closure(..) => {
@@ -2522,6 +2542,9 @@ impl Cg {
             "round" => format!("round({})", a0),
             "pow" => format!("pow({}, {})", a0, a1),
             "now_ms" => "krt_now_ms()".to_string(),
+            // `zeros(n)`: a buffer, not a value on the stack (`12 § 4.3`). Same meaning in both
+            // engines: `n` zeroed `i64`s.
+            "zeros" => format!("krt_zeros({})", a0),
             "sleep_ms" => format!("krt_sleep_ms({})", a0),
             "read_file" => format!("krt_read_file({})", a0),
             "byte_at" => format!("krt_byte_at({}, {})", a0, a1),
@@ -2716,8 +2739,9 @@ impl Cg {
         })
     }
 
-    fn macro_call_slots(&mut self, args: &[Expr], to_buf: Option<&str>) -> R<Vec<String>> {
+    fn macro_call_slots(&mut self, args: &[Expr], to_buf: Option<&str>, to_err: bool) -> R<Vec<String>> {
         let mut lines = Vec::new();
+        let stream = if to_err { "stderr" } else { "stdout" };
         let Some(Expr::Str(fmt)) = args.first() else {
             return err("the first argument of a print macro must be a string literal");
         };
@@ -2728,7 +2752,7 @@ impl Cg {
             match seg {
                 Seg::Text(t) => match to_buf {
                     Some(buf) => lines.push(format!("krt_buf_str(&{}, {});", buf, c_string(&t))),
-                    None => lines.push(format!("fputs({}, stdout);", c_string(&t))),
+                    None => lines.push(format!("fputs({}, {stream});", c_string(&t))),
                 },
                 Seg::Slot { key, width, align, prec } => {
                     let (ty, val) = if key.is_empty() || key.chars().all(|c| c.is_ascii_digit()) {
@@ -2752,7 +2776,7 @@ impl Cg {
                     } else {
                         return err(format!("format string names `{key}`, which is not in scope"));
                     };
-                    lines.push(print_call(ty, &val, width, align, prec, to_buf));
+                    lines.push(print_call_io(ty, &val, width, align, prec, to_buf, stream));
                 }
             }
         }
@@ -2772,9 +2796,12 @@ impl Cg {
         }
         match short {
             "println" | "print" | "eprintln" => {
-                let mut lines = self.macro_call_slots(args, None)?;
+                let err_out = short == "eprintln";
+                let mut lines = self.macro_call_slots(args, None, err_out)?;
                 if short == "println" {
                     lines.push("fputc('\\n', stdout);".into());
+                } else if err_out {
+                    lines.push("fputc('\\n', stderr);".into());
                 }
                 for l in lines {
                     self.pre.push(l);
@@ -2784,7 +2811,7 @@ impl Cg {
             "format" => {
                 let buf = self.fresh("buf");
                 self.pre.push(format!("krt_buf {}; krt_buf_init(&{});", buf, buf));
-                let lines = self.macro_call_slots(args, Some(&buf))?;
+                let lines = self.macro_call_slots(args, Some(&buf), false)?;
                 for l in lines {
                     self.pre.push(l);
                 }
@@ -2856,6 +2883,7 @@ impl Cg {
                         "gpu_device" => Ty::Str,
                         "par_run" | "gpu_run" => Ty::I64,
                         "args" => Ty::Arr(Box::new(Ty::Str)),
+                        "zeros" => Ty::Arr(Box::new(Ty::I64)),
                         other => return err(format!("cannot infer the type of `{other}()`")),
                     },
                 },
@@ -2981,11 +3009,14 @@ impl Cg {
     }
 }
 
-fn print_call(ty: Ty, val: &str, width: i64, align: i64, prec: i64, buf: Option<&str>) -> String {
+fn print_call_io(ty: Ty, val: &str, width: i64, align: i64, prec: i64, buf: Option<&str>, stream: &str) -> String {
     match (ty.clone(), buf) {
         (Ty::I64, Some(b)) => format!("krt_buf_i64(&{}, {}, {}, {});", b, val, width, align),
         (Ty::F64, Some(b)) => format!("krt_buf_f64(&{}, {}, {}, {}, {});", b, val, width, align, prec),
         (_, Some(b)) => format!("krt_buf_pad(&{}, {}, {}, {});", b, str_of(&ty, val), width, align),
+        (Ty::I64, None) if stream == "stderr" => format!("krt_put_i64_f({}, {}, {}, stderr);", val, width, align),
+        (Ty::F64, None) if stream == "stderr" => format!("krt_put_f64_f({}, {}, {}, {}, stderr);", val, width, align, prec),
+        (_, None) if stream == "stderr" => format!("krt_put_s_f({}, {}, {}, stderr);", str_of(&ty, val), width, align),
         (Ty::I64, None) => format!("krt_put_i64({}, {}, {});", val, width, align),
         (Ty::F64, None) => format!("krt_put_f64({}, {}, {}, {});", val, width, align, prec),
         (_, None) => format!("krt_put_s({}, {}, {});", str_of(&ty, val), width, align),
@@ -3008,6 +3039,20 @@ fn describe(e: &Expr) -> String {
         Expr::Macro(n, _) => format!("`{n}!`"),
         _ => "this expression".into(),
     }
+}
+
+/// The runtime preamble of every `c` output, as a standalone header (`karat build
+/// --emit-runtime`). One text, two consumers: the backend prepends it to every translation unit it
+/// emits, and a program that emits C itself (the compiler in `bootstrap/karatc`) `#include`s it.
+/// That is what makes "the two backends share one runtime" a fact a gate can check rather than a
+/// claim in prose (`12 § 7.3`).
+pub fn runtime_header() -> String {
+    let mut s = String::new();
+    s.push_str("/* krt_runtime.h — generated by `karat build --emit-runtime`; do not edit. */\n");
+    s.push_str("#ifndef KRT_RUNTIME_H\n#define KRT_RUNTIME_H\n");
+    s.push_str(RUNTIME);
+    s.push_str("\n#endif /* KRT_RUNTIME_H */\n");
+    s
 }
 
 const RUNTIME: &str = r#"
@@ -3509,6 +3554,33 @@ static char* krt_alloc(size_t n) {
 /* A fixed array: `(ptr, len)`. The element type is static, so nothing is boxed. */
 typedef struct { const void* p; int64_t n; } krt_arr;
 
+/* An array literal is a *fresh* buffer per evaluation. The compound literal the values are
+   written in has automatic storage, so returning its address — `fn mk() -> [i64] { [1, 2, 3] }`
+   — or storing it in a struct that outlives the frame would read a dead object. The copy is
+   what makes `[1, 2, 3]` a value whose lifetime the language promises, and a returned array a
+   real array rather than a dangling pointer (`12 § 4.3`). */
+/* `zeros(n)`: `n` zeroed i64 words, allocated. The reason this exists is that a repeated
+   array literal is a compound literal, i.e. a temporary on the *stack*; four tables of ten
+   thousand words each overflow the default 1 MB Windows stack. A compiler's tables must not be
+   a stack frame (`12 § 4.3`). */
+static krt_arr krt_zeros(int64_t n) {
+    krt_arr a;
+    a.n = n;
+    a.p = calloc((size_t)(n > 0 ? n : 1), sizeof(int64_t));
+    if (!a.p) krt_fatal("out of memory in `zeros`");
+    return a;
+}
+
+static krt_arr krt_arr_lit(const void* src, int64_t n, int64_t esz) {
+    krt_arr a;
+    void* p = malloc((size_t)(n > 0 ? n : 1) * (size_t)esz);
+    if (!p) krt_fatal("out of memory");
+    if (n > 0) memcpy(p, src, (size_t)n * (size_t)esz);
+    a.p = p;
+    a.n = n;
+    return a;
+}
+
 /* A proof the C compiler cannot see is a proof that buys nothing. `krt_assume` hands one fact
    the analysis established to gcc/clang so that the optimiser inherits it instead of
    re-deriving it (`12 § 8.7`). It is an expression, so it can sit in a comma operator. */
@@ -3674,25 +3746,48 @@ static char* krt_join(const char* const* xs, int64_t n, krt_str sep) {
 }
 
 /* align: 0 = default (numbers right, text left), 1 = left, 2 = right, 3 = centre */
-static void krt_pad(const char* s, int64_t width, int64_t align, int64_t default_align) {
+/* every printer comes in two forms: the plain one writes to stdout, and `_f` names the stream.
+   `eprintln!` needs the second, because a compiler's diagnostics are not its output (`12 § 8.8`). */
+static void krt_pad_f(const char* s, int64_t width, int64_t align, int64_t default_align, FILE* f) {
     int64_t n = (int64_t)strlen(s);
-    if (width <= n) { fputs(s, stdout); return; }
+    if (width <= n) { fputs(s, f); return; }
     int64_t pad = width - n;
     int64_t a = align ? align : default_align;
     int64_t left = (a == 2) ? pad : (a == 3) ? pad / 2 : 0;
-    for (int64_t i = 0; i < left; i++) fputc(' ', stdout);
-    fputs(s, stdout);
-    for (int64_t i = 0; i < pad - left; i++) fputc(' ', stdout);
+    for (int64_t i = 0; i < left; i++) fputc(' ', f);
+    fputs(s, f);
+    for (int64_t i = 0; i < pad - left; i++) fputc(' ', f);
+}
+
+static void krt_pad(const char* s, int64_t width, int64_t align, int64_t default_align) {
+    krt_pad_f(s, width, align, default_align, stdout);
+}
+
+static void krt_put_s_f(krt_str s, int64_t width, int64_t align, FILE* f) {
+    krt_pad_f(s ? s : "", width, align, 1, f);
 }
 
 static void krt_put_s(krt_str s, int64_t width, int64_t align) {
     krt_pad(s ? s : "", width, align, 1);
 }
 
+static void krt_put_i64_f(int64_t v, int64_t width, int64_t align, FILE* f) {
+    char b[24];
+    snprintf(b, sizeof b, "%lld", (long long)v);
+    krt_pad_f(b, width, align, 2, f);
+}
+
 static void krt_put_i64(int64_t v, int64_t width, int64_t align) {
     char b[24];
     snprintf(b, sizeof b, "%lld", (long long)v);
     krt_pad(b, width, align, 2);
+}
+
+static void krt_put_f64_f(double v, int64_t width, int64_t align, int64_t prec, FILE* f) {
+    char b[96];
+    if (prec >= 0) snprintf(b, sizeof b, "%.*f", (int)prec, v);
+    else snprintf(b, sizeof b, "%.15g", v);
+    krt_pad_f(b, width, align, 2, f);
 }
 
 static void krt_put_f64(double v, int64_t width, int64_t align, int64_t prec) {

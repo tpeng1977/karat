@@ -868,6 +868,34 @@ sides — because the backend cannot lower `enum` or hold an array of structs (`
 
 ---
 
+## Pass 32 — stage 3: a compiler in Karat, and the fixpoint that says so
+
+`bootstrap/karatc` is a compiler: 2,416 lines that read a `.krt` file and print C. It is the
+first thing in this repository that a *census* could not have been: a census that is wrong about a
+grammar still prints, and a compiler that is wrong about one prints C that does not compute. So
+the gate is not an output comparison either — `bootstrap/selfhost.ps1` requires
+`stage1.c == stage2.c`, byte for byte.
+
+| # | where | the problem | disposition |
+|---|---|---|---|
+| R32-01 | `cgen.rs`, `ty_text` | An array could not be a struct field, a parameter or a return type: `E-0001 no layout`. A compiler that keeps its token stream in a table cannot be written without one | **fixed**: `[T]` → `Ty::Arr(T)` in one function, which covers all three positions. `krt_arr_lit` copies instead of pointing at a compound literal, so returning a literal array is not a dangling frame |
+| R32-02 | `parse.rs` | `[v; n]` was a parse error. Four tables of 98,304 words cannot be written out | **fixed**: expanded at parse time into `n` copies; `n` must be an integer literal |
+| R32-03 | `cgen.rs`, `eprintln!` | The text of `eprintln!(…)` went to **stdout**; only the newline went to stderr. Found because a compiler's diagnostics have to be separable from its output by a redirect | **fixed**: `macro_call_slots(…, to_err)` and `krt_put_*_f` variants on `FILE*`. A real backend bug, invisible until something needed stderr |
+| R32-04 | `bootstrap/karatc`, all four tables | `[0; 98304]` is a *value*: four of them put `fn_main`'s frame at 1,914,336 bytes (`cc -fstack-usage`), past the 1 MB Windows stack | **added**: `zeros(n)`, heap-allocated, in all three engines (`interp`, `cgen`, and `karatc`'s own type/emit tables) |
+| R32-05 | `bootstrap/karatc`, index emission | `(*(int64_t*)(a).p + (i))` casts the *sum*, and `p` is `const void*`, so GCC scales by one byte. On the compiler's own source it wrote `S[0]` where it meant `S[3]`, and stage 2 read token 228,319 out of a 24,576-token table | **fixed**: `(*((int64_t*)(a).p + (i)))`. Recorded in `12 § 8.7` because it is a fact about C the emitter has to know; the fixpoint gate did *not* catch it — both stages were equally wrong — the `.expected` programs did |
+| R32-06 | `bootstrap/karatc`, `print_params` / `fn_body` | A method's receiver (`self`, `&self`, `&mut self`) was emitted as an extra parameter named `self`, colliding with the receiver pointer | **fixed**: the receiver is skipped in both places; `self.f` already lowered to `self->f` |
+| R32-07 | `bootstrap/karatc`, struct literals | `P { x: 3 }` emitted `.x = ` with nothing after it: the field value was never parsed, and `3` became a separate expression | **fixed**: `expect_p(":")` before the value. Caught by a 10-line test, not by the compiler's own source, which never writes a struct literal with a value |
+| R32-08 | `bootstrap/karatc`, `while` clauses | `invariant`/`decreases` are `keyword { … }` pairs. The first `karatc` test written without braces was rejected — correctly: `01 § 7` requires the braces, and the test was wrong, not the compiler | **test fixed**, and the rule is the one `12 § 7.2` already states |
+
+What pass 32 does not claim: that `karatc` is correct. A fixpoint survives a compiler that is
+consistently wrong, which is why the gate has a second half — four programs whose output was
+written down before the tool ran — and why `karat check` type-checks the compiler's source with
+the Rust front end on every build. `karatc` also compiles a subset: no `match`, closures, traits,
+generics, `enum`, or `ui`, each refused by name with a line. The gap that pass 31 named is closed
+for the subset the compiler is written in, and *named* — not closed — for the rest.
+
+---
+
 ## What the twenty-one passes did not fix
 
 Honesty about a review requires saying what it did not reach:

@@ -60,7 +60,23 @@ fn main() -> ExitCode {
         "prove" => cmd_prove(&paths, &flags),
         "trust" => cmd_trust(&paths, &flags),
         "target" => cmd_target(&paths),
-        "build" => cmd_build(&paths, &flags),
+        "build" => {
+            if let Some(p) = &flags.emit_runtime {
+                let body = cgen::runtime_header();
+                match std::fs::write(p, &body) {
+                    Ok(()) => {
+                        println!("wrote {} ({} lines)", p, body.lines().count());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("error: cannot write {}: {e}", p);
+                        ExitCode::from(1)
+                    }
+                }
+            } else {
+                cmd_build(&paths, &flags)
+            }
+        }
         "tokens" => cmd_tokens(&paths),
         "shape" => cmd_shape(&paths),
         "census" => cmd_census(&paths),
@@ -91,6 +107,8 @@ struct Flags {
     ast: bool,
     time: bool,
     emit_c: bool,
+    /// `--emit-runtime [FILE]`: write the `c` backend's runtime preamble as a header.
+    emit_runtime: Option<String>,
     out: Option<String>,
     cc: Option<String>,
     native: bool,
@@ -129,6 +147,21 @@ impl Flags {
                         i += 1;
                     }
                     f.emit_c = true;
+                }
+                "--emit-runtime" | "--emit-runtime=" => {
+                    // `--emit-runtime` and `--emit-runtime=FILE` write the runtime preamble that
+                    // every `c` output is prefixed with, so a program that emits C itself (the
+                    // compiler in `bootstrap/karatc`) can `#include` the same runtime instead of
+                    // copying it. One source of truth: this constant (`12 § 7.3`).
+                    let p = if let Some(v) = a.strip_prefix("--emit-runtime=") {
+                        v.to_string()
+                    } else if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                        i += 1;
+                        args[i].clone()
+                    } else {
+                        "krt_runtime.h".to_string()
+                    };
+                    f.emit_runtime = Some(p);
                 }
                 "--native" => f.native = true,
                 "--run" => f.run_after = true,
