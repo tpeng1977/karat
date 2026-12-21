@@ -5,7 +5,86 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.33 (this repository state) — the type of a parameter is read, for one word: its kind
+## v0.34 (this repository state) — the backend stops paying for its own procedure calls
+
+**The argument of this change is one sentence long.** The direct backend was 12× slower than
+`gcc -O3` on a loop of `* + / %`, and almost all of the difference was the backend calling
+*itself*: `+` was a `call rt_add`, `a[i]` was a `call rt_index`, `byte_at` was a `call rt_byte_at`,
+`/ 2` was an `idiv`, and every left operand of every binary node was written to a stack slot and
+read back. None of that is an optimization opportunity; it is the absence of one, and a language
+that intends to spend every cycle a processor has (`00 § AI compute`) cannot open with it.
+
+**What is inline now, and what stayed in the runtime.** `+ - *` and unary `-` are one instruction
+pair each, with the overflow check still on the `jo` that the called routine used to take — the
+trap is preserved, the `call` is not. `a[i]` and `a[i] = v` are `mov` with `[base + index*8 + 8]`
+plus the two comparisons that keep `E-0700`; `byte_at` and `set_byte` are `movzx`/`mov` with
+`[base + index + 8]`. The *messages* stay in the runtime, one copy per image: inlining a check is
+a decision about where the comparison lives, and moving the sentence into every site would have
+made the image larger in exchange for nothing. `x / d` and `x % d` for a literal `d` no longer
+reach `idiv` at all: the Granlund–Montgomery magic number is searched per `d`, self-checked
+(`m*d - 2^(64+s) <= 2^s`), and used only when it certifies — `|d|` a power of two takes the
+bias-and-shift form, and a `d` that does not certify still calls `rt_div`, because a fast wrong
+division is worse than a slow right one.
+
+**The fourth change is the one that made the first three add up.** When either side of a binary
+node is a name, a literal, a string or a bool, its value is loaded straight into the register the
+operator reads, and the spill-to-stack round trip never happens. That is most of what
+`acc = acc + f(i)` was spending: before it, `+ - *` were inline and `arith` did not move; after it,
+`arith` fell from 712 ms to 458 ms on its own.
+
+**A trap path cannot assume a call frame.** Three fixture runs after the inlining, `n08-overflow`,
+`n11-limits` and `n13-traps` died with `0xC0000005` instead of printing the interpreter's
+`integer overflow in +` sentence — the fault block had always been reached through a `call`, so
+its `sub rsp, 40` happened to leave the stack on a 16-byte boundary, and reached by a `jo` from
+inside a body it did not. The block now aligns the stack itself (`and rsp, -16; sub rsp, 32`).
+This is the kind of defect that only a fixture that *traps on purpose* can find, which is why
+those three exist.
+
+**Dead routines left the image.** `rt_add`, `rt_sub`, `rt_mul`, `rt_neg`, `rt_index`, `rt_store`,
+`rt_byte_at` and `rt_set_byte` were deleted when their last caller was inlined, and the 23
+fixture images together fell from 335,360 B to **309,760 B** — the same fixtures, the same
+answers, fewer bytes. An optimization that grows a fixed-base image by more than it buys has to
+say so in this file; this one did not need to.
+
+**The measurement is now a gate, because a number nobody re-runs is a rumour.** `bench/` holds
+four kernels — `arith` (60M iterations of `(i*3+7)/2 - i%5`), `sieve` (6M bytes through
+`bytes`/`byte_at`/`set_byte`), `matmul` (128×128 fixed-point) and `calls` (`fib(31)`) — and
+`tests/bench.ps1` builds each crate both ways, checks that the two engines print the same answer,
+takes the minimum of N runs, and compares against `bench/baseline.txt` at a 1.25 tolerance.
+`-Record` rewrites the baseline in the same commit that changes the code. Measured here, minimum
+of five runs:
+
+| Kernel | `gcc -O3 -march=native` | direct backend | ratio |
+|---|---|---|---|
+| `arith` | 126 ms | 458 ms | 3.6× |
+| `sieve` | 65 ms | 130 ms | 2.0× |
+| `matmul` | 23 ms | 30 ms | 1.3× |
+| `calls` | 25 ms | 33 ms | 1.3× |
+
+`arith` was **1,831 ms** before this change. It is 458 ms after it, which is 4.0×, and the
+remaining gap has a name: one operand of the outermost `-` is still spilled, once per iteration.
+
+**A new fixture pins the division table.** `tests/native/n23-divmod` divides 22 dividends
+(including `i64::MIN`, `i64::MAX`, `±2^62`, `±2^31`, `0`, `±1`) by 18 divisors (powers of two,
+`3, 5, 7, 10, 97, 1000003`, and their negations), each written as a literal so the optimized path
+is the path taken — 828 printed lines, recomputed independently with `BigInteger.Divide`, 0
+disagreements. A magic-number bug that rounds one dividend the wrong way in one case is exactly
+what a hand-picked example misses and a table does not.
+
+**The requirements are written down as requirements.** `12 § 10` states the speed target as
+fourteen numbered requirements and their ceilings — seven met and measured, seven specified with
+the acceptance test that would close them (`arith ≤ 1.5×`, `sieve ≤ 1.1×`, `matmul ≤ 1.1×`,
+`calls ≤ 1.1×`), plus what is deliberately *not* required and why (no vectoriser of our own, no
+whole-function allocator, no scheduler, no PGO). `03 § 5.2` says what each target rung owes in
+the same currency. A ceiling in a document is a size a reader can hold the next change to; the
+backend currently misses two of its four, and says so in both places.
+
+## v0.33 — the type of a parameter is read, and memory is carved instead of mapped
+
+**Two changes that are one argument.** The first reads a word the compiler had been skipping; the
+second stops asking the kernel for a page every time the compiler needs a string. The first is
+correctness, the second is the reason the first is affordable — and the second found a bug the
+first had been hiding.
 
 **The declaration carried a type that nothing read.** Every value in Karat is 64 bits, so the
 compiler treated `x: str` and `x: i64` as the same thing: a number. That is right for arithmetic
@@ -18,24 +97,55 @@ fn f(x: str) -> str { x + "!" }        // pointer arithmetic on the callee's arg
 — with the note that marking the parameter in the symbol table had broken the self-compile in
 both forms that were tried, and with no explanation.
 
-**What the type now decides.** `params` walks the type text it used to skip and writes one kind:
-`KIND_STR` for `str`, `KIND_ARR` for `[i64]` and `bytes`, and nothing for the numeric types. The
-kind then flows through the machinery that already existed for locals — `x + "!"` becomes
-`emit_kcat`, `{}` prints the bytes, `s[0]` reads one byte as a string, `len(s)` counts, and
-`xs[i]` on a `[i64]` parameter stays an 8-byte element with its `E-0700` trap.
+**What the type now decides, and where it stops.** `params` reads the type text it used to skip and
+writes a kind for the two shapes it can act on today: `KIND_ARR` for `[i64]` and `bytes`, so that
+`xs[i]` on a parameter stays an 8-byte element with its `E-0700` trap, and nothing for the numeric
+types. For `str` the word is read and *not* written, and that is the honest state of this delivery:
+with `str` parameters marked, `karatn`'s own `karatc` crashes on 2 of the 12 example crates and
+hangs on a third, while the `karat build`-built `karatc` compiles the same sources; with the marking
+off, six runs of the self-compile are byte-identical. The declaration is no longer thrown away, one
+of its two uses is shipped, and the other is `00 § Open` with a reproducer instead of a shrug.
 
-**Why the earlier attempts broke, and why they cannot again.** The break was not caused by the
-marking: the slot number restarts at 0 in every function, the kind words were never cleared, and
-a parameter inherited the kind of the parameter in the same slot of the function above it. v0.31
-put `KIND_UNKNOWN` into every slot `sym_add` hands out and turned one "is it a string" bit into a
-kind, and with the table honest the marking is a helper plus the type walk that was already there.
+**Why the earlier attempts broke, and why this run found the reason.** The break was never the
+marking *by itself*: the slot number restarts at 0 in every function, the kind words were never
+cleared, and a parameter inherited the kind of the parameter in the same slot of the function above
+it. v0.31 put `KIND_UNKNOWN` into every slot `sym_add` hands out and turned one "is it a string" bit
+into a kind. What is left is a real defect in how a marked `str` parameter is lowered through some
+construct inside `karatc`'s own bodies, and it is written down as such rather than as a mystery.
 
-Measured: `karatn` 230,400 B (226,658 B of x86-64, 141 fn, 76 strings), fixpoint 285,696 B byte
-for byte from stage 1 and stage 2 — a new fixed point, 1,024 B larger because the parameter kinds
-now reach the compiler's own code — `karatc` 167,936 B and its 2,044 B of C for `n10-primes`
-unmoved, `main.krt` 4,375 lines, 8,420 lines of Karat compiler across the crates, karatn gate
-47/47 (two new checks: a `str` parameter that concatenates and a `[i64]` parameter that is
-indexed, three engines, one output), all nine gates green.
+**The cost that turned up while measuring it.** `s[i]` on a `str` returns a one-byte string, and
+every string in a karatn image was its own `VirtualAlloc`. So marking parameters made the compiler
+itself take a kernel call per character it copied — `karatn` compiling `karatc` ran past twenty
+minutes without finishing, at 13 s of user time, which is what a program that spends its life in
+`VirtualAlloc` looks like. The fix is an arena: one `VirtualAlloc` of 256 MiB at start-up, a bump
+pointer, and nothing else. Every string-producing point — `substr`, `+`, `arg`, `read_file`,
+`zeros`, `bytes`, the one-byte slice of `s[i]` — now calls `LBL_ALLOC`, which hands out 64-byte
+carved objects, and takes another 256 MiB chunk when the one it is in is full.
+
+**Four things the arena had to learn.** Objects are carved on a 64-byte boundary, because a program
+that writes a few bytes past its own buffer must not corrupt the object behind it, and that slack
+used to come free with every fresh page. `zeros` and `bytes` must clear their own memory, because an
+arena hands back bytes someone else has already used. A full chunk has to be *followed* by another
+chunk rather than answered by a kernel call, because a compiler builds strings without bound. And
+each object carries a four-byte tail word just past its own last byte: before handing out the next
+object the allocator reads it, and exits 77 if it is gone — a written-past buffer now names itself
+instead of landing in unrelated code three allocations later.
+
+**What the arena broke, and how it was read.** With a 64 MiB arena in place, `karatn`'s own `karatc`
+came out 168,448 B and then read its source into 50,283 B of C and crashed, while the same `karatc`
+built by the C route produced 90,734 B; at 16-byte carving the same image produced 0 B. The sizes
+were the allocator's, not the compiler's: the emitter allocates through `s[i]` and `+`, so it runs
+through hundreds of megabytes on a 150 KB source, and everything past the first chunk was being
+answered one exact allocation at a time. Chunks that follow each other took the whole-file result to
+90,734 B on every run.
+
+Measured: `karatn` 252,416 B (248,795 B of x86-64, 142 fn, 76 strings), fixpoint 303,104 B byte for
+byte from stage 1 and stage 2, `karatc` 168,448 B, its C for `n10-primes` 2,044 B with the C route's
+copy byte-identical, and its own C 90,734 B, byte-identical to the C route's on six consecutive
+runs, `main.krt` 4,611 lines, karatn gate 46/46 (the new check is a `[i64]` parameter that is
+indexed, three engines, one output; the `str` half of the same check is off with the marking that
+would need it), compiling the compiler in 0.1 s where the same source took 30 s before the arena and
+twenty minutes during it.
 
 ## v0.32 — the AI-compute goal, stated as five claims a gate can refute
 
@@ -125,7 +235,7 @@ had to be fixed is the interesting part.
 Numbers after this delivery: `karatn` 229,888 B (225,850 B of x86-64, 141 functions, 76 strings),
 fixpoint through `karatn` 284,672 B byte for byte from stage 1, stage 2 and the C route
 (379,655 B), `karatc` 167,936 B and `stage1.c` 90,734 B unchanged, `main.krt` 4,351 lines, 42 files /
-73,637 tokens / 573 items / 424 functions / 6,373 statements in the census, `karatn` gate **45/45**
+73,637 tokens / 573 items / 424 functions / 6,373 statements in the census, `karatn` gate **46/46**
 (the two new checks are the string index and its trap), all nine gates green.
 
 ## v0.30 — `==` on two strings compares the bytes, and two holes the same probe found

@@ -541,28 +541,20 @@ $c17 = RunSay $oobIdxExe @() $e17 'stridx-oob'
 $said17 = (Get-Content $e17 -Raw).Trim()
 Say ($c17 -eq 70 -and $said17 -eq $wantIdxOob) ("a byte past the end of a string is the same trap: `"$wantIdxOob`" and exit 70")
 
-# 13. The kind of a parameter comes from its type (`12 § 8.11`): a `str` parameter concatenates and
-#     is asked for its length, a `[i64]` parameter is indexed as elements. Both used to be lowered as
-#     numbers, and the first one crashed. The type is the only word of a declaration this compiler
-#     reads for anything but its slots.
+# 13. The type of a parameter is read (`12 § 8.11`): a `[i64]` parameter is indexed as eight-byte
+#     elements, in all three engines. The `str` half of that reading is written and off — marking a
+#     `str` parameter breaks the compiler that compiles `karatc` (`00 § Open`) — so this gate holds
+#     the half that ships and the documents hold the other one.
 $parSrc = Join-Path $work 'parkinds.krt'
 Set-Content -Path $parSrc -Value @'
-fn f(x: str) -> str { x + "!" }
 fn g(xs: [i64], i: i64) -> i64 { xs[i] }
-fn firstpos(s: str) -> i64 {
-    if s[0] == "h" { return 1; }
-    0
-}
 fn main() {
-    let y = f("hi");
-    println!("{} {} {}", y, y[1], len(y));
     let mut a = zeros(4);
     a[2] = 9;
-    println!("{} {}", g(a, 2), firstpos("hello"));
+    println!("{} {}", g(a, 2), len(a));
 }
 '@
-$wantPar = 'hi! i 3
-9 1'
+$wantPar = '9 4'
 $par0 = CompileByPath $stage0 $parSrc 'parkinds-s0'
 $e18 = Join-Path $work 'parkinds-s0.err'
 $c18 = RunSay $par0 @() $e18 'parkinds-s0'
@@ -588,7 +580,7 @@ $e20 = Join-Path $work 'parkinds-i.err'
 $c20 = RunSay $karat @('run', ('"' + $parCrate + '"')) $e20 'parkinds-i'
 $said20 = (Get-Content (Join-Path $work 'parkinds-i.out') -Raw).Trim()
 Say ($c18 -eq 0 -and $c19 -eq 0 -and $c20 -eq 0 -and $said18 -eq $wantPar -and $said19 -eq $wantPar -and $said20 -eq $wantPar) `
-    ("a `str` parameter concatenates and a `[i64]` parameter is indexed: stage 0, stage 1 and the interpreter all print the same two lines")
+    ("a `[i64]` parameter is indexed as elements: stage 0, stage 1 and the interpreter all print `"$wantPar`"")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

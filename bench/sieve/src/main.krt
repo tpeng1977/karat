@@ -1,0 +1,41 @@
+//! `bench/sieve` — the memory path: two million bytes written one at a time through
+//! `set_byte`, then read back through `byte_at`.
+//!
+//! Every store here is a checked store, so the loop measures what the check costs when it
+//! cannot be elided and what the address arithmetic costs when the backend has no addressing
+//! mode to fold the index into. The sieve itself is the standard one, so the answer is a
+//! number that can be looked up rather than trusted.
+
+fn main() {
+    let n = 6000000;
+    let flags = bytes(n);
+    let mut i = 2;
+    while i < n
+        invariant { 2 <= i && i <= n }
+        decreases { n - i }
+    {
+        if byte_at(flags, i) == 0 {
+            let mut j = i * 2;
+            while j < n
+                invariant { i < j && j <= n }
+                decreases { n - j }
+            {
+                set_byte(flags, j, 1);
+                j += i;
+            }
+        }
+        i += 1;
+    }
+    let mut count = 0;
+    let mut k = 2;
+    while k < n
+        invariant { 2 <= k && k <= n }
+        decreases { n - k }
+    {
+        if byte_at(flags, k) == 0 {
+            count += 1;
+        }
+        k += 1;
+    }
+    println!("{}", count);
+}

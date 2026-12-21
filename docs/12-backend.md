@@ -425,7 +425,7 @@ node kinds, lvalue emission, format-string lowering, and the C naming scheme (`f
 `m_S_<Type>_<name>`, `struct S_<Type>`, `C_<const>`). It is written in the subset the `c`
 backend lowers (`§ 8.8`), so the Rust toolchain can compile it — and it can compile itself. Since v0.26 the
 direct backend can compile it too: `karat native bootstrap/karatc` builds this compiler with no C
-compiler in the chain (140,288 bytes), and the `karatc` it produces with `karatn` writes byte for
+compiler in the chain (141,824 bytes), and the `karatc` it produces with `karatn` writes byte for
 byte the C this section describes (`§ 8.11`).
 
 The state it keeps lives in four `[i64]` arrays created by `main` and passed by value to every
@@ -860,18 +860,23 @@ the code generator, the image writer, and a runtime made of instructions rather 
 functions. No `cc`, no assembler, no linker, no object files, no libc. The image calls three
 kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
 
-**Measured** (this machine, `--release`, 22 fixtures in `tests/native`):
+**Measured** (this machine, `--release`, 23 fixtures in `tests/native`):
 
 | | |
 |---|---|
-| images | 3,584 B … 7,168 B; 105,472 B for all twenty-two |
-| runtime | emitted per routine: a program pays only for `rt_str`/`rt_read_file`/`rt_zeros`/`rt_arg`/`rt_index` that it reaches, so `hello` carries one writer and a number printer and nothing else |
+| images | 3,584 B … 7,168 B; 309,760 B for all twenty-three |
+| runtime | emitted per routine: a program pays only for `rt_str`/`rt_read_file`/`rt_zeros`/`rt_arg`/`rt_write_bytes` that it reaches, plus one copy of the bounds trap (`err_bounds`) however many indexed accesses it has, so `hello` carries one writer and a number printer and nothing else |
 | imports | 3 (`GetStdHandle`, `WriteFile`, `ExitProcess`) … 8, added on first use |
 | encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms |
 
 For scale: the same `hello` through `karat build` and `cc` is 93,804 B of C and a 343,159 B
 executable. The direct backend is two orders of magnitude smaller because it carries no libc,
 no unwind tables, no debug sections — and, correspondingly, has none of them.
+
+What that size and that directness cost in speed, what has been done about it, and what the
+remaining gap to a C compiler is made of, is `§ 10`. It is the half of this backend that no
+fixture can check: every fixture here asks whether the answer is right, and none of them asks
+how long it took.
 
 **What it lowers** — the third column is the answer, and it is a column, not a claim:
 
@@ -1224,18 +1229,25 @@ table is a *kind* rather than a bit: `KIND_STR`, `KIND_ARR` for a `zeros(n)` or 
 (`let_is_arr`), `0` for a number. Gate: `"abcdef"` read at 0 and 3 and `len(s[0])` print `a d 1`, a
 loop that rebuilds the string prints `same 6`, and `s[3]` on `"abc"` prints the interpreter's own
 `error[E-0700]: index 3 is out of bounds for length 3` and exits 70 — from stage 0, stage 1 and the
-interpreter. 47/47.
+interpreter. 46/46.
 
-**The type is read for one word: its kind.** With the table honest, marking a parameter became
-possible, and `params` now walks the type text it used to skip. `str` → `KIND_STR`, `[i64]` and
-`bytes` → `KIND_ARR`, everything else stays a number; the kind then flows through the machinery
-that already existed for `let` bindings — `emit_kcat` for `+`, the byte printer for `{}`,
-`LBL_ICHK`/`LBL_SUBSTR` for `s[0]`, `len`, and the 8-byte element with its trap for `xs[i]` on a
-`[i64]` parameter. Gate: one program whose functions take a `str` and a `[i64]`
-(`f(x: str) -> str { x + "!" }`, `g(xs: [i64], i: i64) -> i64 { xs[i] }`, and `s[0] == "h"` on a
-parameter) prints `hi! i 3` and `9 1` from stage 0, stage 1 and the interpreter. The fixpoint moved
-to 285,696 B — 1,024 B larger, because the parameter kinds now reach the compiler's own code — and
-is byte-identical from stage 1 and stage 2. 47/47.
+**The type is read for one word, and only half of it is acted on.** With the table honest, marking
+a parameter became possible, and `params` now walks the type text it used to skip: `[i64]` and
+`bytes` → `KIND_ARR`, everything else stays a number, and the *word* `str` is recognized but not
+written into the table. The half that ships is the half that decides an element width: `xs[i]` on a
+`[i64]` parameter is an 8-byte element with its `E-0700` trap, in stage 0, stage 1 and the
+interpreter, and the gate holds exactly that (`g(xs: [i64], i: i64) -> i64 { xs[i] }` printing
+`9 4`, 46/46).
+
+The half that does not ship is `KIND_STR`, and the reason is measured rather than suspected: with
+`str` parameters marked, a probe of eight such functions (concatenate, compare, slice, count, pass
+on, reassign, call twice, build in a loop) prints the same eight lines from an image as from the
+evaluator — and the `karatn`-built `bootstrap/karatc`, whose bodies use all of those, crashes on two
+of the twelve example crates, hangs on a third, and gives a different truncation point on repeated
+runs of the same input, while the `karat build`-built `karatc` compiles all twelve and six
+consecutive self-compiles of `karatn` are byte-identical with the marking off. `00 § Open` carries
+that state and the two constructs to look at first. The fixpoint is 303,104 B, byte-identical from
+stage 1 and stage 2, and 46/46.
 
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
@@ -1281,7 +1293,7 @@ emitter, and until v0.26 only the C backend could build it, which made "Karat co
 of the subset compiler and not of the real one. Measured on 2026-12-21:
 
 ```
-karat native bootstrap/karatc              -> 140,288 B, 89 fn, 132,122 B of x86-64, 273 strings
+karat native bootstrap/karatc              -> 141,824 B, 89 fn, 132,122 B of x86-64, 273 strings
 karat native bootstrap/karatn              -> 205,824 B, 129 fn
 karatn karatc/src/main.krt kc.exe          -> 164,352 B, exit 0, no C and no cc in the build
 kc.exe n10-primes/src/main.krt             -> the C the C-built karatc writes, 2,044 B, identical
@@ -1410,5 +1422,137 @@ fail, and a failed build is a *fallback*, so the program printed the right answe
 while reporting the GPU's name. `KARAT_OCL_LOG=1` exists because of that hour: the fastest wrong
 answer this backend can give is a correct answer from the wrong engine.
 
+## 10. Speed: the requirements, not the wish list
 
+`00 § AI compute` says which workloads decide whether this language is worth writing: the ones
+that spend every cycle the processor has, on every processor it has. A compiler whose output is
+ten times slower than a C compiler's on a loop of `* + / %` cannot make that claim, whatever its
+type system says. So the direct backend's speed is not an aesthetic preference here; it is a
+target with numbers attached, and this section is the target statement.
 
+Two rules govern everything below.
+
+**A number is a measurement, never an estimate.** Every claim in this section names the machine,
+the benchmark, the run count and the statistic (minimum of N). A figure that cannot be
+reproduced by `pwsh tests/bench.ps1` does not belong in a document, and the review log records
+each figure that was withdrawn for failing this rule (`07 § Pass 54`).
+
+**An optimization that changes behaviour is a bug, not a speed-up.** The three-way agreement
+(`tests/native.ps1`: interpreter == machine code == written-down expectation), the trap
+messages and exit statuses, and the agreement between the C route and the direct route are
+invariants of the compiler. No requirement in this section may be met by weakening one of them,
+and a pass that cannot show both a timing change and an unchanged gate report is not a pass.
+
+### 10.1 The four requirements that are met today
+
+These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the
+property a reader can check, not as the trick that achieves it.
+
+| # | Requirement | How it is checked | Status |
+|---|---|---|---|
+| O1 | **No call in the arithmetic of an integer expression.** `+ - *` on two `i64` are one instruction pair each, with the overflow check still on the `jo` the called routine used to take; `-x` is `neg`. | `tests/native/n08-overflow`, `n11-limits`, `n13-traps` print the same trap text and status as the interpreter | met |
+| O2 | **No `idiv` for a constant divisor, and no guess either.** `x / d` and `x % d` for a literal `d` are strength-reduced by the Granlund–Montgomery construction, self-checked per `d` (`m*d - 2^(64+s) <= 2^s`), with the sign correction and the `x - q*d` remainder; any `d` the search cannot certify falls back to `idiv` | `tests/native/n23-divmod`: 22 dividends (including `i64::MIN`, `i64::MAX`, `0`, `±1`) against 18 divisors, 828 lines, independently recomputed with `BigInteger` | met |
+| O3 | **An indexed access is an addressing mode, not a helper call.** `a[i]` and `a[i] = v` are `mov` with `[base + index*8 + 8]`, plus the two comparisons that keep `E-0700`; `byte_at`/`set_byte` are `movzx`/`mov` with `[base + index + 8]`. The check is inline; the *message* stays in the runtime, one copy per image. | `tests/native` 23/23, including the out-of-range read, store and `set_byte` fixtures that print `error[E-0700]` and exit 70 in all three engines | met |
+| O4 | **An operand that is a name or a literal never touches the stack.** When one side of a binary node is a local, a constant, a string or a bool, it is loaded straight into the register the operator reads. | `n23-divmod` (literally every line is this shape); `bench/arith` | met |
+
+Three supporting requirements came out of the same work and are equally testable:
+
+| # | Requirement | How it is checked | Status |
+|---|---|---|---|
+| O5 | **An image carries no runtime routine that nothing calls.** The routine for `+`, `-`, `*`, unary `-`, `a[i]`, `a[i] = v`, `byte_at` and `set_byte` were deleted when their last caller was inlined; the image size fell rather than grew | the 23-fixture image total is 309,760 B after the change, against 335,360 B before it, for the same fixtures | met |
+| O6 | **A trap may be reached from any stack depth.** A fault path must not assume a call frame is present just because it used to be reached through a `call`. The fault block now aligns the stack itself (`and rsp, -16; sub rsp, 32`) | the three trap fixtures: reached inline, they crashed with `0xC0000005` until this was fixed, and print the right sentence and status after | met (regression caught in `07 § Pass 54`) |
+| O7 | **A regression is measured against a recorded baseline, not against someone's memory.** `pwsh tests/bench.ps1` rebuilds four kernels two ways, checks that the two engines agree on the answer, and compares the minimum of N runs with `bench/baseline.txt` at a 1.25 tolerance; `-Record` rewrites the file | the gate itself; `tests/README.md § The benchmark gate` | met |
+
+Measured on this machine (Windows, `-O3 -march=native` for the C route, minimum of five runs,
+`pwsh tests/bench.ps1 -Record -Runs 5`). The middle column is the ratio the requirements in
+`10.2` are written against:
+
+| Kernel | C `-O3` | direct backend | ratio | what dominates the direct image |
+|---|---|---|---|---|
+| `arith` — 60M iterations of `(i*3+7)/2 - i%5` | 126 ms | 458 ms | **3.6×** | the spill of one operand of the outermost `-`, once per iteration |
+| `sieve` — 6M-byte sieve through `bytes`/`byte_at`/`set_byte` | 65 ms | 130 ms | **2.0×** | a bounds check per byte, where C hoists it |
+| `matmul` — 128×128 fixed-point, three arrays | 23 ms | 30 ms | **1.3×** | already at the addressing-mode floor |
+| `calls` — `fib(31)`, 2.7M calls | 25 ms | 33 ms | **1.3×** | the call itself (frame, save, restore) |
+
+The same loop took **1,831 ms** when this work started, so O1–O4 are worth 4.0× on `arith` and
+the remaining gap to C is a single, named thing. That is the pattern this section is trying to
+institutionalise: not "faster", but "this much faster, because of this, checked by that".
+
+### 10.2 The requirements that are not met
+
+Written as requirements because they are what the next passes are for. None of them is a
+promise about a date; each is a property with a check, and the check is the definition.
+
+| # | Requirement | Acceptance | Why it is not done yet |
+|---|---|---|---|
+| O8 | **An expression's temporaries live in registers, not in the frame.** A stack-in-registers evaluator over the expression tree (Sethi–Ullman numbering over the six scratch registers available at the point of use, spilling only when the nesting exceeds them). The frame is for locals and for values that cross a call, not for the intermediate of `a + (b*c)`. | `arith` ratio ≤ 1.5× and `matmul` ≤ 1.1×, with all 23 fixtures and `n23`'s 828 lines unchanged | the two-operand scheme in O4 covers the case that happens most; the general case needs a register-state model inside `expr`, which is a rewrite of the emitter's contract, not an added case |
+| O9 | **A bounds check whose index range is known is not executed.** Inside a loop whose index was already proved to lie in `[0, len)` — the same interval analysis `§ 8.7` runs for the C route — the inline comparison pair is dropped, and the trip count is what carries the proof. | `sieve` ratio ≤ 1.1×; a fixture where the range is *not* proved still traps, printed by `E-0700`, so the deletion is a proof and not an assumption | the analysis exists for the C backend and has not been moved into the direct one; it needs the interval domain to be shared rather than re-implemented, which is a refactor |
+| O10 | **Constant folding and propagation happen before emission.** `2*3` is `6` in the image; a local assigned once from a constant is that constant at its uses within the basic block. | a fixture whose image contains no `imul` for a folded product; `arith` and `sieve` unchanged or better | needs a place to happen that both backends share — the AST is parsed once and lowered three times, and an optimizer that lives in only one path is a second language |
+| O11 | **A comparison used as a branch is a branch.** `while i < n` emits `cmp` + `jcc` today only because `if`/`while` consume a value; a comparison in *value* position stays `setcc`, and the two must not be the same sequence when the value is consumed by `jcc` | a fixture whose loop head is `cmp`/`jcc` with no `setcc`/`test` pair between them | it is a peephole over an expression that `expr` has already lowered; the cheapest correct form is for `block`/`stmt` to ask for a *condition* rather than a value, which changes one signature and every call site |
+| O12 | **A function that needs no frame does not build one.** Leaf functions that call nothing and spill nothing emit no `push rbp`/`mov rbp, rsp`/`sub rsp`; arguments stay where the caller put them. | `calls` ratio ≤ 1.1×; `fib` recursion depth and results unchanged on all fixtures | the slot addressing is `rbp`-relative by construction (`disp(slot) = -8*(slot+1)`); removing the frame means a second addressing mode for locals, and the two must not disagree about which slot a name is |
+| O13 | **Code layout is a decision, not an accident.** Every loop head is 16-byte aligned, and cold code (traps, error strings, rare paths) is placed after the hot bodies rather than between them. A 15% swing on a tight loop from a shift of eight bytes is a measurement this repository has already seen once (`07 § Pass 54`) and cannot keep discovering by accident. | the four ratios vary by less than 5% between two builds that differ only in the order of unrelated functions | needs a two-pass emitter: today the code is one `Vec<u8>` written front to back, and alignment has to be inserted *before* the label that needs it, which means knowing where labels will be |
+| O14 | **Every ratio has a ceiling in the repository.** `bench/baseline.txt` records both columns, not only the direct one, and `documents`/`00 § Canonical numbers` state the ceilings. A ratio that crosses its ceiling fails the gate the way a wrong answer does. | the gate; the file | the ceilings in `10.3` are the proposal; they become the recorded value in the change that makes them true |
+
+### 10.3 The ceilings
+
+These are the numbers this project is willing to be held to. They are stated as ratios against
+`gcc -O3 -march=native` on the four kernels, on this machine, because a ratio is the only form of
+this claim that survives a hardware change. A ceiling is not a target to approach slowly; it is
+the line above which the backend is considered unfinished.
+
+| Kernel | Today | Ceiling | What closing it requires |
+|---|---|---|---|
+| `arith` | 3.6× | **1.5×** | O8 |
+| `sieve` | 2.0× | **1.1×** | O9 |
+| `matmul` | 1.3× | **1.1×** | O8 (the third operand of the inner sum is still spilled) |
+| `calls` | 1.3× | **1.1×** | O12 |
+
+Two further ceilings belong to the project rather than to a kernel:
+
+- **The self-hosting compiler compiles itself in under ten seconds** on this machine, from source
+  to a written image, with no `cc` in the chain. It is the only end-to-end workload in the
+  repository big enough to feel a backend regression the benchmarks miss, and it is already the
+  slowest thing the gates do.
+- **No image grows for a reason that is not written down.** The 23 fixtures total 309,760 B; a
+  change that adds bytes states which requirement bought them, in the changelog entry, in the
+  same commit. The alternative — an image that creeps upward because every pass adds its own
+  helper — is how a "small compiler" stops being one.
+
+### 10.4 What is deliberately not a requirement
+
+Each of these is a real technique, and each is refused for a reason that is a property of this
+project rather than a lack of time.
+
+- **A vectoriser of our own.** `§ 8` already reaches the vector units by emitting C that a C
+  compiler can vectorise, and `§ 9` reaches the GPU by emitting OpenCL. A third vector path in
+  x86-64 assembly would be a third thing to be wrong in, for a backend whose job is to be the one
+  that needs no other compiler. SIMD belongs in the C route and on the device; the direct route
+  is the floor, and the floor is scalar.
+- **Whole-function register allocation.** It is the classic next step and it is not this step:
+  allocation over a whole function is where the compiler starts needing a liveness model, a
+  spill heuristic and a scheduler, and the requirements above buy most of the distance with
+  properties that can be stated in one sentence each. If O8 is not enough, the honest next
+  question is whether the direct backend should exist at all for compute-heavy crates — and the
+  answer to that is `§ 9`, not a bigger allocator.
+- **Instruction scheduling, branch prediction hints, PGO.** All three are unmeasurable at this
+  size: the kernels here are a few hundred instructions, the branch behaviour is the loop's, and
+  there is no workload distribution to profile. A hint that is not measured is a comment.
+- **A second optimizer for the C route.** The C route's optimizer is `gcc -O3`, and it is better
+  than anything this project will write. Optimizing the C it emits would be optimizing for a
+  compiler that has already optimized.
+
+### 10.5 How a change to this section is made
+
+The order is fixed, because the wrong order is how benchmarks become decoration:
+
+1. **Measure first, and record the number even if it is embarrassing.** `pwsh tests/bench.ps1`
+   against the current `baseline.txt`.
+2. **Name the mechanism, not the goal.** "Inline the index read" is a change; "make it faster"
+   is a hope.
+3. **State which requirement the change is for**, by number, in the commit message.
+4. **Show the gate report unshortened** — the 23 fixtures, the 828 division lines, the fixpoint,
+   the four ratios. A pass that improves a ratio and breaks a fixture is a bug with a nice
+   number attached.
+5. **Re-record the baseline in the same commit** that changes the code, and say in the changelog
+   which requirement moved and by how much. A baseline recorded later is a baseline recorded
+   against a tree nobody has.

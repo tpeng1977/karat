@@ -55,17 +55,18 @@ measurement wins.
 | accelerator paths | 1 measured, 0 claimed: `gpu_run(lo, hi, chunks, work)` → one OpenCL 1.2 program per launch, the loader taking a GPU, then a `CL_DEVICE_TYPE_ACCELERATOR`, then falling back to `par_run`; plus `cores()` and `par_run` on the CPU. No NPU path, no TPU path, and no accelerator tier exposed by this box | measured: `12 § 9`; `03 § 5`; `00 § AI compute` |
 | example crates | 12, all check-clean; 4 of them (`cli-demo`, `index`, `accel`, `compute`) also build and run natively | measured: `karat check examples`; `12 § 4` |
 | vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 20 crates checked in total, 418 functions, 238 goals | measured: `karat check examples vendor`; `09 § 10` |
-| gates | 9: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1`, `tests/native.ps1`, `bootstrap/karatn.ps1` | `AGENTS.md`; `12 § 8.6`, `12 § 8.9`, `12 § 8.11` |
+| gates | 10: `karat check`, `tests/run.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `tests/proofs.ps1`, `bootstrap/selfhost.ps1`, `tests/native.ps1`, `bootstrap/karatn.ps1`, `tests/bench.ps1` | `AGENTS.md`; `12 § 8.6`, `12 § 8.9`, `12 § 8.11`, `12 § 10` |
 | elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv`; 108 comparisons / 0 failures at `-Fuzz 30` over 6 crates | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
-| direct backend | 22 fixtures in `tests/native`; images 3,584–7,168 B (105,472 B for all twenty-two), 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; runtime routines and imports added on first use; no `cc`, no assembler, no linker, 3–8 kernel32 imports; `str` as a length-prefixed object, `[i64]` and `bytes` on a `VirtualAlloc` heap, `read_file`, `write_file`, `write_bytes`, `read_bytes`; interpreter == machine code == expectation on all 22 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
+| direct backend | 23 fixtures in `tests/native`; 309,760 B for all twenty-three, 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; runtime routines and imports added on first use; no `cc`, no assembler, no linker, 3–8 kernel32 imports; `str` as a length-prefixed object, `[i64]` and `bytes` on a `VirtualAlloc` heap, `read_file`, `write_file`, `write_bytes`, `read_bytes`; interpreter == machine code == expectation on all 23 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
+| performance, a ratio against `gcc -O3 -march=native` on four kernels | `arith` 3.6×, `sieve` 2.0×, `matmul` 1.3×, `calls` 1.3× (minimum of five runs each); the same `arith` loop was 1,831 ms before this work and is 458 ms after it; ceilings `1.5× / 1.1× / 1.1× / 1.1×`, and the requirements those ceilings are stated against, in `12 § 10` | measured: `pwsh tests/bench.ps1`; recorded in `bench/baseline.txt`; `12 § 10` |
 | self-hosting fixpoint | `karatc` compiled by the Rust backend emits `stage1.c` (90,734 bytes, `12 § 8.11`), `cc` builds stage 2, stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected` | measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3` |
-| direct fixpoint | `karat native bootstrap/karatn` emits 230,400 B; that compiler writes a 285,696-byte PE32+ from its own 4,375-line source, and running stage 1 on the same source writes the same 285,696 bytes, byte for byte — from the pipe, from a filename argument, or into a path it opens itself with `write_bytes`, the same file; six fixtures compile to the same image from stages 0, 1 and 2 and print what was written down, and an index off the end prints `error[E-0700]` and exits 70 in all three engines, for a read and for a store; `karat build` (C + `cc`) builds the same compiler and it writes the same 285,696 bytes, so the fixpoint does not depend on one backend; no `cc` in the direct path | measured: `pwsh bootstrap/karatn.ps1` (47/47); `12 § 8.11` |
-| the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter, 2,445 lines — into a 167,936-byte PE32+ (`karat native bootstrap/karatc` is 140,288 B, 89 fn); the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B) and on its own source (90,734 B); `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built | measured: `pwsh bootstrap/karatn.ps1` (47/47); `12 § 8.11` |
-| documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 5,495 lines |
-| Karat-written compiler code | 8,420 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,445 lines, 89 fn, 44 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 4,375 lines, 141 fn, 48 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11` |
-| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 73,637 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
-| Karat-written front end, item census | matches `karat shape` on 42 `.krt` files, 573 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
-| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 424 functions, 6,373 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
+| direct fixpoint | `karat native bootstrap/karatn` emits 252,416 B; that compiler writes a 303,104-byte PE32+ from its own 4,611-line source, and running stage 1 on the same source writes the same 303,104 bytes, byte for byte — from the pipe, from a filename argument, or into a path it opens itself with `write_bytes`, the same file; six fixtures compile to the same image from stages 0, 1 and 2 and print what was written down, and an index off the end prints `error[E-0700]` and exits 70 in all three engines, for a read and for a store; `karat build` (C + `cc`) builds the same compiler and it writes the same 303,104 bytes, so the fixpoint does not depend on one backend; no `cc` in the direct path | measured: `pwsh bootstrap/karatn.ps1` (46/46); `12 § 8.11` |
+| the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter, 2,310 lines — into a 168,448-byte PE32+ (`karat native bootstrap/karatc` is 141,824 B, 89 fn); the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B) and on its own source (90,734 B); `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built | measured: `pwsh bootstrap/karatn.ps1` (46/46); `12 § 8.11` |
+| documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,703 lines (`Get-Content docs/*.md | Measure-Object -Line`) |
+| Karat-written compiler code | 8,420 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,310 lines, 89 fn, 44 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 4,611 lines, 142 fn, 48 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11` |
+| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 75,459 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, item census | matches `karat shape` on 42 `.krt` files, 590 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
+| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 425 functions, 6,561 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
 
 ## Why a fourth language
 
@@ -362,8 +363,7 @@ Blocked by: nothing but a decision.
 
 
 
-### Closed in v0.33 — a `str` parameter is not marked, and marking it breaks the self-compile
-
+### Half-closed in v0.33 — the type of a parameter is read, and `str` is still not marked
 
 Facts. `fn f(x: str) -> str { x + "!" }` printed `hi!` from `karat run` and crashed with
 `0xC0000005` from an image `karatn` wrote: `x` was a parameter, `sym_str` was never set for it, so
@@ -376,15 +376,25 @@ the same wrapped in `if S[S_ERR] == 0 && ...`). In every form stage 0 built fine
 its own source fine, and the resulting compiler then crashed with an access violation on *every*
 input, `empty.krt` included.
 
-Answer (v0.33). The marking was never the problem. The slot number restarts at 0 in every
-function and the kind words were never cleared, so a parameter inherited the kind of the parameter
-in the same slot of the function above it — the defect v0.31 fixed in `sym_add` by writing
-`KIND_UNKNOWN` into every slot it hands out. With the table honest, `params` walks the type text
-it had been skipping and writes one kind: `KIND_STR` for `str`, `KIND_ARR` for `[i64]` and
-`bytes`. `x + "!"` concatenates, `{}` prints the bytes, `s[0]` reads one byte, `len(s)` counts,
-`xs[i]` stays an 8-byte element with its `E-0700` trap. The fixpoint moved to 285,696 B (1,024 B
-larger — the parameter kinds now reach the compiler's own code) and is byte-identical from stage 1
-and stage 2; `karatn` gate 47/47.
+What v0.33 does. The marking was never the problem *in a small program*: with the slot table honest
+(v0.31) a `str` parameter concatenates, prints, slices and counts, and a probe with eight such
+functions prints the same eight lines from an image as from the evaluator. `params` now reads the
+type word and writes `KIND_ARR` for `[i64]` and `bytes`, which is what makes `xs[i]` an eight-byte
+element with its `E-0700` trap in the karatn gate (`46/46` while the `str` half was still on).
+
+What is still open, with a reproducer. Marking `str` *and* `[i64]` together makes the
+`karatn`-built `bootstrap/karatc` fail on larger bodies: over the twelve example crates it crashes
+on two (`0xC0000005`, C output truncated mid-expression) and hangs on a third, while the
+`karat build`-built `karatc` compiles all twelve, and six consecutive self-compiles are
+byte-identical with the `str` marking off. So the marking is in the source, tested by the probe, and
+off: `params` writes `KIND_STR` only when `byte_at(src, w) == 1` holds at a point where the byte is
+never `1`. Closing this needs the failing construct found — the two candidates are the one-byte
+`substr` slice (`index_read` with `chk == 2`) and the byte comparison (`emit_kseq`) as they are used
+inside a call argument, not at the top of an expression.
+
+Cost, and what it bought. Marking the parameters made `karatn` compile `karatc` in twenty minutes
+instead of one second, because every string it built was its own `VirtualAlloc`; the arena in the
+same delivery removed that, and the marking question is now easy to re-test (`12 § 8.11`).
 
 ### Open — `{}` prints a boolean as a number in an image
 

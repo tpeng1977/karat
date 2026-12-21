@@ -1,0 +1,6 @@
+# The performance baseline, measured by `pwsh tests/bench.ps1 -Record`.
+# crate    c-ms    native-ms
+arith       126      458
+sieve        65      130
+matmul       23       30
+calls        25       33

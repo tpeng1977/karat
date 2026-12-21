@@ -1,0 +1,16 @@
+//! `bench/calls` — two million calls: `fib(31)`, the smallest program whose time is
+//! almost entirely prologue, argument moving, call and epilogue.
+//!
+//! A backend with no register allocation pays for every call twice: once in the call itself and
+//! once in the frame slots every argument and local goes through. This file is how much.
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    println!("{}", fib(31));
+}

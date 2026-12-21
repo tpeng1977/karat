@@ -1,0 +1,8 @@
+[package]
+name = "sieve"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]

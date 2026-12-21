@@ -1,0 +1,56 @@
+//! `bench/matmul` — 64x64 fixed-point multiply-add over three `zeros(n*n)` arrays.
+//!
+//! This is the shape every AI kernel starts as: a three-deep loop whose innermost statement
+//! reads two arrays at an index computed by multiplication and writes a third. It measures
+//! index arithmetic and bounds checks more than it measures multiplication, which is the
+//! honest bottleneck of a backend that has no optimizer yet.
+
+fn main() {
+    let n = 128;
+    let a = zeros(n * n);
+    let b = zeros(n * n);
+    let c = zeros(n * n);
+    let mut i = 0;
+    while i < n * n
+        invariant { 0 <= i && i <= n * n }
+        decreases { n * n - i }
+    {
+        a[i] = (i % 97) - 48;
+        b[i] = (i % 89) - 44;
+        i += 1;
+    }
+    let mut r = 0;
+    while r < n
+        invariant { 0 <= r && r <= n }
+        decreases { n - r }
+    {
+        let mut col = 0;
+        while col < n
+            invariant { 0 <= col && col <= n }
+            decreases { n - col }
+        {
+            let mut s = 0;
+            let mut k = 0;
+            while k < n
+                invariant { 0 <= k && k <= n }
+                decreases { n - k }
+            {
+                s += a[r * n + k] * b[k * n + col];
+                k += 1;
+            }
+            c[r * n + col] = s;
+            col += 1;
+        }
+        r += 1;
+    }
+    let mut h = 0;
+    let mut t = 0;
+    while t < n * n
+        invariant { 0 <= t && t <= n * n }
+        decreases { n * n - t }
+    {
+        h = (h * 31 + c[t]) % 1000003;
+        t += 1;
+    }
+    println!("{}", h);
+}

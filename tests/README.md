@@ -59,3 +59,40 @@ tests nothing.
 An expectation copied from the tool's output tests that the tool has not changed. An
 expectation written from the specification tests that the tool is right. This file asks for
 the second, and if the two disagree, the specification wins and the tool gets fixed.
+
+## The benchmark gate
+
+`pwsh tests/bench.ps1` is the tenth gate and the only one about speed. It has no fixtures and
+no expectations; it has four crates and a file of numbers.
+
+`bench/` holds four kernels, each a crate of its own so that a kernel that stops compiling is
+that kernel's problem:
+
+| Kernel | What it measures | Printed answer |
+|---|---|---|
+| `arith` | 60M iterations of `acc = acc + (i*3+7)/2 - i%5` — the shape of every scalar loop | `2700000030000000` |
+| `sieve` | a 6M-byte sieve through `bytes`, `byte_at`, `set_byte` — addressing and bounds checks | `412849` |
+| `matmul` | 128×128 fixed-point over three `[i64]` — the inner loop AI kernels are shaped like | `-11601` |
+| `calls` | `fib(31)` — 2.7M calls, the cost of a frame | `1346269` |
+
+The gate builds each crate both ways (`karat build`, the C route with `gcc -O3 -march=native`;
+`karat native`, the direct backend), and does three things in this order:
+
+1. **Agreement first.** Both binaries must print the same answer, and the answer must be the one
+   the kernel was written for. A kernel that is fast and wrong is not a data point.
+2. **Minimum of N runs.** `-Runs 5` by default. The minimum, not the mean: this machine runs a
+   compiler, a VM and a chat client beside the benchmark, and a mean measures the neighbours. A
+   baseline recorded while something else was busy is a false ceiling — the first recording of
+   this file reported `calls` at 126 ms for C and the same binary re-ran at 25 ms ten minutes
+   later (`docs/07 § Pass 55`).
+3. **Compare with `bench/baseline.txt`** at a 1.25 tolerance, both columns. The C column is
+   recorded too, because a ratio is the only number here that survives a hardware change, and a
+   ratio needs both of its terms measured on the same machine, in the same run.
+
+`-Record` rewrites `bench/baseline.txt`. It is run in the same commit that changes the backend,
+never afterwards: a baseline recorded later has been recorded against a tree nobody has.
+
+A ratio that crosses its ceiling (`docs/12 § 10.3`) is a failure, not a note. So is a kernel
+whose answer changed, and so is a `native` column that improved while the `c` column moved by
+more than the tolerance — the second of those means the machine changed, not the compiler.
+

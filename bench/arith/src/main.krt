@@ -1,0 +1,22 @@
+//! `bench/arith` — a tight integer loop: multiply, divide by two, modulo five.
+//!
+//! What this measures is the *instruction mix* a loop like this produces, not the arithmetic.
+//! Division is the most expensive instruction on any x86-64 (twenty to forty cycles, and it
+//! does not pipeline), so a backend that leaves `idiv` where the source said `/` and `%` runs
+//! several times slower than one that turns `/ 2` into a shift with its sign bias and `% 5`
+//! into a multiply and a shift. That difference is the whole reason this file exists: it is
+//! the smallest program whose time is dominated by one backend decision.
+
+fn main() {
+    let n = 60000000;
+    let mut i = 0;
+    let mut acc = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        acc = acc + (i * 3 + 7) / 2 - (i % 5);
+        i += 1;
+    }
+    println!("{}", acc);
+}

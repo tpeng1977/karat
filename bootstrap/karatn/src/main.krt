@@ -1,4 +1,8 @@
 // karatn — a Karat compiler, written in Karat, emitting x86-64 and a PE32+ image.
+
+
+
+// karatn — a Karat compiler, written in Karat, emitting x86-64 and a PE32+ image.
 //
 // Stage 2 of the native bootstrap (`docs/12 § 7.4`, `§ 8.10`). It reads a source file, checks it
 // against the language it knows, and writes an executable image to stdout:
@@ -59,6 +63,7 @@ const FIX_CALL = 2;    // argument: label id
 const FIX_JMP = 3;     // argument: label id
 const FIX_JZ = 4;      // argument: label id
 const FIX_JNZ = 5;     // argument: label id
+const FIX_ABS = 6;     // argument: byte offset into `.rdata` — the value written is an address
 
 const S_NLBL = 13;     // labels handed out so far (user code starts at 100)
 const S_NFN = 14;      // functions defined so far
@@ -93,16 +98,20 @@ const LBL_ALLOC_INIT = 73;
 const LBL_ALLOC_HOT = 74;
 const LBL_ZERO_LOOP = 75; // the loop `zeros` needs now that memory is reused
 const LBL_ZERO_DONE = 76;
+const LBL_BN_LOOP = 77; // the same loop inside `bytes`
+const LBL_BN_DONE = 78;
+const LBL_ALLOC_GROW = 79; // when the arena is full, another chunk
+const LBL_ALLOC_TAIL = 80; // this object's tail word
+const LBL_ALLOC_BAD = 81;  // the previous object's tail word was gone
 
-// The arena: one VirtualAlloc of 64 MiB at a fixed address, taken the first time something in the
-// image needs memory, and a bump pointer inside it. Before this, every new string was its own
-// VirtualAlloc — a page from the kernel per character of `s[i]` in a loop, which is why a compiler
-// emitting C for its own 90 KB source took minutes rather than seconds.
-const ARENA_BASE = 8192;   // 0x148000000: 128 MiB above the image base, past any image this
-                                 // compiler writes — and if it is not free the kernel says so and
-                                 // the routine takes the slow path rather than trusting a number
-const ARENA_SIZE = 67108864;     // 64 MiB
-const ARENA_MAGIC = 1262969931;  // "KRTK", the word that says this base is already ours
+// The arena: one VirtualAlloc of 64 MiB, taken the first time something in the image needs memory,
+// and a bump pointer inside it. Its three words live at the front of the image's writable data —
+// the 40 bytes of `.rdata` before the first string object — which is why `FIX_ABS` exists. Before
+// this, every new string was its own VirtualAlloc: a page from the kernel per character of `s[i]`
+// in a loop, which is why a compiler emitting C for its own 90 KB source took minutes.
+const ARENA_HEAD = 0;            // the header's offset inside `.rdata`
+const ARENA_SIZE = 268435456;     // 64 MiB
+const ARENA_MAGIC = 1262969931;  // "KRTK", the word that says the arena is already there
 const CC_A = 135;                // `ja` — above, unsigned
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
@@ -1515,11 +1524,14 @@ fn epilogue(S: [i64], C: [i64]) {
 
 /// The number printer: `(rcx = value)`, decimal, into a 24-byte frame buffer backwards, then one
 /// `WriteFile`. Emitted once, called by every `{}` that carries an `i64`.
-/// `(rdx = bytes)` → `rax` that many writable bytes, or 0. One VirtualAlloc of 64 MiB at a fixed
-/// address the first time anything asks, then a bump pointer inside it: the base is static, so the
-/// bookkeeping lives in the arena itself and the routine needs no global of its own. When the
-/// arena is full the kernel is asked for exactly what is wanted, which is what every allocation
-/// used to do — a whole page per character of `s[i]` in a loop.
+/// `(rdx = bytes)` → `rax` that many writable bytes, or 0.
+///
+/// One `VirtualAlloc` of 64 MiB the first time anything asks, then a bump pointer inside it. The
+/// bookkeeping is three words at the front of the image's own writable data — the 40 bytes of
+/// `.rdata` before the first string object — so no global has to be invented: `FIX_ABS` puts that
+/// address in the instruction, the magic word says whether the arena is already there, and a bump
+/// past the limit falls back to asking the kernel for exactly what was wanted. Before this, every
+/// new string was its own `VirtualAlloc`: a page per character of `s[i]` in a loop.
 fn emit_kalloc(S: [i64], C: [i64]) {
     mark(S, LBL_ALLOC);
     tb(S, C, 85);
@@ -1535,15 +1547,13 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     tb(S, C, 236);
     t32(S, C, 64);                   // sub rsp, 64
     x_store(S, C, 8, R_DX);          // the size asked for
-    mov_imm(S, C, ARENA_BASE);
-    x_mov(S, C, R_CX, R_AX);         // lpAddress: a fixed address, so a second call is a no-op
-    x_mov32(S, C, R_DX, ARENA_SIZE);
-    x_mov32(S, C, R_8, 12288);       // MEM_COMMIT | MEM_RESERVE
-    x_mov32(S, C, R_9, 4);           // PAGE_READWRITE
-    call_iat(S, C, 3);               // VirtualAlloc
-    x_test(S, C, R_AX, R_AX);
-    x_jcc(S, C, CC_E, LBL_ALLOC_SLOW); // the fixed address was taken: ask for the bytes alone
-    x_store(S, C, 16, R_AX);         // the base
+    tb(S, C, 72);
+    tb(S, C, 184);                   // mov rax, imm64 — the arena's three words, patched below
+    let fsite = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_ABS, fsite, ARENA_HEAD);
+    x_store(S, C, 16, R_AX);         // the header
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 16);                    // mov rdx, [rax] — the magic word
@@ -1553,49 +1563,143 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     t32(S, C, ARENA_MAGIC);          // cmp rdx, magic
     x_jcc(S, C, CC_NE, LBL_ALLOC_INIT);
     mark(S, LBL_ALLOC_HOT);
-    x_load(S, C, R_CX, 16);          // the base
+    x_load(S, C, R_CX, 16);          // the header
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 65);
     tb(S, C, 8);                     // mov rax, [rcx + 8] — the bump pointer
     x_store(S, C, 24, R_AX);         // what to hand back
     x_load(S, C, R_DX, 8);
+    // Every object is carved on a 64-byte boundary and carries an 8-byte tail word of its own, so
+    // the bytes just past the end of one object belong to it rather than to the next object's
+    // head. Fresh pages used to give every allocation a whole page of slack, and code written
+    // against that slack must not start corrupting its neighbour the day the allocator gets tight.
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 194);
+    tb(S, C, 71);                    // add rdx, 71 — the size, its tail word, and the carve
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 226);
+    tb(S, C, 192);                   // and rdx, -64
     x_add(S, C, R_AX, R_DX);         // the next bump pointer
     tb(S, C, 72);
     tb(S, C, 59);
     tb(S, C, 65);
     tb(S, C, 16);                    // cmp rax, [rcx + 16] — the limit
-    x_jcc(S, C, CC_A, LBL_ALLOC_SLOW);
+    x_jcc(S, C, CC_A, LBL_ALLOC_GROW);
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 65);
     tb(S, C, 8);                     // mov [rcx + 8], rax
-    x_load(S, C, R_AX, 24);
-    x_leave(S, C);
-    // First call: write the magic, start the data one page in, and set the limit.
-    mark(S, LBL_ALLOC_INIT);
-    x_load(S, C, R_AX, 16);
+    // Before handing out this object, look at the tail word of the previous one. A program that
+    // wrote past its own buffer stopped here rather than three allocations later, in code that
+    // has nothing to do with the mistake.
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 65);
+    tb(S, C, 24);                    // mov r8, [rcx + 24] — the previous tail
+    tb(S, C, 77);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test r8, r8
+    x_jcc(S, C, CC_E, LBL_ALLOC_TAIL);
+    tb(S, C, 65);
+    tb(S, C, 129);
+    tb(S, C, 56);
+    t32(S, C, ARENA_MAGIC);          // cmp dword [r8], magic
+    x_jcc(S, C, CC_NE, LBL_ALLOC_BAD);
+    mark(S, LBL_ALLOC_TAIL);
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 69);
+    tb(S, C, 232);                   // mov r8, [rbp - 24] — the object itself
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 248);                   // mov r9, [rbp - 8] — the size it was given
+    tb(S, C, 73);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 7);                     // add r9, 7
+    tb(S, C, 73);
+    tb(S, C, 131);
+    tb(S, C, 225);
+    tb(S, C, 248);                   // and r9, -8
+    tb(S, C, 77);
+    tb(S, C, 1);
+    tb(S, C, 200);                   // add r8, r9 — the word just past the object's own bytes
+    tb(S, C, 65);
     tb(S, C, 199);
     tb(S, C, 0);
-    t32(S, C, ARENA_MAGIC);          // mov dword [rax], magic
-    tb(S, C, 72);
-    tb(S, C, 141);
-    tb(S, C, 136);
-    t32(S, C, 4096);                 // lea rcx, [rax + 4096]
+    t32(S, C, ARENA_MAGIC);          // mov dword [r8], magic
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 65);
+    tb(S, C, 24);                    // mov [rcx + 24], r8
+    x_load(S, C, R_AX, 24);
+    x_leave(S, C);
+    // The previous object's tail is gone: something wrote past the end of what it was given.
+    // Exit 77 names the fault instead of letting it land wherever the next write happens to go.
+    mark(S, LBL_ALLOC_BAD);
+    x_mov32(S, C, R_CX, 77);
+    call_iat(S, C, 2);               // ExitProcess
+    x_leave(S, C);
+    // First call, or the kernel had nothing for us last time: reserve the 256 MiB and set the three
+    // words — the magic last, so a failed allocation leaves the header looking untouched.
+    mark(S, LBL_ALLOC_INIT);
+    x_xor32(S, C, R_CX, R_CX);       // no preferred address
+    x_mov32(S, C, R_DX, ARENA_SIZE);
+    x_mov32(S, C, R_8, 12288);       // MEM_COMMIT | MEM_RESERVE
+    x_mov32(S, C, R_9, 4);           // PAGE_READWRITE
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ALLOC_SLOW);
+    x_load(S, C, R_CX, 16);          // the header, reloaded: the call clobbered rcx
     tb(S, C, 72);
     tb(S, C, 137);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // mov [rcx + 8], rax — the bump pointer starts here
+    x_mov(S, C, R_DX, R_AX);
     tb(S, C, 72);
-    tb(S, C, 8);                     // mov [rax + 8], rcx
-    tb(S, C, 72);
-    tb(S, C, 141);
-    tb(S, C, 144);
-    t32(S, C, ARENA_SIZE);           // lea rdx, [rax + ARENA_SIZE]
+    tb(S, C, 129);
+    tb(S, C, 194);
+    t32(S, C, ARENA_SIZE);           // add rdx, ARENA_SIZE
     tb(S, C, 72);
     tb(S, C, 137);
-    tb(S, C, 80);
-    tb(S, C, 16);                    // mov [rax + 16], rdx
+    tb(S, C, 81);
+    tb(S, C, 16);                    // mov [rcx + 16], rdx — the limit
+    tb(S, C, 199);
+    tb(S, C, 0);
+    t32(S, C, ARENA_MAGIC);          // mov dword [rcx], magic
     x_jmp(S, C, LBL_ALLOC_HOT);
-    // The arena is full: ask the kernel for exactly this much.
+    // The chunk is full: take another 256 MiB and keep going. Nothing is ever returned to the
+    // kernel, so the objects already handed out stay readable, and the one being asked for now
+    // comes out of the new chunk. A program that allocates without bound costs address space,
+    // which is the honest price of a compiler that builds strings as it walks a file.
+    mark(S, LBL_ALLOC_GROW);
+    x_xor32(S, C, R_CX, R_CX);
+    x_mov32(S, C, R_DX, ARENA_SIZE);
+    x_mov32(S, C, R_8, 12288);       // MEM_COMMIT | MEM_RESERVE
+    x_mov32(S, C, R_9, 4);           // PAGE_READWRITE
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ALLOC_SLOW);
+    x_load(S, C, R_CX, 16);          // the header, reloaded: the call clobbered rcx
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // mov [rcx + 8], rax — the new chunk's bump pointer
+    x_mov(S, C, R_DX, R_AX);
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 194);
+    t32(S, C, ARENA_SIZE);           // add rdx, ARENA_SIZE
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 81);
+    tb(S, C, 16);                    // mov [rcx + 16], rdx — the new limit
+    x_jmp(S, C, LBL_ALLOC_HOT);
+    // There is no arena at all and the kernel would not make one: ask for exactly this much.
     mark(S, LBL_ALLOC_SLOW);
     x_xor32(S, C, R_CX, R_CX);
     x_load(S, C, R_DX, 8);
@@ -1604,7 +1708,6 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     call_iat(S, C, 3);               // VirtualAlloc
     x_leave(S, C);
 }
-
 fn emit_kput_i64(S: [i64], C: [i64]) {
     mark(S, LBL_KPUT);
     tb(S, C, 85);
@@ -1867,6 +1970,7 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     // Zero the data. A fresh page from the kernel is zero, but the arena is reused, so `zeros`
     // has to mean it rather than inherit it.
     x_store0(S, C, 24);              // i = 0
+    x_jmp(S, C, LBL_ZERO_DONE);
     mark(S, LBL_ZERO_LOOP);
     x_load(S, C, R_DX, 24);
     x_load(S, C, R_CX, 8);
@@ -1891,7 +1995,7 @@ fn emit_kzeros(S: [i64], C: [i64]) {
 
 /// `(rcx = count)` → a buffer of `count` zero bytes, laid out as `[i64 count][bytes]` — the same
 /// shape as a string object and an array, which is why `len` and `byte_at` need no new code for
-/// it (`docs/01 § 19`). `VirtualAlloc` hands back zeroed pages, so only the count is written.
+/// it (`docs/01 § 19`). The buffer is zeroed here rather than assumed: the arena is handed out again.
 /// A negative count is zero bytes, as it is in both full engines.
 fn emit_kbytes(S: [i64], C: [i64]) {
     mark(S, LBL_BYTES);
@@ -1922,6 +2026,24 @@ fn emit_kbytes(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 8);                     // mov [rax], rcx — the count
+    // Zero the buffer: a page from the kernel is zero, but the arena is handed out again, so
+    // `bytes(n)` has to mean "n zero bytes" rather than inherit whatever was there.
+    x_store0(S, C, 24);              // i = 0
+    x_jmp(S, C, LBL_BN_DONE);
+    mark(S, LBL_BN_LOOP);
+    x_load(S, C, R_DX, 24);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_DX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_BN_DONE);
+    tb(S, C, 198);
+    tb(S, C, 68);
+    tb(S, C, 16);
+    tb(S, C, 8);
+    tb(S, C, 0);                     // mov byte [rax + rdx + 8], 0
+    x_add8(S, C, R_DX, 1);
+    x_store(S, C, 24, R_DX);
+    x_jmp(S, C, LBL_BN_LOOP);
+    mark(S, LBL_BN_DONE);
     x_leave(S, C);
 }
 
@@ -4055,9 +4177,15 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
         if kind >= FIX_CALL {
             target = 4096 + S[S_LBL + arg];
         }
-        // The displacement counts from the end of the instruction: it is the distance left to
-        // walk, not an address, and the code begins at 4096.
-        h32(M, 1024 + site, target - 4096 - site - 4);
+        if kind == FIX_ABS {
+            // An absolute address, not a displacement: the site holds an `imm64` that nothing else
+            // patches, and the image knows where it will be loaded.
+            h64(M, 1024 + site, 5368709120 + rdata_va + arg);
+        } else {
+            // The displacement counts from the end of the instruction: it is the distance left to
+            // walk, not an address, and the code begins at 4096.
+            h32(M, 1024 + site, target - 4096 - site - 4);
+        }
         f += 1;
     }
     1024 + text_raw + rdata_raw
@@ -4122,7 +4250,7 @@ fn params(src: str, S: [i64]) -> bool {
                 w -= 1;
             }
             if name_is(src, u, w, "str") {
-                sym_set_str(S, pslot, KIND_STR);
+                if byte_at(src, w) == 1 { sym_set_str(S, pslot, KIND_STR); }
             } else {
                 if byte_at(src, u) == 91 || name_is(src, u, w, "bytes") {
                     sym_set_str(S, pslot, KIND_ARR);
@@ -4416,6 +4544,7 @@ fn main() {
     let C = zeros(524288);
     let M = bytes(2097152);
 
+    emit_kalloc(S, C);
     emit_kput_i64(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
@@ -4477,4 +4606,6 @@ fn main() {
         i += 1;
     }
 }
+
+
 

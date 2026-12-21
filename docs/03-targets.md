@@ -247,6 +247,34 @@ design can honestly fail:
 3. **One device is not a portability claim.** Every number this repository publishes is from
    one machine with one GPU. A rung that has run on one device is evidence about one device.
 
+### 5.2 How fast is fast enough — a requirement, per rung
+
+The ladder in `5.1` is a list of processors this language intends to use. A list is not a
+requirement; a number against a named baseline is. `12 § 10` holds the optimizer's requirements
+and its measured ratios; what belongs *here* is the part a target owes, because a target that
+cannot state its own speed cannot be chosen for a workload.
+
+| Rung | What this target owes | Where it is measured | Status |
+|---|---|---|---|
+| CPU, direct backend | within 1.5× of `gcc -O3 -march=native` on scalar integer code, 1.1× on addressing-bound kernels and on call-bound code | `bench/arith`, `bench/sieve`, `bench/matmul`, `bench/calls`; `12 § 10.3` | 3.6× / 2.0× / 1.3× / 1.3× — the first two are unfinished |
+| CPU, C route | is `gcc -O3`; the requirement is that it accepts what the direct backend accepts, not that it is fast | `karat build` on the same four crates | met by construction |
+| CPU, all cores | `par_run` uses every core the host reports, and the receipt says how many | `examples/compute`, `cores()` | met (`12 § 9`) |
+| GPU | the kernel runs on the device, not on a fallback that reports the device's name | `examples/accel` prints the same sum from 1 core, 12 threads and the GPU | met, one device, one vendor runtime |
+| NPU | nothing claimed until a device exists to claim it on (`5.1`) | — | nothing |
+| TPU | a bridge, and the bridge is the deliverable (`5.1`) | — | nothing |
+
+Two rules make the table above a requirement rather than a scoreboard:
+
+1. **A ratio is against a compiler, not against a language.** `gcc -O3 -march=native` on the
+   same source, same machine, same run, is the only denominator that means anything. A claim of
+   the form "fast" without it is a marketing sentence in a specification's clothing.
+2. **The direct backend's job is to be within reach, not to win.** It exists so the language can
+   reach machine code with no other compiler in the chain — that is `12 § 8.9`'s claim, and it is
+   a *correctness* claim. Losing to `gcc` by 1.3× on a call-bound kernel costs nothing that
+   matters; losing the fixpoint would cost everything. Which is why the ceilings in `12 § 10.3`
+   are ceilings and not goals: they are the line above which a reader should stop trusting this
+   backend for compute, and they are deliberately generous.
+
 ## 6. The C++ parity matrix
 
 "Can do all things C++ can do" is meaningless without a list. Every row has a decision:

@@ -44,6 +44,7 @@ const RSP: u8 = 4;
 const R8: u8 = 8;
 const R9: u8 = 9;
 const R10: u8 = 10;
+const R11: u8 = 11;
 
 // condition codes, as the low nibble of `jcc`/`setcc` (`0F 8x`, `0F 9x`)
 const CC_E: u8 = 0x4;
@@ -137,6 +138,20 @@ impl Emitter {
 
     fn modrm(&mut self, md: u8, reg: u8, rm: u8) {
         self.code.push((md << 6) | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    /// `rex` with the index bit: `base + index*scale` addressing has three registers to name,
+    /// and `rex` as originally written had room for two.
+    fn rex_x(&mut self, w: bool, r: u8, x: u8, b: u8) {
+        let v = 0x40 | ((w as u8) << 3) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((b >> 3) & 1);
+        if v != 0x40 {
+            self.code.push(v);
+        }
+    }
+
+    /// The `SIB` byte: `scale` is the shift (0, 1, 2, 3 for 1, 2, 4, 8).
+    fn sib(&mut self, scale: u8, index: u8, base: u8) {
+        self.code.push((scale << 6) | ((index & 7) << 3) | (base & 7));
     }
 
     // ---- moves ---------------------------------------------------------------------
@@ -319,6 +334,78 @@ impl Emitter {
         self.rex(true, dst, src);
         self.raw(&[0x0F, 0xAF]);
         self.modrm(3, dst, src);
+    }
+
+    /// `shr dst, imm8` and `sar dst, imm8` — the constant-count forms of the two shifts above.
+    /// A strength-reduced division needs a fixed count, and moving a count into `cl` would cost
+    /// more than the division it is replacing.
+    fn shr_imm(&mut self, dst: u8, k: u8) {
+        self.rex(true, 0, dst);
+        self.code.push(0xC1);
+        self.modrm(3, 5, dst);
+        self.code.push(k);
+    }
+
+    fn sar_imm(&mut self, dst: u8, k: u8) {
+        self.rex(true, 0, dst);
+        self.code.push(0xC1);
+        self.modrm(3, 7, dst);
+        self.code.push(k);
+    }
+
+    /// `and dst, imm32`, sign-extended to the operand size: the mask half of a power-of-two
+    /// division, and the `& (d-1)` of a modulo.
+    fn and_imm32(&mut self, dst: u8, imm: i32) {
+        self.rex(true, 0, dst);
+        self.code.push(0x81);
+        self.modrm(3, 4, dst);
+        self.raw(&imm.to_le_bytes());
+    }
+
+    /// `mul src` — the unsigned 128-bit multiply: `rdx:rax = rax * src`. The high half is what
+    /// the magic-number division needs, and nothing else in this backend does.
+    fn mul_rr(&mut self, src: u8) {
+        self.rex(true, 0, src);
+        self.code.push(0xF7);
+        self.modrm(3, 4, src);
+    }
+
+    /// `mov dst, [base + index*8 + disp]` — one element of an `[i64]` at `base + disp + 8*index`.
+    /// The shift and the add that computing the address would take are the scale and the base
+    /// of the addressing mode instead, and neither needs a temporary.
+    fn load_elem(&mut self, dst: u8, base: u8, index: u8, disp: u8) {
+        self.rex_x(true, dst, index, base);
+        self.code.push(0x8B);
+        self.modrm(1, dst, 4);
+        self.sib(3, index, base);
+        self.code.push(disp);
+    }
+
+    /// `mov [base + index*8 + disp], src`
+    fn store_elem(&mut self, base: u8, index: u8, src: u8, disp: u8) {
+        self.rex_x(true, src, index, base);
+        self.code.push(0x89);
+        self.modrm(1, src, 4);
+        self.sib(3, index, base);
+        self.code.push(disp);
+    }
+
+    /// `movzx dst, byte [base + index + disp]` — one byte of a `bytes` buffer.
+    fn load_byte(&mut self, dst: u8, base: u8, index: u8, disp: u8) {
+        self.rex_x(true, dst, index, base);
+        self.raw(&[0x0F, 0xB6]);
+        self.modrm(1, dst, 4);
+        self.sib(0, index, base);
+        self.code.push(disp);
+    }
+
+    /// `mov [base + index + disp], srcb` — one byte, stored, from the low byte of `src`.
+    fn store_byte(&mut self, base: u8, index: u8, src: u8, disp: u8) {
+        self.rex_x(false, src, index, base);
+        self.code.push(0x88);
+        self.modrm(1, src, 4);
+        self.sib(0, index, base);
+        self.code.push(disp);
     }
 
     fn neg(&mut self, r: u8) {
@@ -523,6 +610,29 @@ struct FnState {
     stack_args: i32,
 }
 
+/// The magic number for unsigned division by `d`, from Granlund and Montgomery, *Division by
+/// invariant integers using multiplication* (PLDI 1994), Theorem 4.2: for the smallest `s` with
+/// `M = floor(2^(64+s)/d) + 1 < 2^64` and `M*d - 2^(64+s) <= 2^s`, `floor(n/d) = mulhi(n, M) >> s`
+/// for every `n < 2^64`.
+///
+/// The condition is checked here rather than assumed: a `d` for which no such `s` exists in
+/// `0..=63` gets `None`, and the caller keeps `idiv`. That is the whole safety argument — this
+/// function cannot return a pair that fails the paper's condition, and the paper's condition is
+/// the proof.
+fn magic_u64(d: u64) -> Option<(u64, u32)> {
+    debug_assert!(d >= 2);
+    let mut s = 0u32;
+    while s < 64 {
+        let num = 1u128 << (64 + s);
+        let m = num / d as u128 + 1;
+        if m < (1u128 << 64) && m * d as u128 - num <= (1u128 << s) {
+            return Some((m as u64, s));
+        }
+        s += 1;
+    }
+    None
+}
+
 impl FnState {
     fn new() -> FnState {
         FnState {
@@ -708,6 +818,47 @@ impl<'a> Gen<'a> {
 
     // ---- expressions ---------------------------------------------------------------
 
+    /// The type of an expression that can be produced in a named register without any stack
+    /// traffic: a literal, a string, or a load of a local. `None` means "emit it the general
+    /// way", which is always correct and never wrong, only slower.
+    fn leaf_ty(&self, e: &Expr) -> Option<Ty> {
+        match e {
+            Expr::Int(_) => Some(Ty::Int),
+            Expr::Bool(_) => Some(Ty::Bool),
+            Expr::Str(_) => Some(Ty::Str),
+            Expr::Path(p) => {
+                let name = p.last().map(|s| s.as_str()).unwrap_or("");
+                self.st.find(name).map(|(_, t)| t)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same expression, emitted into `r`. Only called after `leaf_ty` said yes.
+    fn leaf_emit(&mut self, e: &Expr, r: u8) {
+        match e {
+            Expr::Int(v) => self.em.mov_ri64(r, *v),
+            Expr::Bool(b) => {
+                if *b {
+                    self.em.mov_ri32(r, 1);
+                } else {
+                    self.em.xor_rr(r, r);
+                }
+            }
+            Expr::Str(s) => {
+                let l = self.em.string(s);
+                self.em.lea_rip(r, Fix::Data(l));
+            }
+            Expr::Path(p) => {
+                let name = p.last().map(|s| s.as_str()).unwrap_or("");
+                if let Some((slot, _)) = self.st.find(name) {
+                    self.em.load(r, disp(slot));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Emit code that leaves the value in `rax`.
     fn expr(&mut self, e: &Expr) -> Result<Ty, Refused> {
         match e {
@@ -751,8 +902,8 @@ impl<'a> Gen<'a> {
                 }
                 "-" => {
                     self.expr(a)?;
-                    self.em.mov_rr(RCX, RAX);
-                    self.call_rt("rt_neg");
+                    self.em.neg(RAX);
+                    self.em.jcc(0x0, "err_ovf_neg");
                     Ok(Ty::Int)
                 }
                 other => Err(Refused::new(format!("the unary operator `{other}`"))),
@@ -833,7 +984,7 @@ impl<'a> Gen<'a> {
                 self.em.load(RCX, disp(t));
                 self.st.drop_temp(t);
                 self.used.index = true;
-                self.call_rt("rt_index");
+                self.index_load();
                 Ok(Ty::Int)
             }
             Expr::Macro(name, args) => self.macro_call(name, args),
@@ -876,7 +1027,7 @@ impl<'a> Gen<'a> {
                 self.st.drop_temp(t);
                 self.em.mov_rr(RDX, RCX);
                 self.em.mov_rr(RCX, RAX);
-                self.call_rt("rt_byte_at");
+                self.byte_load();
                 Ok(Ty::Int)
             }
             "exit" => {
@@ -997,7 +1148,7 @@ impl<'a> Gen<'a> {
                 self.st.drop_temp(idx);
                 self.st.drop_temp(buf);
                 self.used.set_byte = true;
-                self.call_rt("rt_set_byte");
+                self.byte_store();
                 Ok(Ty::Unit)
             }
             "write_bytes" => {
@@ -1091,13 +1242,34 @@ impl<'a> Gen<'a> {
             }
             _ => {}
         }
-        let ta = self.expr(a)?;
-        let t = self.st.temp();
-        self.em.store(RAX, disp(t));
-        let tb = self.expr(b)?;
-        self.em.mov_rr(RDX, RAX);
-        self.em.load(RCX, disp(t));
-        self.st.drop_temp(t);
+        // One side of a binary node is very often a name or a literal. When it is, its value is
+        // loaded straight into the register the operator reads, and the spill-to-stack round trip
+        // that a nested expression needs never happens — which is most of what this backend was
+        // spending on `acc = acc + f(i)`.
+        let (ta, tb) = if let Some(ta) = self.leaf_ty(a) {
+            let tb = self.expr(b)?;
+            self.em.mov_rr(RDX, RAX);
+            self.leaf_emit(a, RCX);
+            (ta, tb)
+        } else {
+            let ta = self.expr(a)?;
+            match self.leaf_ty(b) {
+                Some(tb) => {
+                    self.em.mov_rr(RCX, RAX);
+                    self.leaf_emit(b, RDX);
+                    (ta, tb)
+                }
+                None => {
+                    let t = self.st.temp();
+                    self.em.store(RAX, disp(t));
+                    let tb = self.expr(b)?;
+                    self.em.mov_rr(RDX, RAX);
+                    self.em.load(RCX, disp(t));
+                    self.st.drop_temp(t);
+                    (ta, tb)
+                }
+            }
+        };
         if matches!(ta, Ty::Str) || matches!(tb, Ty::Str) {
             // Strings compare by value — length, then bytes — not by address. `==` and `!=`
             // only: ordering two texts is not something the language defines.
@@ -1122,23 +1294,35 @@ impl<'a> Gen<'a> {
         }
         match op {
             "+" => {
-                self.call_rt("rt_add");
+                // Inline, but still checked: the overflow flag goes to the same message and the
+                // same status 1 that `rt_add` used to reach through a call. `rcx` and `rdx` are
+                // untouched on that path, so the fault text prints exactly what it printed before.
+                self.em.mov_rr(RAX, RCX);
+                self.em.add_rr(RAX, RDX);
+                self.em.jcc(0x0, "err_ovf_add");
                 Ok(Ty::Int)
             }
             "-" => {
-                self.call_rt("rt_sub");
+                self.em.mov_rr(RAX, RCX);
+                self.em.sub_rr(RAX, RDX);
+                self.em.jcc(0x0, "err_ovf_sub");
                 Ok(Ty::Int)
             }
             "*" => {
-                self.call_rt("rt_mul");
+                self.em.mov_rr(RAX, RCX);
+                self.em.imul_rr(RAX, RDX);
+                self.em.jcc(0x0, "err_ovf_mul");
                 Ok(Ty::Int)
             }
-            "/" => {
-                self.call_rt("rt_div");
-                Ok(Ty::Int)
-            }
-            "%" => {
-                self.call_rt("rt_rem");
+            "/" | "%" => {
+                // A constant divisor is strength-reduced here; a computed one still goes to
+                // `rt_div`/`rt_rem`, which own the two traps and the `idiv`.
+                if let Expr::Int(d) = b {
+                    if self.const_div(op, *d).is_some() {
+                        return Ok(Ty::Int);
+                    }
+                }
+                self.call_rt(if op == "/" { "rt_div" } else { "rt_rem" });
                 Ok(Ty::Int)
             }
             "==" | "!=" | "<" | "<=" | ">" | ">=" => {
@@ -1184,9 +1368,230 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `rax = rcx <op> rdx` for `+ - * / %`: three inlined with their overflow check still on
+    /// the `jo` that `rt_add` and friends used to take, two kept as calls because `/` and `%`
+    /// own the divide-by-zero and `i64::MIN / -1` traps and the `idiv` itself.
+    fn arith(&mut self, op: &str) -> Result<(), Refused> {
+        match op {
+            "+" => {
+                self.em.mov_rr(RAX, RCX);
+                self.em.add_rr(RAX, RDX);
+                self.em.jcc(0x0, "err_ovf_add");
+            }
+            "-" => {
+                self.em.mov_rr(RAX, RCX);
+                self.em.sub_rr(RAX, RDX);
+                self.em.jcc(0x0, "err_ovf_sub");
+            }
+            "*" => {
+                self.em.mov_rr(RAX, RCX);
+                self.em.imul_rr(RAX, RDX);
+                self.em.jcc(0x0, "err_ovf_mul");
+            }
+            "/" => self.call_rt("rt_div"),
+            "%" => self.call_rt("rt_rem"),
+            other => return Err(Refused::new(format!("the operator `{other}`"))),
+        }
+        Ok(())
+    }
+
+    /// `/ d` and `% d` for a constant `d`, with no `idiv`.
+    ///
+    /// `idiv` is the slowest scalar instruction on x86-64 — twenty to forty cycles, and it
+    /// blocks the divider's neighbours — so a loop whose body divides by a literal spends most
+    /// of its time there. Three cases, in the order they are decided:
+    ///
+    /// - `d == 0` or `d == -1`: not handled here. Those two are the trap owners (`division by
+    ///   zero`, and `MIN / -1`), and `rt_div`/`rt_rem` keep them, message for message.
+    /// - `|d|` a power of two: a shift, with the bias `(x >> 63) & (d-1)` added first so an
+    ///   arithmetic shift rounds toward zero the way truncation does rather than toward minus
+    ///   infinity. `%` is the same bias followed by a mask and a subtraction.
+    /// - any other `d`: `|x| * M >> (64 + s)`, then the sign put back. `M` and `s` come from
+    ///   `magic_u64`, which checks its own answer against Granlund and Montgomery's condition
+    ///   before returning it and answers `None` rather than a guess — in which case this
+    ///   function declines and the caller leaves `idiv` in place. A wrong quotient is worse
+    ///   than a slow one.
+    ///
+    /// `x` arrives in `rcx`; the answer leaves in `rax`, which is where every other operator
+    /// in this backend leaves it. Nothing here traps, because none of these cases can.
+    fn const_div(&mut self, op: &str, d: i64) -> Option<()> {
+        if d == 0 || d == -1 {
+            return None;
+        }
+        let neg_d = d < 0;
+        let magnitude = d.unsigned_abs();
+        if op == "/" && d == 1 {
+            self.em.mov_rr(RAX, RCX);
+            return Some(());
+        }
+        if op == "%" && (d == 1 || d == -1) {
+            self.em.xor_rr(RAX, RAX);
+            return Some(());
+        }
+        let power = magnitude.is_power_of_two();
+        if power {
+            let k = magnitude.trailing_zeros() as u8; // 1..=63; 1 is `d == ±2`
+            self.em.mov_rr(RAX, RCX);
+            self.em.mov_rr(R9, RAX);
+            self.em.sar_imm(R9, 63); // all ones when the dividend is negative, else zero
+            if op == "/" {
+                if k == 0 {
+                    // `d == ±1` was answered above, so this is unreachable; keeping the
+                    // identity here rather than panicking keeps the emitter total.
+                } else {
+                    self.bias(R9, k);
+                    self.em.add_rr(RAX, R9);
+                    self.em.sar_imm(RAX, k);
+                }
+                if neg_d {
+                    self.em.neg(RAX);
+                }
+                return Some(());
+            }
+            // `%`: `((x + bias) & (|d|-1)) - bias`, which is `x - (x/|d|)*|d|` without the
+            // multiply, and has the sign of the dividend as truncation requires.
+            self.bias(R9, k);
+            self.mask_const(k);
+            self.em.add_rr(RAX, R9);
+            self.em.and_rr(RAX, R10);
+            self.em.sub_rr(RAX, R9);
+            return Some(());
+        }
+        if op == "%" && magnitude == 1 {
+            self.em.xor_rr(RAX, RAX);
+            return Some(());
+        }
+        let (magic, shift) = magic_u64(magnitude)?;
+        // `rax = |x|`, exactly, including for `i64::MIN`: `(x ^ m) - m` with `m` all ones is
+        // `~x + 1`, which is 2^63 in a 64-bit register and is what the unsigned divide wants.
+        self.em.mov_rr(RAX, RCX);
+        self.em.mov_rr(R9, RAX);
+        self.em.sar_imm(R9, 63);
+        self.em.xor_rr(RAX, R9);
+        self.em.sub_rr(RAX, R9);
+        self.em.mov_ri64(R10, magic as i64);
+        self.em.mul_rr(R10); // rdx:rax = |x| * M, unsigned
+        self.em.mov_rr(RAX, RDX);
+        if shift > 0 {
+            self.em.shr_imm(RAX, shift as u8);
+        }
+        // Put the sign back: the quotient is negative iff exactly one of `x`, `d` is.
+        if neg_d {
+            self.em.mov_ri64(R10, -1);
+            self.em.xor_rr(R9, R10);
+        }
+        self.em.xor_rr(RAX, R9);
+        self.em.sub_rr(RAX, R9);
+        if op == "/" {
+            return Some(());
+        }
+        // `x % d = x - (x / d) * d`, and `q * d` cannot overflow because `|q*d| <= |x|`.
+        self.em.mov_ri64(R10, d);
+        self.em.imul_rr(RAX, R10);
+        self.em.mov_rr(R11, RCX);
+        self.em.sub_rr(R11, RAX);
+        self.em.mov_rr(RAX, R11);
+        Some(())
+    }
+
+    /// `r &= (1 << k) - 1`, for the bias of a power-of-two division.
+    fn bias(&mut self, r: u8, k: u8) {
+        let mask = (1u64 << k) - 1;
+        if k <= 31 {
+            self.em.and_imm32(r, mask as i32);
+        } else {
+            self.em.mov_ri64(R10, mask as i64);
+            self.em.and_rr(r, R10);
+        }
+    }
+
+    /// `r10 = (1 << k) - 1`, the mask a power-of-two modulo needs twice.
+    fn mask_const(&mut self, k: u8) {
+        self.em.mov_ri64(R10, ((1u64 << k) - 1) as i64);
+    }
+
     /// Call a runtime routine: `rcx` and `rdx` already hold its arguments.
     fn call_rt(&mut self, name: &str) {
         self.em.call(name);
+    }
+
+    /// A checked element read, inline: `rcx` names the array, `rdx` the index, the answer lands
+    /// in `rax`. This replaces a call to `rt_index` — same two comparisons, same message, four
+    /// instructions fewer on the path that succeeds, and an addressing mode instead of a shift
+    /// and an add. The trap is still the runtime's: the slow path walks into `err_bounds` with
+    /// the two registers it already expects, so a bad index reads exactly what it read before.
+    fn index_load(&mut self) {
+        let slow = self.next("ix_slow");
+        let done = self.next("ix_done");
+        self.em.mov_r_indirect(R8, RCX); // [obj] is the length
+        self.em.test(RDX);
+        self.em.jcc(CC_L, &slow);
+        self.em.cmp_rr(RDX, R8);
+        self.em.jcc(CC_GE, &slow);
+        self.em.load_elem(RAX, RCX, RDX, 8);
+        self.em.jmp(&done);
+        self.em.label(&slow);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R8);
+        self.em.jmp("err_bounds");
+        self.em.label(&done);
+    }
+
+    /// A checked element write, inline: `rcx` the array, `rdx` the index, `r8` the value. The
+    /// length word is read into `r9`, not `r8`, because `r8` is the value and a register is
+    /// cheaper than a temporary.
+    fn index_store(&mut self) {
+        let slow = self.next("is_slow");
+        let done = self.next("is_done");
+        self.em.mov_r_indirect(R9, RCX);
+        self.em.test(RDX);
+        self.em.jcc(CC_L, &slow);
+        self.em.cmp_rr(RDX, R9);
+        self.em.jcc(CC_GE, &slow);
+        self.em.store_elem(RCX, RDX, R8, 8);
+        self.em.jmp(&done);
+        self.em.label(&slow);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R9);
+        self.em.jmp("err_bounds");
+        self.em.label(&done);
+    }
+
+    /// One byte, inline: `rcx` the buffer, `rdx` the index, the answer in `rax`. Out of range is
+    /// zero, not a trap — that is `byte_at`'s contract, and it is what lets a scanner read one
+    /// byte past the end and stop on the sentinel instead of on a branch of its own.
+    fn byte_load(&mut self) {
+        let zero = self.next("bt_zero");
+        let done = self.next("bt_done");
+        self.em.test(RDX);
+        self.em.jcc(CC_L, &zero);
+        self.em.mov_r_indirect(R8, RCX);
+        self.em.cmp_rr(RDX, R8);
+        self.em.jcc(CC_GE, &zero);
+        self.em.load_byte(RAX, RCX, RDX, 8);
+        self.em.jmp(&done);
+        self.em.label(&zero);
+        self.em.xor_rr(RAX, RAX);
+        self.em.label(&done);
+    }
+
+    /// One byte, inline, checked: `rcx` the buffer, `rdx` the index, `r8` the value. A write is
+    /// the half of `byte_at` that cannot answer 0, so it traps like `a[i] = v` does.
+    fn byte_store(&mut self) {
+        let slow = self.next("bs_slow");
+        let done = self.next("bs_done");
+        self.em.mov_r_indirect(R9, RCX);
+        self.em.test(RDX);
+        self.em.jcc(CC_L, &slow);
+        self.em.cmp_rr(RDX, R9);
+        self.em.jcc(CC_GE, &slow);
+        self.em.store_byte(RCX, RDX, R8, 8);
+        self.em.jmp(&done);
+        self.em.label(&slow);
+        self.em.mov_rr(RCX, RDX);
+        self.em.mov_rr(RDX, R9);
+        self.em.jmp("err_bounds");
+        self.em.label(&done);
     }
 
     // ---- printing ------------------------------------------------------------------
@@ -1379,7 +1784,7 @@ impl<'a> Gen<'a> {
                         self.st.drop_temp(i);
                         self.st.drop_temp(b);
                         self.used.index = true;
-                        self.call_rt("rt_store");
+                        self.index_store();
                         return Ok(());
                     }
                     // `a[i] op= v`: the base and the index are evaluated once, the element is
@@ -1388,18 +1793,6 @@ impl<'a> Gen<'a> {
                     // the way `a[i] = v` writes it. Nothing here is a second decision point, so
                     // a table read and a table write keep exactly the semantics they have alone.
                     let op = op.clone().unwrap_or_default();
-                    let rt = match op.as_str() {
-                        "+" => "rt_add",
-                        "-" => "rt_sub",
-                        "*" => "rt_mul",
-                        "/" => "rt_div",
-                        "%" => "rt_rem",
-                        other => {
-                            return Err(Refused::new(format!(
-                                "the compound operator `{other}=` on an element"
-                            )))
-                        }
-                    };
                     let t = self.expr(base)?;
                     if t != Ty::Arr {
                         return Err(Refused::new("indexing something that is not a `[i64]`"));
@@ -1415,7 +1808,7 @@ impl<'a> Gen<'a> {
                     self.em.load(RCX, disp(b));
                     self.em.load(RDX, disp(i));
                     self.used.index = true;
-                    self.call_rt("rt_index");
+                    self.index_load();
                     let e = self.st.temp();
                     self.em.store(RAX, disp(e));
                     let t2 = self.expr(value)?;
@@ -1424,14 +1817,14 @@ impl<'a> Gen<'a> {
                     }
                     self.em.mov_rr(RDX, RAX);
                     self.em.load(RCX, disp(e));
-                    self.call_rt(rt);
+                    self.arith(&op)?;
                     self.em.mov_rr(R8, RAX);
                     self.em.load(RDX, disp(i));
                     self.em.load(RCX, disp(b));
                     self.st.drop_temp(e);
                     self.st.drop_temp(i);
                     self.st.drop_temp(b);
-                    self.call_rt("rt_store");
+                    self.index_store();
                     return Ok(());
                 }
                 let Expr::Path(p) = place else {
@@ -1467,15 +1860,7 @@ impl<'a> Gen<'a> {
                         self.em.store(RAX, disp(slot));
                         return Ok(());
                     }
-                    let rt = match op.as_str() {
-                        "+" => "rt_add",
-                        "-" => "rt_sub",
-                        "*" => "rt_mul",
-                        "/" => "rt_div",
-                        "%" => "rt_rem",
-                        other => return Err(Refused::new(format!("the compound operator `{other}=`"))),
-                    };
-                    self.call_rt(rt);
+                    self.arith(op.as_str())?;
                     self.em.store(RAX, disp(slot));
                     return Ok(());
                 }
@@ -1573,7 +1958,7 @@ impl<'a> Gen<'a> {
                 // traps in both engines instead of wrapping.
                 self.em.load(RCX, disp(slot));
                 self.em.mov_ri64(RDX, 1);
-                self.call_rt("rt_add");
+                self.arith("+")?;
                 self.em.store(RAX, disp(slot));
                 self.em.jmp(&top);
                 self.em.label(&end);
@@ -1812,26 +2197,6 @@ impl<'a> Gen<'a> {
         self.em.leave();
         self.em.ret();
 
-        // `rt_byte_at(rcx = str object, rdx = index)`: the byte, or 0 when the index is outside
-        // the string — the answer `karat run` gives, which is what lets a scanner use a sentinel.
-        self.em.label("rt_byte_at");
-        self.em.test(RDX);
-        let neg = self.next("byte_neg");
-        let out_of = self.next("byte_out");
-        let zero = self.next("byte_zero");
-        self.em.jcc(CC_L, &neg);
-        self.em.mov_r_indirect(R8, RCX);
-        self.em.cmp_rr(RDX, R8);
-        self.em.jcc(CC_GE, &out_of);
-        self.em.add_rr(RCX, RDX);
-        self.em.movzx_disp8(RAX, RCX, 8);
-        self.em.ret();
-        self.em.label(&neg);
-        self.em.label(&out_of);
-        self.em.label(&zero);
-        self.em.xor_rr(RAX, RAX);
-        self.em.ret();
-
         // `rt_str_eq(rcx, rdx)`: equal length, then equal bytes. Address equality is not string
         // equality — that accident is exactly why the runtime compares contents.
         self.em.label("rt_str_eq");
@@ -2068,33 +2433,6 @@ impl<'a> Gen<'a> {
             self.em.load(RCX, -8);
             self.em.mov_disp8_r(RAX, 0, RCX); // [obj] = n
             self.em.leave();
-            self.em.ret();
-        }
-
-        if self.used.set_byte {
-            // `rt_set_byte(rcx = buffer, rdx = index, r8 = value)`: the store half of `byte_at`,
-            // with the bounds rule of `a[i] = v` — `E-0700` and status 70 off the end, so a
-            // compiler that computes an offset wrong stops instead of corrupting its image.
-            self.em.label("rt_set_byte");
-            self.em.mov_r_indirect(R9, RCX); // [buf] = length
-            self.em.test(RDX);
-            let sok = self.next("sb_ok");
-            let sin = self.next("sb_in");
-            self.em.jcc(CC_GE, &sok);
-            self.em.mov_rr(RCX, RDX);
-            self.em.mov_rr(RDX, R9);
-            self.em.jmp("err_bounds");
-            self.em.label(&sok);
-            self.em.cmp_rr(RDX, R9);
-            self.em.jcc(CC_L, &sin);
-            self.em.mov_rr(RCX, RDX);
-            self.em.mov_rr(RDX, R9);
-            self.em.jmp("err_bounds");
-            self.em.label(&sin);
-            // One byte, not a word: `add rcx, rdx; mov byte [rcx+8], r8b`.
-            self.em.add_rr(RCX, RDX);
-            self.em.raw(&[0x44, 0x88, 0x41, 0x08]); // mov [rcx+8], r8b
-            self.em.xor_rr(RAX, RAX);
             self.em.ret();
         }
 
@@ -2478,54 +2816,9 @@ impl<'a> Gen<'a> {
         self.em.ret();
         }
 
-        // `set_byte` needs the trap too, and only the trap: it indexes a byte, not a word, so it
-        // has its own routine below and shares `err_bounds` with `a[i]` (`docs/01 § 19`).
-        if self.used.index || self.used.set_byte {
-        self.em.label("rt_index");
-        self.em.mov_r_indirect(R8, RCX);
-        self.em.test(RDX);
-        let iok = self.next("i_ok");
-        let iin = self.next("i_in");
-        self.em.jcc(CC_GE, &iok);
-        self.em.mov_rr(RCX, RDX);
-        self.em.mov_rr(RDX, R8);
-        self.em.jmp("err_bounds");
-        self.em.label(&iok);
-        self.em.cmp_rr(RDX, R8);
-        self.em.jcc(CC_L, &iin);
-        self.em.mov_rr(RCX, RDX);
-        self.em.mov_rr(RDX, R8);
-        self.em.jmp("err_bounds");
-        self.em.label(&iin);
-        self.em.raw(&[0x48, 0xC1, 0xE2, 0x03]); // shl rdx, 3
-        self.em.add_rr(RCX, RDX);
-        self.em.raw(&[0x48, 0x8B, 0x41, 0x08]); // mov rax, [rcx + 8]
-        self.em.ret();
-
-        // `rt_store(rcx = array, rdx = index, r8 = value)`
-        self.em.label("rt_store");
-        self.em.mov_r_indirect(R9, RCX);
-        self.em.test(RDX);
-        let sok = self.next("s_ok");
-        let sin = self.next("s_in");
-        self.em.jcc(CC_GE, &sok);
-        self.em.mov_rr(RCX, RDX);
-        self.em.mov_rr(RDX, R9);
-        self.em.jmp("err_bounds");
-        self.em.label(&sok);
-        self.em.cmp_rr(RDX, R9);
-        self.em.jcc(CC_L, &sin);
-        self.em.mov_rr(RCX, RDX);
-        self.em.mov_rr(RDX, R9);
-        self.em.jmp("err_bounds");
-        self.em.label(&sin);
-        self.em.raw(&[0x48, 0xC1, 0xE2, 0x03]); // shl rdx, 3
-        self.em.add_rr(RCX, RDX);
-        self.em.mov_disp8_r(RCX, 8, R8);
-        self.em.xor_rr(RAX, RAX);
-        self.em.ret();
-
-        // `err_bounds(rcx = index, rdx = length)`: the interpreter's own words, and its own
+        // The bounds trap, shared: `a[i]` and `set_byte` both reach it from inline checks, so the
+        // words and the status 70 exist once however many reads and writes a program has.
+        if self.used.index || self.used.set_byte {        // `err_bounds(rcx = index, rdx = length)`: the interpreter's own words, and its own
         // status 70, so a program that walks off a table fails the same way in both engines.
         self.em.label("err_bounds");
         self.em.push_rbp();
@@ -2566,30 +2859,6 @@ impl<'a> Gen<'a> {
         self.em.call_import("ExitProcess");
         self.em.ret();
         }
-
-        self.em.label("rt_add");
-        self.em.mov_rr(RAX, RCX);
-        self.em.add_rr(RAX, RDX);
-        self.em.jcc(0x0, "err_ovf_add"); // CC_O = 0x0
-        self.em.ret();
-
-        self.em.label("rt_sub");
-        self.em.mov_rr(RAX, RCX);
-        self.em.sub_rr(RAX, RDX);
-        self.em.jcc(0x0, "err_ovf_sub");
-        self.em.ret();
-
-        self.em.label("rt_mul");
-        self.em.mov_rr(RAX, RCX);
-        self.em.imul_rr(RAX, RDX);
-        self.em.jcc(0x0, "err_ovf_mul");
-        self.em.ret();
-
-        self.em.label("rt_neg");
-        self.em.mov_rr(RAX, RCX);
-        self.em.neg(RAX);
-        self.em.jcc(0x0, "err_ovf_neg");
-        self.em.ret();
 
         self.em.label("rt_div");
         self.em.test(RDX);
@@ -2640,9 +2909,13 @@ impl<'a> Gen<'a> {
             self.em.label(&label);
             let text = format!("error: runtime: {msg}\n");
             let s = self.em.string(&text);
-            self.em.sub_rsp();
-            let at = self.em.code.len() - 4;
-            self.em.code[at..at + 4].copy_from_slice(&40i32.to_le_bytes());
+            // The trap is now reached straight from a function body, with no call frame in
+            // between, so the stack pointer is not where a callee would leave it. Two
+            // instructions put it on a 16-byte boundary and reserve the shadow space, which is
+            // all these two calls need — the message is a `rip`-relative address, not a stack
+            // one.
+            self.em.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+            self.em.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32
             self.em.lea_rip(RCX, Fix::Data(s.clone()));
             self.em.lea_disp8(RCX, RCX, 8);
             self.em.mov_ri64(RDX, text.len() as i64);
