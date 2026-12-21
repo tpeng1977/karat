@@ -1331,6 +1331,47 @@ bootstrap finds the bugs a test suite written by the same author does not, and i
 order, one `cannot parse near byte N` at a time. Two of the six (the `==` statement and the
 string-returning call) are silent-data bugs in the *compiler*, not the compiled program.
 
+### 8.12 Two compilers, each compiling the other, and one `cc` between them and self-reproduction
+
+The two compilers in this repository are written in the language they compile and emit different
+things — `bootstrap/karatc` emits C, `bootstrap/karatn` emits machine code — and until v0.37 only
+one direction worked: `karatn` read `karatc`'s source and printed 95,478 bytes of C for it, while
+`karatc` **trapped** on `karatn`'s 32,660-token source with `E-0700` and no line number. Both
+directions are open now, and the number that matters is not either compiler's size:
+
+```
+karatc karatn/src/main.krt            -> 156,070 B of C, exit 0
+cc -O2 (that C)                       -> a working karatn
+that karatn karatn/src/main.krt out   -> 303,104 B, equal to the native karatn's image
+out out/src/main.krt out2             -> 303,104 B again, equal to the first
+```
+
+So one C compile is enough to get from a compiler written in Karat to a compiler written in Karat
+that reproduces itself. The Rust backend is needed to build the *first* `karatc` — it is not needed
+to build anything after it. `tests/agree.ps1` runs the middle two lines as its "ladder" checks, so
+the claim is a gate and not a paragraph.
+
+**What the trap was.** Five defects, and four of them are the same species: a table sized from the
+only file that had ever been put through it.
+
+| what | how it failed | why it read as `E-0700` |
+|---|---|---|
+| `T`, the token table | 24,576 tokens; `push_tok` **stopped storing at the cap and counted a silent error**, so no EOF token was ever pushed | the parser advanced past the last stored token and `tk_k` read one word past the end of the table. `karatn`'s source is 32,660 tokens: three quarters of it was never lexed, and every later message was about the missing quarter |
+| `N`, the node table | 32,768 nodes; `node()` **returned 0** — a node index that does not exist — and parsing continued | the two `let`s at the end of the file reported `cannot type this let`, because their initialisers had been built from node 0 |
+| `const` | `const CC_B = 130;` did not parse: `karatc` demanded `: type` and then never used it | `const_ty_of` reads the literal instead — float, string, `true`/`false`, else `i64` |
+| `prec_of` | the five bitwise operators were absent from the precedence table | a bitwise expression in a condition was two errors and a lost statement. Added at Rust's precedence with every level doubled, so the next insertion does not renumber the others; `emit_bin`'s fallback already printed the operator and the enclosing parentheses keep the meaning |
+| `bytes` and the runtime names | `m: bytes` was `struct S_` + garbage; `krt_bytes_new`/`krt_bytes_len`/`krt_write_bytes` had no lowering; and **every free builtin came out as `fn_<name>`** | `cc` said "implicit declaration of `fn_write_byte`, did you mean `krt_write_byte`". `TY_BYTES = 7` sits below the aggregate ranges so `>= TY_ARR` keeps meaning "known layout", and `krt_builtin_p` decides the prefix |
+
+The general lesson is the one this section keeps relearning: **a cap that silently truncates is
+worse than a cap that refuses**, because the diagnostic it produces is about something else. Two of
+the five were invisible for exactly that reason — the cap counted an error nobody printed, and the
+node table handed back a zero that every consumer treated as a node.
+
+A sixth change is the error cap itself: `fail` stops at 25 errors with `karatc: too many errors,
+stopping` and exit 65, because a parser that keeps going after the first error fills every table it
+owns with nodes for tokens it cannot place. That is also why `gpu-kernel` and `net-service` left
+`agree.ps1`'s "too slow to compare" list: they are refused early now, and a refusal is a result.
+
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:

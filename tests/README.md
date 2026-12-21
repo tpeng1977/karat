@@ -107,11 +107,19 @@ byte: the exit status, stdout (the C, or the same prefix), and stderr (the same 
 same place).
 
 The fixpoint gates cannot see this class of defect by construction: they run the compiler on the one
-input both builds are known to handle. This gate found the size of `karatc`'s subset — two crates
-written, ten refused by name, two too slow to compare — and it is one line away from the only
-`str`-parameter bug the project has had (`karatc: line 2: 5368879664` instead of the sentence in its
-own source).
+input both builds are known to handle. This gate measured the size of `karatc`'s subset — it was
+two crates written and ten refused by name, and since v0.37 it is **three written** (`examples/index`,
+`bootstrap/karatc`, `bootstrap/karatn`), **twelve refused with a named error, none too slow** — and it
+is one line away from the only `str`-parameter bug the project has had (`karatc: line 2: 5368879664`
+instead of the sentence in its own source).
 
 `-TimeoutSec` bounds each run (default 90 s). A crate past the bound is reported as slow and not
-compared rather than failing: `karatc`'s emitter is quadratic in nesting depth, so `gpu-kernel` and
-`net-service` take minutes in either build, and a comparison that never finishes proves nothing.
+compared rather than failing: `karatc`'s emitter is quadratic in nesting depth, so a deeply nested
+crate can take minutes in either build, and a comparison that never finishes proves nothing.
+
+**The ladder.** The last three checks close the loop past "the two compilers agree on text": the
+C-route `karatc` writes C for `bootstrap/karatn`, `cc -O2` builds that C into a working `karatn`,
+and the binary it built must write the same 303,104 B image as the native compiler. If it does, one
+C compile is enough to get from a compiler written in Karat to a self-reproducing one, and the Rust
+backend is needed only for the first `karatc`. The ladder is skipped with a note when `cc` is not on
+`PATH`.

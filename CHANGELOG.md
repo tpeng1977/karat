@@ -5,7 +5,51 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.36 (this repository state) — a compiler that refuses, and two builds that agree on what
+## v0.37 (this repository state) — two compilers, each compiling the other
+
+**`karatc` reads `karatn`.** The C-emitting Karat compiler now reads the 32,660-token source of the
+machine-code-emitting Karat compiler and prints 156,070 bytes of C for it. In the other direction
+`karatn` compiles `karatc` into 95,478 bytes of C. Feed the first through `cc` and you get a working
+`karatn` — one that produces the same 303,104-byte image as the native one, byte for byte, which
+means one C compile is enough to go from "a compiler written in Karat" to "a self-reproducing
+compiler written in Karat". The Rust backend is needed to build the *first* `karatc` and nothing
+after that. `tests/agree.ps1` checks it as three new lines ("the ladder").
+
+**What it took, in the order the diagnostics gave them.** `karatc` had been trapping on the source
+with `E-0700: index 98304 is out of bounds for length 98304` and no line number, which is why the
+earlier note called it a defect and not a gap. It was five, and each one is the same species —
+a table sized for the only file that had ever been fed to it:
+
+  * `T` held 24,576 tokens and `push_tok` **stopped at the cap, counted a silent error, and let the
+    parser walk off the end of the table**: the trap. It is 65,536 now and exceeding it is a
+    sentence and status 65. `bootstrap/karatn`'s source is 32,660 tokens, so the old cap truncated
+    it at three quarters and the rest of the diagnosis was noise.
+  * `N` held 32,768 nodes and `node()` **returned 0 for the node it could not store**, so the
+    parser kept going on a node that did not exist. 131,072 now, same sentence.
+  * `const CC_B = 130;` — a `const` with no `: type` — was a parse error, because `karatc`
+    required the annotation it never used itself. The literal decides the type now
+    (`const_ty_of`), which is what the rest of the repository writes.
+  * `& | ^ << >>` were not binary operators at all. They are, at Rust's precedence, with every
+    level of `prec_of` doubled so a level can be inserted without renumbering.
+  * `bytes` had no type code, no `krt_bytes_new`, no `len` and no `write_bytes`. `TY_BYTES` is 7,
+    below the aggregate ranges so `>= TY_ARR` keeps meaning "known layout", and the three builtins
+    are lowered. And the general hole behind them: any free function the runtime provides came out
+    as `fn_<name>` and `cc` answered "implicit declaration" — `krt_builtin_p` is the list, and the
+    prefix follows it.
+
+**The ladder, measured.** `karatc` (C route) → 156,070 B of C → `cc -O2` → a `karatn` → run it on
+its own source → 303,104 B, equal to the image the native `karatn` writes. And that image, run as
+an executable, writes the same 303,104 B again. `agree.ps1` is **19 checks, 0 failures: 3 crates
+within the subset, 12 refused by name, 0 too slow** — `gpu-kernel` and `net-service` used to sit in
+"too slow" and are now refused early, which is a side effect of the error cap.
+
+**Numbers.** `karatc`'s own C 95,478 B (was 91,164 B), the selfhost fixpoint `stage2.c == stage1.c`
+byte for byte (FNV-1a `981B1AB0E4359A36`), 4/4 test programs; C-route `karatc` binary 346,168 B,
+stage 2 binary 315,356 B; `karatn` 252,416 B and its fixpoint 303,104 B unmoved; diff 42 files /
+76,404 tokens / 0 mismatch; shape 593 items / 0 mismatch; census 427 fn / 6,644 stmt / 0 mismatch;
+karatn 46/46; native 23/23 at 309,760 B.
+
+## v0.36 — a compiler that refuses, and two builds that agree on what
 
 **`karatc` reported errors and exited 0.** `karatc: 52 error(s)` on the way out, status 0, a `.c`
 on stdout with `(void)();` where a statement it could not lower had been, and `int64_t d = ;` where

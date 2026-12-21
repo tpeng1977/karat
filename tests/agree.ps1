@@ -100,6 +100,37 @@ foreach ($src in $sources) {
         ("$name : both say $verdict$note")
 }
 
+# The ladder. Everything above compares compilers on their *output text*. This closes the loop one
+# turn further: the C-route `karatc` writes C for `karatn`, `cc` compiles that C into a working
+# `karatn`, and that binary must produce the same image as the native one. If it does, then
+# `karatc` plus one C compile is enough to obtain a Karat compiler that reproduces itself — the
+# Rust backend is needed to build the *first* karatc, not to build karat.
+$cc = Get-Command cc -ErrorAction SilentlyContinue
+if ($null -eq $cc) {
+    Write-Host "  skip ladder (no cc on PATH)"
+} else {
+    $srcN = Join-Path $root 'bootstrap/karatn/src/main.krt'
+    $cN = Join-Path $work 'karatn.c'
+    $p = Start-Process -FilePath $c -ArgumentList @($srcN) -RedirectStandardOutput $cN `
+        -RedirectStandardError (Join-Path $work 'ladder.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    Say ($p.ExitCode -eq 0 -and (Test-Path $cN)) `
+        ("ladder: karatc wrote karatn's C (" + (Get-Item $cN).Length + " B)")
+    $exeN = Join-Path $work 'karatn-c.exe'
+    & $cc.Source -O2 -w -I (Join-Path $root 'bootstrap/karatc') -o $exeN $cN *> (Join-Path $work 'cc.log')
+    Say (Test-Path $exeN) "ladder: cc built that C into a compiler"
+    $imgA = Join-Path $work 'img-a.bin'
+    $imgB = Join-Path $work 'img-b.bin'
+    & (Join-Path $root 'bootstrap/karatn/target/exe/karatn.exe') $srcN $imgA
+    & $exeN $srcN $imgB
+    $same = (Test-Path $imgA) -and (Test-Path $imgB)
+    if ($same) {
+        $same = [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($imgA), [IO.File]::ReadAllBytes($imgB))
+    }
+    Say $same ("ladder: the compiler it built produces the same image as the native one (" +
+        (Get-Item $imgA).Length + " B)")
+}
+
 Remove-Item -Recurse -Force $work
 Write-Host ""
 Write-Host "agree: $total check(s), $bad failure(s) — $accepted crate(s) within karatc's subset, $refused refused with a named error, $slow too slow to compare"

@@ -64,6 +64,11 @@ const TY_BOOL: i64 = 3;
 const TY_STR: i64 = 4;
 const TY_UNIT: i64 = 5;
 const TY_UNK: i64 = 6;
+// `bytes` is its own type in C (`krt_bytes`, a `void*` whose first word is the
+// length) and it must not be confused with an array of i64, which is `krt_arr`.
+// It sits below TY_STRUCT and TY_ARR so that the `>=` tests keep meaning
+// "aggregate of known layout".
+const TY_BYTES: i64 = 7;
 const TY_STRUCT: i64 = 1000;
 const TY_ARR: i64 = 2000;
 
@@ -159,9 +164,15 @@ fn two_char(s: str, i: i64) -> bool {
 
 fn push_tok(T: [i64], S: [i64], kind: i64, from: i64, to: i64) {
     let i = S[S_NTOK];
-    if i >= 24576 {
-        S[S_NERR] += 1;
-        return;
+    // This used to stop at 24,576 and count an error, which meant a file larger than
+    // that was lexed one-quarter short and then parsed off the end of the table: a
+    // trap in place of a diagnostic. `bootstrap/karatn`'s own source is 32,660 tokens,
+    // so the cap was the reason `karatc` could not read the other compiler at all.
+    // 65,536 is twice the largest file in this repository, and past it the answer is a
+    // sentence and status 65, not a truncated unit.
+    if i >= 65536 {
+        eprintln!("karatc: more than 65,536 tokens in one file");
+        exit(65);
     }
     T[i * 4] = kind;
     T[i * 4 + 1] = from;
@@ -378,6 +389,14 @@ fn fail(src: str, T: [i64], S: [i64], msg: str) {
     let i = S[S_TOK];
     S[S_NERR] += 1;
     eprintln!("karatc: line {}: {} (at `{}`)", tk_line(T, i), msg, tk_text(src, T, i));
+    // A parser that keeps going after the first error fills every table it
+    // owns with nodes for tokens it cannot place, and then indexes past the
+    // end of one — a trap, not a diagnostic. Twenty-five errors is enough to
+    // name what is wrong with a source; past that the tail is cascade.
+    if S[S_NERR] >= 25 {
+        eprintln!("karatc: too many errors, stopping");
+        exit(65);
+    }
 }
 
 fn expect_p(src: str, T: [i64], S: [i64], p: str) {
@@ -437,9 +456,14 @@ fn skip_to(src: str, T: [i64], S: [i64], p: str) {
 
 fn node(N: [i64], S: [i64], kind: i64, a: i64, b: i64, c: i64) -> i64 {
     let i = S[S_NNODE];
-    if i >= 32768 {
-        S[S_NERR] += 1;
-        return 0;
+    // Returning 0 here used to keep the parser running on a node that does not
+    // exist: the two `let`s at the end of `bootstrap/karatn`'s source came out
+    // "cannot type this", because their initialisers were built from the empty
+    // node this function had handed back. 131,072 is four times what this
+    // repository's largest file needs, and the overflow is a sentence now.
+    if i >= 131072 {
+        eprintln!("karatc: more than 131,072 nodes in one file");
+        exit(65);
     }
     N[i * 4] = kind;
     N[i * 4 + 1] = a;
@@ -507,6 +531,9 @@ fn is_struct(ty: i64) -> bool {
 }
 
 fn elem_of(ty: i64) -> i64 {
+    if ty == TY_BYTES {
+        return TY_I64;
+    }
     if ty >= TY_ARR {
         return ty - TY_ARR;
     }
@@ -524,6 +551,8 @@ fn ty_c(src: str, S: [i64], ty: i64) {
          print!("krt_str");
     } else if ty == TY_UNIT {
          print!("void");
+    } else if ty == TY_BYTES {
+         print!("krt_bytes");
     } else if ty >= TY_ARR {
          print!("krt_arr");
     } else if ty >= TY_STRUCT {
@@ -576,6 +605,9 @@ fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {
     }
     if eq_range(src, from, to, "str") || eq_range(src, from, to, "String") {
         return TY_STR;
+    }
+    if eq_range(src, from, to, "bytes") {
+        return TY_BYTES;
     }
     struct_index(src, S, substr(src, from, to))
 }
@@ -657,6 +689,27 @@ fn field_index(src: str, S: [i64], sty: i64, name: str) -> i64 {
 
 // ---- pass 0: consts and struct declarations --------------------------------------------
 
+fn const_ty_of(src: str, T: [i64], S: [i64]) -> i64 {
+    // the cursor sits on `=`; the value is the token after it
+    let v = S[S_TOK] + 1;
+    if v >= S[S_NTOK] {
+        return TY_I64;
+    }
+    if tk_k(T, v) == K_FLOAT {
+        return TY_F64;
+    }
+    if tk_k(T, v) == K_STR {
+        return TY_STR;
+    }
+    if eq_range(src, tk_s(T, v), tk_e(T, v), "true") {
+        return TY_BOOL;
+    }
+    if eq_range(src, tk_s(T, v), tk_e(T, v), "false") {
+        return TY_BOOL;
+    }
+    TY_I64
+}
+
 fn emit_const_tail(src: str, T: [i64], S: [i64]) {
     // the cursor sits on `=`
     adv(S);
@@ -700,8 +753,19 @@ fn pass_decls(src: str, T: [i64], S: [i64]) {
         } else if is_id(src, T, S, "const") {
             adv(S);
             let name = expect_id(src, T, S);
-            expect_p(src, T, S, ":");
-            let ty = parse_ty(src, T, S);
+            let ty = TY_I64;
+            if is_pat(src, T, S, ":") {
+                adv(S);
+                ty = parse_ty(src, T, S);
+            } else if is_pat(src, T, S, "=") {
+                // No annotation. Let the literal decide, because that is how
+                // almost every constant in this repository is written —
+                // `const CC_B = 130;`. Reading it as i64 unconditionally
+                // would miscompile the string and bool ones.
+                ty = const_ty_of(src, T, S);
+            } else {
+                fail(src, T, S, "a const needs `: type` or `= value`");
+            }
             let ci = S[S_NCONST];
             S[S_NCONST] = ci + 1;
             S[CN + ci * 3] = tk_s(T, name);
@@ -947,21 +1011,36 @@ fn prec_of(src: str, T: [i64], S: [i64]) -> i64 {
     let s = tk_s(T, i);
     let e = tk_e(T, i);
     if eq_range(src, s, e, "||") {
-        return 1;
+        return 2;
     }
     if eq_range(src, s, e, "&&") {
-        return 2;
+        return 4;
     }
     if eq_range(src, s, e, "==") || eq_range(src, s, e, "!=") || eq_range(src, s, e, "<")
         || eq_range(src, s, e, "<=") || eq_range(src, s, e, ">") || eq_range(src, s, e, ">=")
     {
-        return 3;
+        return 6;
+    }
+    // The bitwise operators sit where Rust puts them: below the comparisons and
+    // above the shifts. Every step is two so that a level can be inserted without
+    // renumbering, which is what happened when `& | ^ << >>` arrived with v0.37.
+    if eq_range(src, s, e, "|") {
+        return 8;
+    }
+    if eq_range(src, s, e, "^") {
+        return 10;
+    }
+    if eq_range(src, s, e, "&") {
+        return 12;
+    }
+    if eq_range(src, s, e, "<<") || eq_range(src, s, e, ">>") {
+        return 14;
     }
     if eq_range(src, s, e, "+") || eq_range(src, s, e, "-") {
-        return 4;
+        return 16;
     }
     if eq_range(src, s, e, "*") || eq_range(src, s, e, "/") || eq_range(src, s, e, "%") {
-        return 5;
+        return 18;
     }
     0
 }
@@ -1299,6 +1378,23 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         if eq_range(src, s, e, "args") {
             return TY_ARR + TY_STR;
         }
+        // The three that `bootstrap/karatn` needs to exist at all: `bytes(n)` makes the
+        // image buffer, `write_bytes` puts it on disk, `read_bytes` reads a source.
+        if eq_range(src, s, e, "bytes") || eq_range(src, s, e, "read_bytes") {
+            return TY_BYTES;
+        }
+        if eq_range(src, s, e, "write_bytes") {
+            return TY_I64;
+        }
+        if eq_range(src, s, e, "read_stdin") {
+            return TY_STR;
+        }
+        if eq_range(src, s, e, "write_byte") {
+            return TY_I64;
+        }
+        if eq_range(src, s, e, "sleep_ms") || eq_range(src, s, e, "set_byte") {
+            return TY_UNIT;
+        }
         if eq_range(src, s, e, "zeros") {
             return TY_ARR + TY_I64;
         }
@@ -1357,6 +1453,35 @@ fn emit_bin(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
      print!("{}", substr(src, s, e));
      print!(" ");
     emit(N, src, T, S, A, nd_c(N, n));
+}
+
+fn krt_builtin_p(src: str, T: [i64], op: i64) -> bool {
+    // A free function the runtime provides under its own name: `krt_<name>` with the
+    // arguments in the order they were written. Everything in this list used to come
+    // out as `fn_<name>` and `cc` said "implicit declaration" — which is how the
+    // subset looked from the outside: not a decision, an omission. `12 § 8.10` is the
+    // list in the Rust backend, and this is the same list for the C one.
+    let s = tk_s(T, op);
+    let e = tk_e(T, op);
+    if eq_range(src, s, e, "abs") || eq_range(src, s, e, "min") || eq_range(src, s, e, "max") {
+        return true;
+    }
+    if eq_range(src, s, e, "sqrt") || eq_range(src, s, e, "sin") || eq_range(src, s, e, "cos")
+        || eq_range(src, s, e, "tan") || eq_range(src, s, e, "floor")
+        || eq_range(src, s, e, "ceil") || eq_range(src, s, e, "round")
+        || eq_range(src, s, e, "pow")
+    {
+        return true;
+    }
+    if eq_range(src, s, e, "now_ms") || eq_range(src, s, e, "sleep_ms")
+        || eq_range(src, s, e, "cores") || eq_range(src, s, e, "rand")
+        || eq_range(src, s, e, "write_file") || eq_range(src, s, e, "read_stdin")
+        || eq_range(src, s, e, "write_byte") || eq_range(src, s, e, "set_byte")
+        || eq_range(src, s, e, "byte_at") || eq_range(src, s, e, "format")
+    {
+        return true;
+    }
+    false
 }
 
 fn emit_list(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64) {
@@ -1670,6 +1795,24 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         print!(")");
         return;
     }
+    if eq_range(src, s, e, "bytes") {
+        print!("krt_bytes_new(");
+        emit_list(N, src, T, S, A, head);
+        print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "read_bytes") {
+        print!("krt_read_bytes(");
+        emit_list(N, src, T, S, A, head);
+        print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "write_bytes") {
+        print!("krt_write_bytes(");
+        emit_list(N, src, T, S, A, head);
+        print!(")");
+        return;
+    }
     if eq_range(src, s, e, "cores") {
          print!("krt_cores()");
         return;
@@ -1696,7 +1839,11 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
          print!(")");
         return;
     }
-     print!("fn_");
+    if krt_builtin_p(src, T, t) {
+         print!("krt_");
+    } else {
+         print!("fn_");
+    }
      print!("{}", substr(src, s, e));
      print!("(");
     emit_list(N, src, T, S, A, head);
@@ -1727,7 +1874,11 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     if eq_range(src, s, e, "len") {
-        if rt >= TY_ARR {
+        if rt == TY_BYTES {
+             print!("krt_bytes_len(");
+            emit(N, src, T, S, A, recv);
+             print!(")");
+        } else if rt >= TY_ARR {
              print!("((int64_t)(");
             emit(N, src, T, S, A, recv);
              print!(").n)");
@@ -2428,8 +2579,8 @@ fn main() {
         return;
     }
     let src = read_file(path);
-    let mut T = zeros(98304);
-    let mut N = zeros(131072);
+    let mut T = zeros(262144);
+    let mut N = zeros(524288);
     let mut S = zeros(5776);
     let mut A = zeros(4096);
     lex(src, T, S);
