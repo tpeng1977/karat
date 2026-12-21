@@ -5,7 +5,39 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.32 (this repository state) — the AI-compute goal, stated as five claims a gate can refute
+## v0.33 (this repository state) — the type of a parameter is read, for one word: its kind
+
+**The declaration carried a type that nothing read.** Every value in Karat is 64 bits, so the
+compiler treated `x: str` and `x: i64` as the same thing: a number. That is right for arithmetic
+and wrong for everything a string is, and it is why `00 § Open` carried this line —
+
+```karat
+fn f(x: str) -> str { x + "!" }        // pointer arithmetic on the callee's argument
+```
+
+— with the note that marking the parameter in the symbol table had broken the self-compile in
+both forms that were tried, and with no explanation.
+
+**What the type now decides.** `params` walks the type text it used to skip and writes one kind:
+`KIND_STR` for `str`, `KIND_ARR` for `[i64]` and `bytes`, and nothing for the numeric types. The
+kind then flows through the machinery that already existed for locals — `x + "!"` becomes
+`emit_kcat`, `{}` prints the bytes, `s[0]` reads one byte as a string, `len(s)` counts, and
+`xs[i]` on a `[i64]` parameter stays an 8-byte element with its `E-0700` trap.
+
+**Why the earlier attempts broke, and why they cannot again.** The break was not caused by the
+marking: the slot number restarts at 0 in every function, the kind words were never cleared, and
+a parameter inherited the kind of the parameter in the same slot of the function above it. v0.31
+put `KIND_UNKNOWN` into every slot `sym_add` hands out and turned one "is it a string" bit into a
+kind, and with the table honest the marking is a helper plus the type walk that was already there.
+
+Measured: `karatn` 230,400 B (226,658 B of x86-64, 141 fn, 76 strings), fixpoint 285,696 B byte
+for byte from stage 1 and stage 2 — a new fixed point, 1,024 B larger because the parameter kinds
+now reach the compiler's own code — `karatc` 167,936 B and its 2,044 B of C for `n10-primes`
+unmoved, `main.krt` 4,375 lines, 8,420 lines of Karat compiler across the crates, karatn gate
+47/47 (two new checks: a `str` parameter that concatenates and a `[i64]` parameter that is
+indexed, three engines, one output), all nine gates green.
+
+## v0.32 — the AI-compute goal, stated as five claims a gate can refute
 
 No new engine in this delivery, and no new byte in any image: what changes is what the repository
 says it is *for*, and the honesty rules that go with saying it. Karat is for AI compute — one

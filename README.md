@@ -29,13 +29,14 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.31 has a front end, an executable core, two backends, and a compiler written in
+Status: **v0.33 has a front end, an executable core, two backends, and a compiler written in
 Karat that compiles itself twice — through C, and straight to machine code — takes the source it
 compiles from a filename as well as from a pipe, writes the image it produced to a file it opens
 itself, compiles the other bootstrap compiler with no `cc` anywhere in the chain, and refuses an
 index off the end with the same sentence and the same status the evaluator uses — on a read as
 well as on a store — concatenates two strings with `+` and compares two with `==` in an image as
-it does in the evaluator.** It
+it does in the evaluator, and reads a parameter's declared type for the one thing that matters in
+a machine where every value is 64 bits: whether it is a string, a buffer or a number.** It
 parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
@@ -48,7 +49,7 @@ in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.p
 mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 424 functions, 6,373
 statements, 0 mismatches**).
 
-`bootstrap/karatc` (2,419 lines of Karat) is the compiler itself: it reads a `.krt` file and
+`bootstrap/karatc` (2,445 lines of Karat) is the compiler itself: it reads a `.krt` file and
 prints C. `karat native` builds it (140,288 bytes, 89 functions) and `karatn` compiles it
 (167,936 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
 compiles the compiler into `stage1.c`, `cc` builds that into stage 2, stage 2 compiles the same
@@ -61,8 +62,8 @@ what it refuses.
 subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src out.exe`, one file in, one executable
 out, with no `cc` and no linker in the path — and no shell either: the compiler builds the image in
 a `bytes` buffer and writes it to the path it was given, because v0.24 gave the language a mutable
-byte buffer (`01 § 19`). `karat native` builds it (229,888 bytes); it compiles its own 4,351-line
-source into a 284,672-byte image; that image compiles the same source into the same 284,672 bytes,
+byte buffer (`01 § 19`). `karat native` builds it (230,400 bytes); it compiles its own 4,375-line
+source into a 285,696-byte image; that image compiles the same source into the same 285,696 bytes,
 **byte for byte** — and so does the compiler built by `karat build` (C, then `cc`), which is how we
 know the fixpoint is a property of the language and not of one backend — and comparing the two is
 also how a text-mode `stdout` that wrote `0x0D` before every `0x0A` (and silently corrupted every
@@ -77,7 +78,7 @@ and answers 0 for a `byte_at` outside its buffer, which is the one read the lang
 and — the last five checks —
 compiles `bootstrap/karatc` and requires the C it writes to be byte-identical to the C the
 C-built `karatc` writes, on a fixture and on its own source, with `cc` reproducing that C through
-the build: **45/45** (`12 § 8.11`).
+the build: **47/47** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.
@@ -87,10 +88,18 @@ status 70 — in the interpreter, in the C route, and now in an image. Shipping 
 the compiler's own symbol table rather than in the lowering: a function's symbols start at slot 0,
 but the words that say what kind each slot holds were never cleared, so slot 1 of one function read
 the kind of slot 1 of the function above it. `fn out_line(S: [i64], s: str)` left "string" on slot 1,
-and the next function's *array* parameter was read one byte at a time as if it were text. `sym_add`
+and the next function's *array* parameter was read one byte at a time as if it was text. `sym_add`
 clears the kind it hands out, the table records `KIND_STR`, `KIND_ARR` or unknown, and the compiler
 that compiles the compiler compiles `karatc` again — 167,936 B, and the same 2,044 B of C
 (`12 § 8.11`).
+
+With that table honest, the last piece of a declaration the compiler had been throwing away became
+usable: the type. A parameter declared `str` is a string — `x + "!"` concatenates inside the
+callee, `{}` prints the bytes, `s[0]` is one byte, `len(s)` counts — and a parameter declared
+`[i64]` is a buffer whose elements are eight bytes with the same trap for an index off the end.
+`fn f(x: str) -> str { x + "!" }` printed `hi!` from the evaluator and crashed from an image for as
+long as that type was ignored; the fixpoint moved by 1,024 bytes to 285,696 B because the parameter
+kinds now reach the compiler's own code.
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
 three kernel32 imports, a runtime made of instructions. `hello` is 3,584 bytes and takes 0.1 ms;

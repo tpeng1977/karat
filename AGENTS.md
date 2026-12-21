@@ -73,7 +73,7 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,419 lines)
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,445 lines)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (937 lines)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
@@ -81,7 +81,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,351 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,375 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -198,7 +198,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `45/45` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `47/47` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
 named as an argument produces the same image as the same source on the pipe, the compiler *writes
 that image to a path it opens itself* and the compiler built from that image writes the same one
@@ -252,7 +252,7 @@ outside the census because neither front end lowers it yet (`docs/12 § 7.1`); `
 reports 28 files / 260 functions / 3,234 statements counted the same way by two parsers, 0
 mismatches (`docs/12 § 7.2`), and building the three-stage crate gives 3 files / 58 functions /
 45 goals with 64 proved / 108 kept; `build bootstrap/karatc` exits 0 with 58 proved / 249 kept /
-154 index checks kept and 56 assumed, its `karatc.exe` (335 KB) compiles its own 2,419-line
+154 index checks kept and 56 assumed, its `karatc.exe` (335 KB) compiles its own 2,445-line
 source into a 90,734-byte `stage1.c` with an empty stderr, `cc -std=c11 -O2` turns that into a
 313,308-byte stage 2, and stage 2's `stage2.c` is `stage1.c` byte for byte — `bootstrap/selfhost.ps1`
 reports the fixpoint and 4/4 test programs matching their `.expected` (`docs/12 § 7.3`);
@@ -306,7 +306,7 @@ grew: a typed `const`, `arg(0)`, and the `ty_of` fix); `bootstrap/selfhost.ps1` 
 fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` reports **35/35** with stage 0 at
 205,824 B (native, 129 fn, 202,240 B of x86-64) and 356 KB (C), stages 1–3 and the argument-form
 build all at **246,272 B**, and the five new checks: `karat native bootstrap/karatc` → 140,288 B,
-89 fn; `karatn` on `karatc/src/main.krt` → 164,351 B; that compiler's C for `n10-primes` 2,044 B
+89 fn; `karatn` on `karatc/src/main.krt` → 164,375 B; that compiler's C for `n10-primes` 2,044 B
 and for its own source 90,734 B, both byte-identical to the C-built `karatc`'s; `cc` on the second
 reproduces it. `tests/native.ps1` reports **22/22** over 105,472 B of image — `n21-args5` (six,
 seven and ten parameters: the fifth and later on the stack at `[rsp+32]`/`[rbp+48]`) and
@@ -499,8 +499,8 @@ bytes; `expr_is_str` split into the operand question (operators) and the whole-e
 (`{}`), because `println!("{}", a == b)` needed the second. `check examples vendor bootstrap
 --deny-warnings` exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files /
 73,637 tokens / 573 items / 424 functions / 6,373 statements / 0 mismatches**;
-`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` **45/45**
-with stage 0 at **229,888 B** (native, 141 fn, 225,850 B of x86-64), the fixpoint at **284,672 B** —
+`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` **47/47**
+with stage 0 at **230,400 B** (native, 141 fn, 225,850 B of x86-64), the fixpoint at **285,696 B** —
 identical from the pipe, from an argument, from the compiler's own file write and from the C route
 (**378,637 B** of exe) — and `karatn` on `karatc/src/main.krt` at **167,936 B**; the two new checks
 fold four comparisons into `1101` and read it back from stage 0, stage 1 and the interpreter, which

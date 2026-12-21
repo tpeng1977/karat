@@ -1224,7 +1224,19 @@ table is a *kind* rather than a bit: `KIND_STR`, `KIND_ARR` for a `zeros(n)` or 
 (`let_is_arr`), `0` for a number. Gate: `"abcdef"` read at 0 and 3 and `len(s[0])` print `a d 1`, a
 loop that rebuilds the string prints `same 6`, and `s[3]` on `"abc"` prints the interpreter's own
 `error[E-0700]: index 3 is out of bounds for length 3` and exits 70 — from stage 0, stage 1 and the
-interpreter. 45/45.
+interpreter. 47/47.
+
+**The type is read for one word: its kind.** With the table honest, marking a parameter became
+possible, and `params` now walks the type text it used to skip. `str` → `KIND_STR`, `[i64]` and
+`bytes` → `KIND_ARR`, everything else stays a number; the kind then flows through the machinery
+that already existed for `let` bindings — `emit_kcat` for `+`, the byte printer for `{}`,
+`LBL_ICHK`/`LBL_SUBSTR` for `s[0]`, `len`, and the 8-byte element with its trap for `xs[i]` on a
+`[i64]` parameter. Gate: one program whose functions take a `str` and a `[i64]`
+(`f(x: str) -> str { x + "!" }`, `g(xs: [i64], i: i64) -> i64 { xs[i] }`, and `s[0] == "h"` on a
+parameter) prints `hi! i 3` and `9 1` from stage 0, stage 1 and the interpreter. The fixpoint moved
+to 285,696 B — 1,024 B larger, because the parameter kinds now reach the compiler's own code — and
+is byte-identical from stage 1 and stage 2. 47/47.
+
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
 not the last stage: `tools/karat` is still written in Rust, and it is still what builds `karatn`
@@ -1301,6 +1313,10 @@ string-returning call) are silent-data bugs in the *compiler*, not the compiled 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:
+
+`00 § AI compute` is why this section exists and `03 § 5.1` is the ladder it is the first two
+rungs of: the four calls below are what is *measured*, and the NPU and TPU rungs above them are
+design until a gate runs them on hardware this machine has.
 
 | call | meaning |
 |---|---|

@@ -541,6 +541,55 @@ $c17 = RunSay $oobIdxExe @() $e17 'stridx-oob'
 $said17 = (Get-Content $e17 -Raw).Trim()
 Say ($c17 -eq 70 -and $said17 -eq $wantIdxOob) ("a byte past the end of a string is the same trap: `"$wantIdxOob`" and exit 70")
 
+# 13. The kind of a parameter comes from its type (`12 § 8.11`): a `str` parameter concatenates and
+#     is asked for its length, a `[i64]` parameter is indexed as elements. Both used to be lowered as
+#     numbers, and the first one crashed. The type is the only word of a declaration this compiler
+#     reads for anything but its slots.
+$parSrc = Join-Path $work 'parkinds.krt'
+Set-Content -Path $parSrc -Value @'
+fn f(x: str) -> str { x + "!" }
+fn g(xs: [i64], i: i64) -> i64 { xs[i] }
+fn firstpos(s: str) -> i64 {
+    if s[0] == "h" { return 1; }
+    0
+}
+fn main() {
+    let y = f("hi");
+    println!("{} {} {}", y, y[1], len(y));
+    let mut a = zeros(4);
+    a[2] = 9;
+    println!("{} {}", g(a, 2), firstpos("hello"));
+}
+'@
+$wantPar = 'hi! i 3
+9 1'
+$par0 = CompileByPath $stage0 $parSrc 'parkinds-s0'
+$e18 = Join-Path $work 'parkinds-s0.err'
+$c18 = RunSay $par0 @() $e18 'parkinds-s0'
+$said18 = (Get-Content (Join-Path $work 'parkinds-s0.out') -Raw).Trim()
+$par1 = CompileByPath $s1 $parSrc 'parkinds-s1'
+$e19 = Join-Path $work 'parkinds-s1.err'
+$c19 = RunSay $par1 @() $e19 'parkinds-s1'
+$said19 = (Get-Content (Join-Path $work 'parkinds-s1.out') -Raw).Trim()
+$parCrate = Join-Path $work 'parkinds-crate'
+New-Item -ItemType Directory -Force -Path (Join-Path $parCrate 'src') | Out-Null
+Set-Content -Path (Join-Path $parCrate 'Karat.toml') -Value @'
+[package]
+name = "parkinds"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+'@
+Copy-Item $parSrc (Join-Path $parCrate 'src\main.krt')
+$e20 = Join-Path $work 'parkinds-i.err'
+$c20 = RunSay $karat @('run', ('"' + $parCrate + '"')) $e20 'parkinds-i'
+$said20 = (Get-Content (Join-Path $work 'parkinds-i.out') -Raw).Trim()
+Say ($c18 -eq 0 -and $c19 -eq 0 -and $c20 -eq 0 -and $said18 -eq $wantPar -and $said19 -eq $wantPar -and $said20 -eq $wantPar) `
+    ("a `str` parameter concatenates and a `[i64]` parameter is indexed: stage 0, stage 1 and the interpreter all print the same two lines")
+
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

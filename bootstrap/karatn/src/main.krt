@@ -87,6 +87,23 @@ const LBL_BAT = 15;     // `byte_at`, which is total: 0 outside the buffer (`doc
 const LBL_BAT_Z = 16;
 const LBL_CAT = 17;     // `a + b` of two strings: a new object holding both, in order
 const LBL_SEQ = 18;     // `a == b` of two strings: 1 when the bytes are the same, else 0
+const LBL_ALLOC = 19;   // `rdx` bytes of writable memory: the arena, or the kernel when it is full
+const LBL_ALLOC_SLOW = 72; // the arena's own labels
+const LBL_ALLOC_INIT = 73;
+const LBL_ALLOC_HOT = 74;
+const LBL_ZERO_LOOP = 75; // the loop `zeros` needs now that memory is reused
+const LBL_ZERO_DONE = 76;
+
+// The arena: one VirtualAlloc of 64 MiB at a fixed address, taken the first time something in the
+// image needs memory, and a bump pointer inside it. Before this, every new string was its own
+// VirtualAlloc — a page from the kernel per character of `s[i]` in a loop, which is why a compiler
+// emitting C for its own 90 KB source took minutes rather than seconds.
+const ARENA_BASE = 8192;   // 0x148000000: 128 MiB above the image base, past any image this
+                                 // compiler writes — and if it is not free the kernel says so and
+                                 // the routine takes the slow path rather than trusting a number
+const ARENA_SIZE = 67108864;     // 64 MiB
+const ARENA_MAGIC = 1262969931;  // "KRTK", the word that says this base is already ours
+const CC_A = 135;                // `ja` — above, unsigned
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
 // routines are emitted before any user code exists and each name is marked exactly once.
@@ -1161,13 +1178,7 @@ fn emit_kreadin(S: [i64], C: [i64]) {
     tb(S, C, 201);                   // xor ecx, ecx
     tb(S, C, 186);
     t32(S, C, 1048592);              // mov edx, 1MB + 16
-    tb(S, C, 65);
-    tb(S, C, 184);
-    t32(S, C, 12288);                // mov r8d, MEM_COMMIT|MEM_RESERVE
-    tb(S, C, 65);
-    tb(S, C, 185);
-    t32(S, C, 4);                    // mov r9d, PAGE_READWRITE
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // 1 MiB + 16 from the arena
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 69);
@@ -1271,12 +1282,10 @@ fn emit_kreadfile(S: [i64], C: [i64]) {
                                      // `CreateFileA` live at [rsp+32..56], so the frame has to
                                      // be wide enough that they do not land on the locals above
     x_store(S, C, 8, R_CX);          // the path object, kept for the error case
-    // object = VirtualAlloc(NULL, 1MB + 16, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)
+    // object = the arena, 1MB + 16 bytes
     x_xor32(S, C, R_CX, R_CX);
     x_mov32(S, C, R_DX, 1048592);
-    x_mov32(S, C, R_8, 12288);
-    x_mov32(S, C, R_9, 4);
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // 1 MiB + 16
     x_store(S, C, 16, R_AX);         // the object
     // CreateFileA(path + 8, GENERIC_READ, FILE_SHARE_READ|WRITE, NULL, OPEN_EXISTING,
     //             FILE_ATTRIBUTE_NORMAL, NULL)
@@ -1427,9 +1436,7 @@ fn emit_karg(S: [i64], C: [i64]) {
     x_xor32(S, C, R_CX, R_CX);
     x_load(S, C, R_DX, 48);
     x_add8(S, C, R_DX, 16);          // length word, the bytes, and a NUL
-    x_mov32(S, C, R_8, 12288);
-    x_mov32(S, C, R_9, 4);
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // the argument, copied out of the command line
     x_store(S, C, 64, R_AX);         // the object
     x_load(S, C, R_CX, 48);
     tb(S, C, 72);
@@ -1458,9 +1465,7 @@ fn emit_karg(S: [i64], C: [i64]) {
     mark(S, LBL_ARG_EOF);
     x_xor32(S, C, R_CX, R_CX);
     x_mov32(S, C, R_DX, 16);
-    x_mov32(S, C, R_8, 12288);
-    x_mov32(S, C, R_9, 4);
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // an empty string: the count word, the NUL, and slack
     x_xor32(S, C, R_CX, R_CX);
     tb(S, C, 72);
     tb(S, C, 137);
@@ -1510,6 +1515,96 @@ fn epilogue(S: [i64], C: [i64]) {
 
 /// The number printer: `(rcx = value)`, decimal, into a 24-byte frame buffer backwards, then one
 /// `WriteFile`. Emitted once, called by every `{}` that carries an `i64`.
+/// `(rdx = bytes)` → `rax` that many writable bytes, or 0. One VirtualAlloc of 64 MiB at a fixed
+/// address the first time anything asks, then a bump pointer inside it: the base is static, so the
+/// bookkeeping lives in the arena itself and the routine needs no global of its own. When the
+/// arena is full the kernel is asked for exactly what is wanted, which is what every allocation
+/// used to do — a whole page per character of `s[i]` in a loop.
+fn emit_kalloc(S: [i64], C: [i64]) {
+    mark(S, LBL_ALLOC);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_DX);          // the size asked for
+    mov_imm(S, C, ARENA_BASE);
+    x_mov(S, C, R_CX, R_AX);         // lpAddress: a fixed address, so a second call is a no-op
+    x_mov32(S, C, R_DX, ARENA_SIZE);
+    x_mov32(S, C, R_8, 12288);       // MEM_COMMIT | MEM_RESERVE
+    x_mov32(S, C, R_9, 4);           // PAGE_READWRITE
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ALLOC_SLOW); // the fixed address was taken: ask for the bytes alone
+    x_store(S, C, 16, R_AX);         // the base
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 16);                    // mov rdx, [rax] — the magic word
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 250);
+    t32(S, C, ARENA_MAGIC);          // cmp rdx, magic
+    x_jcc(S, C, CC_NE, LBL_ALLOC_INIT);
+    mark(S, LBL_ALLOC_HOT);
+    x_load(S, C, R_CX, 16);          // the base
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // mov rax, [rcx + 8] — the bump pointer
+    x_store(S, C, 24, R_AX);         // what to hand back
+    x_load(S, C, R_DX, 8);
+    x_add(S, C, R_AX, R_DX);         // the next bump pointer
+    tb(S, C, 72);
+    tb(S, C, 59);
+    tb(S, C, 65);
+    tb(S, C, 16);                    // cmp rax, [rcx + 16] — the limit
+    x_jcc(S, C, CC_A, LBL_ALLOC_SLOW);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // mov [rcx + 8], rax
+    x_load(S, C, R_AX, 24);
+    x_leave(S, C);
+    // First call: write the magic, start the data one page in, and set the limit.
+    mark(S, LBL_ALLOC_INIT);
+    x_load(S, C, R_AX, 16);
+    tb(S, C, 199);
+    tb(S, C, 0);
+    t32(S, C, ARENA_MAGIC);          // mov dword [rax], magic
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 136);
+    t32(S, C, 4096);                 // lea rcx, [rax + 4096]
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 72);
+    tb(S, C, 8);                     // mov [rax + 8], rcx
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 144);
+    t32(S, C, ARENA_SIZE);           // lea rdx, [rax + ARENA_SIZE]
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 80);
+    tb(S, C, 16);                    // mov [rax + 16], rdx
+    x_jmp(S, C, LBL_ALLOC_HOT);
+    // The arena is full: ask the kernel for exactly this much.
+    mark(S, LBL_ALLOC_SLOW);
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 8);
+    x_mov32(S, C, R_8, 12288);
+    x_mov32(S, C, R_9, 4);
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_leave(S, C);
+}
+
 fn emit_kput_i64(S: [i64], C: [i64]) {
     mark(S, LBL_KPUT);
     tb(S, C, 85);
@@ -1760,14 +1855,8 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 85);
-    tb(S, C, 240);                   // mov rdx, [rbp-16]
-    tb(S, C, 65);
-    tb(S, C, 184);
-    t32(S, C, 12288);                // mov r8d, MEM_COMMIT | MEM_RESERVE
-    tb(S, C, 65);
-    tb(S, C, 185);
-    t32(S, C, 4);                    // mov r9d, PAGE_READWRITE
-    call_iat(S, C, 3);               // VirtualAlloc
+    tb(S, C, 240);                   // mov rdx, [rbp-16] — the size
+    call_l(S, C, LBL_ALLOC);         // the buffer
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 77);
@@ -1775,6 +1864,27 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 8);                     // mov [rax], rcx — the length
+    // Zero the data. A fresh page from the kernel is zero, but the arena is reused, so `zeros`
+    // has to mean it rather than inherit it.
+    x_store0(S, C, 24);              // i = 0
+    mark(S, LBL_ZERO_LOOP);
+    x_load(S, C, R_DX, 24);
+    x_load(S, C, R_CX, 8);
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 225);
+    tb(S, C, 3);                     // shl rcx, 3 — count * 8 bytes
+    x_cmp(S, C, R_DX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ZERO_DONE);
+    tb(S, C, 198);
+    tb(S, C, 68);
+    tb(S, C, 16);
+    tb(S, C, 8);
+    tb(S, C, 0);                     // mov byte [rax + rdx + 8], 0
+    x_add8(S, C, R_DX, 1);
+    x_store(S, C, 24, R_DX);
+    x_jmp(S, C, LBL_ZERO_LOOP);
+    mark(S, LBL_ZERO_DONE);
     tb(S, C, 201);
     tb(S, C, 195);                   // leave; ret
 }
@@ -1807,9 +1917,7 @@ fn emit_kbytes(S: [i64], C: [i64]) {
     x_store(S, C, 16, R_AX);
     x_xor32(S, C, R_CX, R_CX);       // no preferred address
     x_load(S, C, R_DX, 16);
-    x_mov32(S, C, R_8, 12288);       // MEM_COMMIT | MEM_RESERVE
-    x_mov32(S, C, R_9, 4);           // PAGE_READWRITE
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // the buffer
     x_load(S, C, R_CX, 8);
     tb(S, C, 72);
     tb(S, C, 137);
@@ -2072,9 +2180,7 @@ fn emit_ksubstr(S: [i64], C: [i64]) {
     x_xor32(S, C, R_CX, R_CX);
     x_load(S, C, R_DX, 40);
     x_add8(S, C, R_DX, 16);
-    x_mov32(S, C, R_8, 12288);
-    x_mov32(S, C, R_9, 4);
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // the one byte of `s[i]`, as a string of length 1
     x_store(S, C, 48, R_AX);         // the new object
     x_load(S, C, R_CX, 40);
     tb(S, C, 72);
@@ -2183,9 +2289,7 @@ fn emit_kcat(S: [i64], C: [i64]) {
     x_xor32(S, C, R_CX, R_CX);
     x_load(S, C, R_DX, 40);
     x_add8(S, C, R_DX, 9);           // the count word, the bytes, and the NUL
-    x_mov32(S, C, R_8, 12288);
-    x_mov32(S, C, R_9, 4);
-    call_iat(S, C, 3);               // VirtualAlloc
+    call_l(S, C, LBL_ALLOC);         // a + b, in one object
     x_store(S, C, 48, R_AX);
     x_load(S, C, R_CX, 40);
     tb(S, C, 72);
@@ -3987,14 +4091,18 @@ fn params(src: str, S: [i64]) -> bool {
             S[S_ERR] = 84;
             return false;
         }
-        sym_add(S, a, b);
+        let pslot = sym_add(S, a, b);
         S[S_POS] = b;
         let c = skipws(src, S[S_POS]);
-        if byte_at(src, c) == 58 {   // ':' — a type, which is not read: every value is 64 bits
-            // A `str` parameter ought to be marked here, so that `x + "!"` in the body
-            // concatenates. It is not, and the attempt is written down rather than guessed at:
-            // marking the parameter in the symbol table broke the self-compile — the compiler
-            // that came out crashed on every input — in both forms that were tried (`00 § Open`).
+        if byte_at(src, c) == 58 {   // ':' — a type, which decides nothing but the kind of the value
+            // The type is read for one word: `str` makes the parameter a string, `[i64]` and
+            // `bytes` make it a buffer, and everything else stays a number. Without this, `x + "!"`
+            // in a body lowered as pointer arithmetic on the callee's argument, and `{}` printed
+            // the pointer — the crash `00 § Open` recorded. What made the earlier attempts fail was
+            // not this line but the stale kind word: the slot number restarts at 0 in every
+            // function, and nothing cleared the table between them, so the first parameter of a
+            // function inherited the kind of the first parameter of the one before it (`12 § 8.11`).
+            let u = skipws(src, c + 1);
             S[S_POS] = c + 1;
             loop invariant { S[S_POS] > c } {
                 let t = byte_at(src, S[S_POS]);
@@ -4002,6 +4110,23 @@ fn params(src: str, S: [i64]) -> bool {
                     break;
                 }
                 S[S_POS] = S[S_POS] + 1;
+            }
+            let mut w = S[S_POS];
+            loop invariant { w >= u } {
+                if w <= u {
+                    break;
+                }
+                if byte_at(src, w - 1) != 32 {
+                    break;
+                }
+                w -= 1;
+            }
+            if name_is(src, u, w, "str") {
+                sym_set_str(S, pslot, KIND_STR);
+            } else {
+                if byte_at(src, u) == 91 || name_is(src, u, w, "bytes") {
+                    sym_set_str(S, pslot, KIND_ARR);
+                }
             }
         }
         let e = skipws(src, S[S_POS]);
@@ -4352,3 +4477,4 @@ fn main() {
         i += 1;
     }
 }
+
