@@ -4200,8 +4200,13 @@ fn fail(S: [i64]) {
     exit(65);
 }
 
-/// A parameter list: names, with optional `: type` this compiler records and ignores (every
-/// value is an `i64` today). Each name becomes slot 0, 1, 2, 3 — the argument registers.
+/// A parameter list: names, with the declared type recorded as a kind. Every value is an `i64`,
+/// so the type decides nothing about the *width* of the value — it decides what the value *is*:
+/// `xs[i]` on a `[i64]` or a `bytes` is an eight-byte element, and a `str` is written by `{}` as
+/// text rather than as the address of its first byte, is one byte under `s[i]`, and concatenates
+/// with `+`. A parameter that is not marked prints its address, which is how `karatc`'s own
+/// `fail` came to say `karatc: line 2: 5368879664` (R57-01). Each name becomes slot 0, 1, 2, 3 —
+/// the argument registers.
 fn params(src: str, S: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     if byte_at(src, p) == 41 {
@@ -4250,7 +4255,7 @@ fn params(src: str, S: [i64]) -> bool {
                 w -= 1;
             }
             if name_is(src, u, w, "str") {
-                if byte_at(src, w) == 1 { sym_set_str(S, pslot, KIND_STR); }
+                sym_set_str(S, pslot, KIND_STR);
             } else {
                 if byte_at(src, u) == 91 || name_is(src, u, w, "bytes") {
                     sym_set_str(S, pslot, KIND_ARR);

@@ -503,17 +503,21 @@ Two changes share this baseline. `karat native` no longer emits `call rt_add`-st
 `+ - *`, `a[i]`, `byte_at` or `set_byte` (R55-01..03), and `karatn` images no longer take one
 `VirtualAlloc` per string: one 256 MiB arena, chained when full, with a 64-byte carve and a
 four-byte tail word per object (R56-01..04). `check examples vendor bootstrap --deny-warnings`
-exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files / 75,459 tokens / 590
-items / 425 functions / 6,561 statements / 0 mismatches**;
+exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files / 75,448 tokens / 590
+items / 425 functions / 6,560 statements / 0 mismatches**;
 `bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `tests/native.ps1` **23/23**
 over 309,760 B of image; `tests/bench.ps1` four kernels inside their ceilings;
-`bootstrap/karatn.ps1` **46/46** with stage 0 at **252,416 B** (native, 142 fn, 248,795 B of
-x86-64), the fixpoint at **303,104 B** — identical from the pipe, from an argument, from the
-compiler's own file write and from the C route — and `karatn` on `karatc/src/main.krt` at
+`bootstrap/karatn.ps1` **46/46** — the parameter probe prints `9 4`, `param`, `hi! x` from
+three engines — with stage 0 at **252,416 B** (native, 142 fn, 248,795 B of x86-64), the
+fixpoint at **303,104 B** — identical from the pipe, from an argument, from the compiler's
+own file write and from the C route — and `karatn` on `karatc/src/main.krt` at
 **168,448 B**, whose own C is 90,734 B and identical to the C route's on six consecutive runs.
-Two findings are filed in `00 § Open` instead of being worked around: a `str` parameter's kind is
-read and not written — with it written, the `karatn`-built `karatc` fails on example crates while
-the C-route build compiles them (R56-05, reproducer in the item) — and `{}` prints a boolean as a
-number in an image.
+A third change came after this baseline and is gated with the same numbers: `params` writes
+`KIND_STR`, because with it unwritten a `str` parameter printed its address (`5368717368`) where the
+interpreter printed `hello`, and `karatc`'s own `fail` said `karatc: line 2: 5368879664` instead of
+its message. With it written, nine of the twelve example crates are byte-identical on stdout and
+stderr between a `karatn`-built `karatc` and a `karat build`-built one (gpu-kernel and net-service
+are still too slow in the C route to compare). One finding stays in `00 § Open`: `{}` prints a
+boolean as a number in an image.
 `tests/native.ps1` **23/23** over 309,760 B of image; `tests/proofs.ps1 -Fuzz 30` 108 comparisons /
 0 failures; `tests/run.ps1` 6/6.

@@ -1231,24 +1231,33 @@ loop that rebuilds the string prints `same 6`, and `s[3]` on `"abc"` prints the 
 `error[E-0700]: index 3 is out of bounds for length 3` and exits 70 — from stage 0, stage 1 and the
 interpreter. 46/46.
 
-**The type is read for one word, and only half of it is acted on.** With the table honest, marking
-a parameter became possible, and `params` now walks the type text it used to skip: `[i64]` and
-`bytes` → `KIND_ARR`, everything else stays a number, and the *word* `str` is recognized but not
-written into the table. The half that ships is the half that decides an element width: `xs[i]` on a
-`[i64]` parameter is an 8-byte element with its `E-0700` trap, in stage 0, stage 1 and the
-interpreter, and the gate holds exactly that (`g(xs: [i64], i: i64) -> i64 { xs[i] }` printing
-`9 4`, 46/46).
+**The type of a parameter is read, and it decides what the value is.** With the table honest, marking
+a parameter became possible, and `params` writes `KIND_STR` for `str`, `KIND_ARR` for `[i64]` and
+`bytes`, and nothing for a number. The kind is not a width — every value is an `i64` — it is the
+answer to "what is this", and three lowerings ask that question: `{}` writes a `str` as text and a
+number as a number, `x[i]` on a `str` is a one-byte string and on an array an eight-byte element, and
+`+` concatenates two `str`s and does not add two numbers. Gate: one probe through stage 0, stage 1
+and the interpreter,
 
-The half that does not ship is `KIND_STR`, and the reason is measured rather than suspected: with
-`str` parameters marked, a probe of eight such functions (concatenate, compare, slice, count, pass
-on, reassign, call twice, build in a loop) prints the same eight lines from an image as from the
-evaluator — and the `karatn`-built `bootstrap/karatc`, whose bodies use all of those, crashes on two
-of the twelve example crates, hangs on a third, and gives a different truncation point on repeated
-runs of the same input, while the `karat build`-built `karatc` compiles all twelve and six
-consecutive self-compiles of `karatn` are byte-identical with the marking off. `00 § Open` carries
-that state and the two constructs to look at first. The fixpoint is 303,104 B, byte-identical from
-stage 1 and stage 2, and 46/46.
+```karat
+fn g(xs: [i64], i: i64) -> i64 { xs[i] }
+fn say(x: str) -> i64 { println!("{}", x); len(x) }
+fn bang(x: str) -> str { x + "!" }
+fn first(x: str) -> str { x[0] }
+```
 
+printing `9 4`, `param`, `hi! x` from all three, 46/46.
+
+**The `str` half was off for one delivery, and the reason given for it was wrong.** With the word
+unwritten, a `str` parameter was a number to `{}`, so `fn show(x: str) { println!("{}", x); }` printed
+the address of the argument's first byte (`5368717368`) instead of the argument. That is one bug, and
+it was blamed for another: the `karatn`-built `karatc` crashed on four example crates with the
+marking off and three with it on, so the set moved and the marking looked like the cause. It was not
+— the difference was that `karatc`'s own `fail` printed an address where its message should be. With
+the word written, nine of twelve example crates are byte-identical on stdout and stderr between the
+`karatn`-built `karatc` and the `karat build`-built one (gui-demo 6,054 B, physics 7,696 B,
+raytracer 9,854 B among them), and the fixpoint is still 303,104 B byte-identical from stage 1 and
+stage 2 (`00 § Closed in v0.35`).
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
 not the last stage: `tools/karat` is still written in Rust, and it is still what builds `karatn`

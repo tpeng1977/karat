@@ -29,13 +29,15 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.34 has a front end, an executable core, two backends, and a compiler written in
+Status: **v0.35 has a front end, an executable core, two backends, and a compiler written in
 Karat that compiles itself twice — through C, and straight to machine code — takes the source it
 compiles from a filename as well as from a pipe, writes the image it produced to a file it opens
 itself, compiles the other bootstrap compiler with no `cc` anywhere in the chain, and refuses an
 index off the end with the same sentence and the same status the evaluator uses — on a read as
 well as on a store — concatenates two strings with `+` and compares two with `==` in an image as
-it does in the evaluator, reads a parameter's declared type, allocates every string it builds
+it does in the evaluator, reads a parameter's declared type and lets it decide what the value is —
+a `str` parameter formats as text, is one byte under `s[i]` and concatenates with `+`, and a
+`[i64]` parameter is indexed as elements — allocates every string it builds
 out of one arena instead of one `VirtualAlloc` per string, and lowers `+ - *`, `a[i]`, `byte_at`
 and `set_byte` to instructions instead of to calls into itself, with `/ d` by a literal turned
 into a magic number it certifies before using.** It
@@ -47,8 +49,8 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **42 files,
-75,459 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 590 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 425 functions, 6,561
+75,448 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 590 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 425 functions, 6,560
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,310 lines of Karat) is the compiler itself: it reads a `.krt` file and

@@ -64,9 +64,9 @@ measurement wins.
 | the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter, 2,310 lines — into a 168,448-byte PE32+ (`karat native bootstrap/karatc` is 141,824 B, 89 fn); the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B) and on its own source (90,734 B); `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built | measured: `pwsh bootstrap/karatn.ps1` (46/46); `12 § 8.11` |
 | documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,703 lines (`Get-Content docs/*.md | Measure-Object -Line`) |
 | Karat-written compiler code | 8,420 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,310 lines, 89 fn, 44 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 4,611 lines, 142 fn, 48 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11` |
-| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 75,459 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 75,448 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
 | Karat-written front end, item census | matches `karat shape` on 42 `.krt` files, 590 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
-| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 425 functions, 6,561 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
+| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 425 functions, 6,560 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
 
 ## Why a fourth language
 
@@ -363,38 +363,40 @@ Blocked by: nothing but a decision.
 
 
 
-### Half-closed in v0.33 — the type of a parameter is read, and `str` is still not marked
+### Closed in v0.35 — a `str` parameter is a string because the kind table says so
 
 Facts. `fn f(x: str) -> str { x + "!" }` printed `hi!` from `karat run` and crashed with
-`0xC0000005` from an image `karatn` wrote: `x` was a parameter, `sym_str` was never set for it, so
-`x + "!"` lowered as `add rax, rdx` on a pointer. `karatn` marked only `let` bindings.
+`0xC0000005` from an image `karatn` wrote: `x` was a parameter, the kind word was never written for
+it, so `x + "!"` lowered as `add rax, rdx` on a pointer. The same absence made `println!("{}", x)`
+print the address of `x`'s first byte. That is the whole defect, and it was one word wide.
 
-Tried, and reported as unexplained at the time. Setting `sym_set_str` for a parameter while its
-`: str` is read, in `params`, in three forms (`let slot = sym_add(...)` then
-`sym_set_str(S, slot, 1)`; `sym_set_str(S, S[S_NSYM] - 1, 1)` after `sym_add` as a statement; and
-the same wrapped in `if S[S_ERR] == 0 && ...`). In every form stage 0 built fine, stage 0 compiled
-its own source fine, and the resulting compiler then crashed with an access violation on *every*
-input, `empty.krt` included.
+The smallest reproducer, which is now a gate check (`bootstrap/karatn.ps1` § 13):
 
-What v0.33 does. The marking was never the problem *in a small program*: with the slot table honest
-(v0.31) a `str` parameter concatenates, prints, slices and counts, and a probe with eight such
-functions prints the same eight lines from an image as from the evaluator. `params` now reads the
-type word and writes `KIND_ARR` for `[i64]` and `bytes`, which is what makes `xs[i]` an eight-byte
-element with its `E-0700` trap in the karatn gate (`46/46` while the `str` half was still on).
+```karat
+fn show(x: str) { println!("{}", x); }
+fn main() { show("hello"); }
+```
 
-What is still open, with a reproducer. Marking `str` *and* `[i64]` together makes the
-`karatn`-built `bootstrap/karatc` fail on larger bodies: over the twelve example crates it crashes
-on two (`0xC0000005`, C output truncated mid-expression) and hangs on a third, while the
-`karat build`-built `karatc` compiles all twelve, and six consecutive self-compiles are
-byte-identical with the `str` marking off. So the marking is in the source, tested by the probe, and
-off: `params` writes `KIND_STR` only when `byte_at(src, w) == 1` holds at a point where the byte is
-never `1`. Closing this needs the failing construct found — the two candidates are the one-byte
-`substr` slice (`index_read` with `chk == 2`) and the byte comparison (`emit_kseq`) as they are used
-inside a call argument, not at the top of an expression.
+`karat run` and `karat build` print `hello`; the image `karatn` wrote printed `5368717368`. With
+`params` writing `KIND_STR`, all three print `hello`.
 
-Cost, and what it bought. Marking the parameters made `karatn` compile `karatc` in twenty minutes
-instead of one second, because every string it built was its own `VirtualAlloc`; the arena in the
-same delivery removed that, and the marking question is now easy to re-test (`12 § 8.11`).
+Why it was believed to be worse than it was. Two other failures were attributed to the marking and
+were not it. `karatc` emits `(void)();` where it cannot lower a method call (`[i64].push` is not in
+its subset), and the `karatn`-built `karatc` crashed on four example crates — gpu-kernel, gui-demo,
+net-service, physics — with the marking *off*, and on three — gpu-kernel, net-service, raytracer —
+with it on. The set moved, so the marking looked like the cause; the actual difference was that
+`karatc`'s own `fail` printed an address instead of its message, which is a defect in what the
+compiler *says*, not in what it emits. With the word written, nine of the twelve example crates are
+byte-identical on stdout and stderr between a `karatn`-built `karatc` and a `karat build`-built one
+(gui-demo 6,054 B, physics 7,696 B, raytracer 9,854 B, and the six that always worked); gpu-kernel
+and net-service are not compared yet because both take minutes in the C route alone — `karatc`'s
+emit is quadratic in nesting depth, which is the next item in this list.
+
+Cost, and what it bought. Marking the parameters once made `karatn` compile `karatc` in twenty
+minutes instead of one second, because every string it built was its own `VirtualAlloc`; the arena
+in v0.33 removed that, and the marking then cost nothing: the fixpoint is still 303,104 B byte for
+byte from stage 1 and stage 2, stage 0 is 252,416 B, and the C for `karatc`'s own source is still
+the C route's 90,734 B.
 
 ### Open — `{}` prints a boolean as a number in an image
 

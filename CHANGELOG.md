@@ -5,7 +5,61 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.34 (this repository state) — the backend stops paying for its own procedure calls
+## v0.35 (this repository state) — a `str` parameter is a string, and that was the bug
+
+**Six lines, two answers.** `fn show(x: str) { println!("{}", x); } fn main() { show("hello"); }`
+printed `hello` from the interpreter and from `karat build`, and printed `5368717368` from the
+image `karatn` produced. That number is the address of the string's first byte: the parameter was a
+pointer to every operation that asked "is this a string", because in the direct backend the only
+place that question is answered is the kind table, and `params` was writing a kind for `[i64]` and
+`bytes` and nothing for `str`.
+
+**Why the marking looked broken, and was not.** v0.33 shipped the `str` kind written behind
+`if byte_at(src, w) == 1`, a condition on the byte after the type word that is never `1`, so the
+marking was off — and the reason given for turning it off was that with it on, the `karatc` that
+`karatn` built failed on example crates while the `karat build`-built `karatc` compiled them. That
+comparison was made against crashes that never went away with the marking off: the `karatn`-built
+`karatc` failed on four crates (gpu-kernel, gui-demo, net-service, physics) with the marking off and
+on three (gpu-kernel, net-service, raytracer) with it on, because the *real* defect was the one
+above — a wrong string in `karatc`'s own error message, not a crash in its emitter. The marking is
+now unconditional, and the crashes are gone:
+
+| crate | `karatn`-built `karatc` | `karat build`-built `karatc` |
+|---|---|---|
+| accel, cli-demo, compute, gui-app, hello-os, http-demo, index | same bytes | same bytes |
+| gui-demo | 6,054 B | 6,054 B |
+| physics | 7,696 B | 7,696 B |
+| raytracer | 9,854 B | 9,854 B |
+| gpu-kernel, net-service | not compared — both take minutes in the C route alone | — |
+
+The nine crates in that table are byte-identical on stdout *and* stderr, from two builds of one
+compiler. `gui-demo` (4,360 B then `0xC0000005`), `physics` (2,441 B then `0xC0000005`) and
+`raytracer` (2,417 B then `0xC0000005`) now finish.
+
+**What the message said instead of the message.** With the parameter unmarked, `karatc`'s own
+`fail(src, T, S, msg)` — which prints `karatc: line N: <msg>` — printed the *address* of `msg`:
+`karatc: line 2: 5368879664 (at ';')`. The sentence it should have printed was already in the
+source, in the C, and in the binary; the fault was one symbol-table word. This is why the defect was
+invisible from the C: both builds emit the identical C, and the difference is what the *compiler*
+says while emitting it.
+
+**The gate now holds the whole reading, not half of it.** `bootstrap/karatn.ps1` § 13 compiled one
+probe through stage 0, stage 1 and the interpreter: `g(xs: [i64], i: i64) -> i64 { xs[i] }`,
+`say(x: str) -> i64 { println!("{}", x); len(x) }`, `bang(x: str) -> str { x + "!" }`,
+`first(x: str) -> str { x[0] }`. Three lines, three engines, one output — `9 4`, `param`, `hi! x` —
+so the gate fails if a `str` parameter ever prints its address again, if `s[i]` on one stops being
+one byte, or if `+` stops concatenating. 46/46.
+
+**What did not change, and is the point.** The fixpoint is still 303,104 B byte for byte from stage
+1 and stage 2, stage 0 is 252,416 B, `karatc` is 168,448 B, and the C `karatn`-built `karatc` writes
+for its own source is still the C route's 90,734 B. A one-word fix in the compiler that compiles the
+compiler changed none of the numbers that say it works — which is the check that separates a fix from
+a coincidence.
+
+**Corrected in place.** R56-05 in `07` claimed the marking was wrong at scale; it was measuring the
+absence of this fix. The row is marked reverted and R57-01..R57-04 record what is true.
+
+## v0.34 — the backend stops paying for its own procedure calls
 
 **The argument of this change is one sentence long.** The direct backend was 12× slower than
 `gcc -O3` on a loop of `* + / %`, and almost all of the difference was the backend calling
