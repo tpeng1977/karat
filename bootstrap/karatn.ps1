@@ -383,6 +383,54 @@ $said7 = (Get-Content (Join-Path $work 'totalbyte-i.out') -Raw).Trim()
 Say ($c6 -eq 0 -and $c7 -eq 0 -and $said6 -eq '97 0 0' -and $said7 -eq '97 0 0') `
     ("byte_at is total: `"97 0 0`" for abc at 0, 3 and -2, from the interpreter and from an image")
 
+# 10. `+` on two strings. In both full engines it concatenates, and until v0.29 karatn's images
+#     added two pointers instead: the same program that printed `karat!` from the interpreter died
+#     of an access violation in `WriteFile`, because the "length" of the sum was an address. A path
+#     built out of `arg(0)` is the shape this exists for.
+$catSrc = Join-Path $work 'concat.krt'
+Set-Content -Path $catSrc -Value @'
+fn main() {
+    let a = "ka";
+    let b = "rat";
+    let s = a + b;
+    let t = s + "!" + a;
+    println!("{} {} {}", s, len(t), t);
+    let e = "";
+    let u = e + a + e;
+    println!("[{}] {} {}", u, len(u), arg(0) + "/" + arg(1));
+}
+'@
+$wantCat = 'karat 8 karat!ka
+[ka] 2 one/two'
+$cat0 = Compile $stage0 $catSrc 'concat-s0'
+$e8 = Join-Path $work 'concat-s0.err'
+$c8 = RunSay $cat0 @('one', 'two') $e8 'concat-s0'
+$said8 = (Get-Content (Join-Path $work 'concat-s0.out') -Raw).Trim()
+$cat1 = Compile $s1 $catSrc 'concat-s1'
+$e9 = Join-Path $work 'concat-s1.err'
+$c9 = RunSay $cat1 @('one', 'two') $e9 'concat-s1'
+$said9 = (Get-Content (Join-Path $work 'concat-s1.out') -Raw).Trim()
+Say ($c8 -eq 0 -and $c9 -eq 0 -and $said8 -eq $wantCat -and $said9 -eq $wantCat) `
+    ("`"a + b`" concatenates: stage 0 and stage 1 both print the two lines the interpreter prints")
+
+$catCrate = Join-Path $work 'concat-crate'
+New-Item -ItemType Directory -Force -Path (Join-Path $catCrate 'src') | Out-Null
+Set-Content -Path (Join-Path $catCrate 'Karat.toml') -Value @'
+[package]
+name = "concat"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+'@
+Copy-Item $catSrc (Join-Path $catCrate 'src\main.krt')
+$e10 = Join-Path $work 'concat-i.err'
+$c10 = RunSay $karat @('run', ('"' + $catCrate + '"'), '--', 'one', 'two') $e10 'concat-i'
+$said10 = (Get-Content (Join-Path $work 'concat-i.out') -Raw).Trim()
+Say ($c10 -eq 0 -and $said10 -eq $wantCat) "and so does the interpreter, word for word"
+
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

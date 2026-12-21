@@ -5,7 +5,32 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.28 (this repository state) — the read is checked, and `byte_at` is the one read that is not
+## v0.29 (this repository state) — `+` on two strings concatenates, in an image as in the interpreter
+
+A one-line probe found this one: `let s = a + b;` printed from the interpreter and died with an
+access violation from an image `karatn` wrote. The backend had no notion that `+` means two
+different things depending on what it is given, so it added two pointers and the "length" of the
+result was an address. Everything a program builds out of more than one piece of text — a path out
+of its own arguments, a message out of a name and a colon — went through it.
+
+- **One new routine, one decision at the operator.** `LBL_CAT` (mirroring the runtime's own
+  concatenation) takes two objects in `rcx`/`rdx`, allocates `8 + n1 + n2 + 1`, writes the count
+  word and copies both byte ranges in order. `expr_sum` decides once, from the text of the chain,
+  whether the left side is a `str`, and asks the same question of each right operand: two strings
+  meet through `+` and the answer is a new string, everything else is arithmetic exactly as before.
+  The knowledge that a symbol holds a string already existed (`sym_str`, one word per variable,
+  because `{}` has to know which printer to call); this uses it for the operator as well.
+
+- **The gate got two checks, both three-engine.** `"ka" + "rat"` plus a three-term chain plus an
+  empty string plus `arg(0) + "/" + arg(1)`: stage 0 and stage 1 print the two lines the
+  interpreter prints, word for word. 39/39 -> 41/41.
+
+- **Nothing else moved.** The fixpoint is 275,968 B and stage 1, stage 2 and the C route's stage 1
+  are the same bytes; `karatc` still compiles to 167,936 B and its `stage1.c` is still 90,734 B.
+  The compiler is 4,196 lines and 137 functions (`12 § 8.11` still lists what it does not do:
+  warnings, separate compilation, a linker of its own, a type pass).
+
+## v0.28 — the read is checked, and `byte_at` is the one read that is not
 
 v0.27 closed the store. The read was the last named deviation in `12 § 8.11`: `a[i]` in an image
 `karatn` wrote was a plain load, so reading past the end returned whatever followed the object,

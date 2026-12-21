@@ -1171,6 +1171,23 @@ length 3` and exits 70 from the interpreter and from an image, after printing th
 and `byte_at("abc", 0)`, `(…, 3)` and `(…, -2)` print `97 0 0` from the interpreter and from an
 image. 39/39.
 
+**`+` is two operators, and an image now knows which one it has.** A one-line probe — `let s = a +
+b;` with two string variables — printed from the interpreter and died in an access violation from
+an image `karatn` wrote. The backend had one `+`: `add rax, rdx`. On two objects that adds two
+pointers, and the "length" of the result is an address, so the first `{}` that tried to write it
+handed `WriteFile` a garbage count. Every program that assembles a path or a message out of more
+than one piece of text went through that instruction.
+
+The fix is one routine (`LBL_CAT`, `8 + n1 + n2 + 1` bytes from `VirtualAlloc`, count word, both
+ranges copied in order) and one decision in `expr_sum`: the left side's kind is read once from the
+text of the chain, each right operand is asked the same question, and two strings meet through `+`
+as a concatenation while everything else stays arithmetic. Nothing new had to be tracked to make
+that decision — `sym_str` already holds one word per variable, because `{}` has to know whether to
+call the number printer or the string writer. What the compiler lacked was not a type system, it
+was using the one bit it had at the second place that needed it. Gate: `"ka" + "rat"`, a
+three-term chain, an empty string, and `arg(0) + "/" + arg(1)` print from stage 0, stage 1 and the
+interpreter the same two lines, word for word. 41/41.
+
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
 not the last stage: `tools/karat` is still written in Rust, and it is still what builds `karatn`

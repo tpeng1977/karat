@@ -78,7 +78,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,078 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,196 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -195,7 +195,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `39/39` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `41/41` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
 named as an argument produces the same image as the same source on the pipe, the compiler *writes
 that image to a path it opens itself* and the compiler built from that image writes the same one
@@ -343,6 +343,23 @@ fixpoint at **264,704 B** — identical from the direct build and from the C bui
 form is `cmd /c … < src > image` because `Start-Process -RedirectStandardInput` deadlocks once the
 child's image outgrows the pipe buffer; one constant-in-an-argument-list quirk in `karatn`'s front
 end is written down in `00 § Open`, with the raw-byte encoding that ships instead.
+
+## Baseline, re-measured 2026-12-21, after `+` on two strings became a concatenation
+
+A probe found the hole: `let s = a + b;` on two strings printed from the interpreter and died with
+an access violation in an image `karatn` wrote, because the backend had one `+` and on two objects
+it added two pointers. `LBL_CAT` now builds the sum, and `expr_sum` decides with the one bit of type
+information the compiler already keeps, `sym_str`. `check examples vendor bootstrap
+--deny-warnings` exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files /
+72,687 tokens / 562 items / 420 functions / 6,282 statements / 0 mismatches**;
+`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` **41/41**
+with stage 0 at **222,720 B** (native, 137 fn, 218,754 B of x86-64), the fixpoint at **275,968 B**
+— identical from the direct build, from the pipe, from an argument, from the compiler's own file
+write, and from the C route (**376,564 B** of exe) — and `karatn` on `karatc/src/main.krt` at
+**167,936 B**; the two new checks are `"ka" + "rat"`, a three-term chain, an empty string and
+`arg(0) + "/" + arg(1)` printing the same lines from stage 0, stage 1 and the interpreter.
+`tests/native.ps1` **22/22** over 105,472 B of image; `tests/proofs.ps1 -Fuzz 30` 108 comparisons /
+0 failures; `tests/run.ps1` 6/6.
 
 ## Hard rules
 
