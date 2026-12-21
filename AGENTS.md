@@ -184,13 +184,13 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All eleven gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All twelve gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/` and `bootstrap/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `tests/agree.ps1` must report 0 failures, because it is the only check that runs the *two builds of
 the same compiler* over inputs that are not that compiler's own source — same exit status, same
 stdout bytes, same stderr text, including on the crates both refuse — and its last three checks are
 the ladder: the C it writes for `bootstrap/karatn`, compiled once by `cc`, must be a `karatn` that
-writes the native image byte for byte;
+writes the native image byte for byte, and a crate carrying a recorded known defect (R60-01) is reported as known - not as a pass and not as a failure - so the only way it leaves that table is by passing;
 `bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
 front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` and
 `bootstrap/census.ps1` must report 0 mismatches for the same reason one level up — items, then
@@ -219,7 +219,13 @@ source, with `cc` reproducing that C through the build — because it is the onl
 reaches machine code *without* a C compiler,
 that the fixpoint is a property of the language and not of one backend (a text-mode `stdout` wrote
 every `0x0A` byte as `0x0D 0x0A` and nothing else noticed), and that the language it accepts is the
-language it is written in (`docs/12 § 8.11`). And `tests/bench.ps1` must report every kernel
+language it is written in (`docs/12 § 8.11`). And `bootstrap/ladder.ps1` must report 6/6, because it is the only gate that never goes through the Rust
+backend except at rung 0: `karat build karatc`, then `karatc` writes the C for `karatn`, then one
+`cc -O2`, and after that line nothing but Karat compilers — a `karatn` that writes its own image, a
+compiler that writes the same image, the compiler as machine code, and R60-01 recorded as a known
+defect with its measured shape.
+
+`tests/bench.ps1` must report every kernel
 agreeing and every ratio inside its recorded value — it builds four crates two ways, compares the
 two engines' answers, takes the minimum of five runs and reads `bench/baseline.txt`, because it is
 the only check that the *speed* of the direct backend is a number in this repository rather than a
@@ -514,7 +520,9 @@ that had ever been fed to it, which is why it trapped on `karatn`'s source inste
 `check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
 `diff`/`shape`/`census` **42 files / 76,404 tokens / 593 items / 427 functions / 6,644 statements /
 0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` **23/23** over 309,760 B of image;
-`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `tests/bench.ps1` four kernels inside their
+`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → 156,070 B of C → one `cc -O2` → 343,076 B → a 303,104 B image → the same 303,104 B from the compiler that image is → 179,200 B `karatc` as machine code, with R60-01 recorded as a known defect.
+
+`tests/bench.ps1` four kernels inside their
 ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **95,478 B** and 4/4 (`stage2.c == stage1.c`,
 FNV-1a `981B1AB0E4359A36`); `bootstrap/karatn.ps1` **46/46** — the parameter probe prints `9 4`,
 `param`, `hi! x` from three engines — with stage 0 at **252,416 B** (native, 142 fn, 248,795 B of
@@ -528,3 +536,4 @@ image is the native one, byte for byte. Three of the fifteen sources in this rep
 `karatc`'s subset (`examples/index`, `bootstrap/karatc`, `bootstrap/karatn`); the other twelve are
 refused by name with exit 65. One finding stays open in `00 § Open`: `{}` prints a boolean as a
 number in an image.
+

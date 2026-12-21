@@ -1,3 +1,20 @@
+## v0.37.1 — the ladder, and the defect the ladder found
+
+`bootstrap/ladder.ps1` is the twelfth gate and the first one that starts at a Rust-built binary and
+then never touches Rust again: 346,168 B `karatc` → 156,070 B of C for `karatn` → one `cc -O2` →
+343,076 B `karatn2` → a 303,104 B image → the same 303,104 B from the compiler that image is →
+179,200 B `karatc` as machine code. Rungs 0–5 pass.
+
+Rung 5b found R60-01: that 179,200 B `karatc` writes the same 156,070 B of C for `karatn`'s source
+that the C route writes, and then exits `0xC0000005` — one run in three it dies partway through the
+output instead, at a different byte each time, and under `gdb` it exits normally.
+
+Rather than hide it or let a red gate sit in the tree, `tests/agree.ps1` grew a third verdict:
+a crate with a **recorded** known defect is reported as `known`, and the row goes red if the defect
+changes shape — which is the only way an entry leaves that table. This run: `19 check(s),
+0 failure(s), 3 within the subset, 12 refused by name, 0 known reproduced, 0 too slow` (the
+intermittent half did not happen). `docs/07-review-log.md` R60-01..03 and `docs/00-task.md § Open`
+carry every number and the three plans.
 # Changelog
 
 Karat is pre-1.0 and says so everywhere. This file records what changed *between deliveries
@@ -1473,6 +1490,7 @@ compiler needs to read its own source**
 Not recorded. The review log (`docs/07`) is the record of how the documents got here, and it
 is deliberately more detailed than a changelog: a changelog says what shipped, the log says
 what was wrong and why.
+
 
 
 

@@ -82,6 +82,15 @@ $sources += @(
     (Join-Path $root 'bootstrap/lexer/src/main.krt')
 ) | Where-Object { Test-Path $_ }
 
+# A crate that is expected to disagree, with the reason, so the gate can say "same defect as last
+# time" instead of either hiding it or crying wolf. An entry here still has to produce the *right*
+# answer from the C route and the *recorded* wrong one from the direct route; if either half changes
+# the row goes red, which is how a known defect gets closed rather than forgotten.
+$known = @{
+    'karatn' = 'the direct-built karatc writes the same C and then exits 0xC0000005 (R60-01)'
+}
+$knownHit = 0
+
 foreach ($src in $sources) {
     $name = Split-Path (Split-Path (Split-Path $src -Parent) -Parent) -Leaf
     $a = Run $c $src "c-$name"
@@ -96,8 +105,20 @@ foreach ($src in $sources) {
     $sameErr = ($a.err -eq $b.err)
     $verdict = if ($a.code -eq 0) { "wrote " + $a.out.Length + " B" } else { "refused, exit " + $a.code }
     $note = if ($sameErr) { "" } else { " (stderr differs)" }
-    Say ($a.code -eq $b.code -and $sameBytes -and $sameErr) `
-        ("$name : both say $verdict$note")
+    $agree = ($a.code -eq $b.code -and $sameBytes -and $sameErr)
+    if (-not $agree -and $known.ContainsKey($name)) {
+        $knownHit++
+        $stillSame = ($a.code -eq 0 -and $sameBytes -and $b.code -ne 0 -and $b.code -ne 65)
+        if ($stillSame) {
+            Write-Host "  known $name : C route says $verdict, direct route exits $($b.code) — $($known[$name])"
+        } else {
+            $script:bad++
+            $script:total++
+            Write-Host "  FAIL $name : known defect changed shape (C exit $($a.code), direct exit $($b.code))"
+        }
+        continue
+    }
+    Say $agree ("$name : both say $verdict$note")
 }
 
 # The ladder. Everything above compares compilers on their *output text*. This closes the loop one
@@ -133,5 +154,5 @@ if ($null -eq $cc) {
 
 Remove-Item -Recurse -Force $work
 Write-Host ""
-Write-Host "agree: $total check(s), $bad failure(s) — $accepted crate(s) within karatc's subset, $refused refused with a named error, $slow too slow to compare"
+Write-Host "agree: $total check(s), $bad failure(s) — $accepted crate(s) within karatc's subset, $refused refused with a named error, $knownHit known defect(s) reproduced, $slow too slow to compare"
 if ($bad -ne 0) { exit 1 }

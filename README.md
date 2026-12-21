@@ -1,11 +1,21 @@
 > **Warning — read this first.** Karat is a research prototype, and it has **not** been tested
-> rigorously or completely. The ten gates described below, over the crates checked in here, on
+> rigorously or completely. The twelve gates described below, over the crates checked in here, on
 > one development machine, are the *entire* test suite; nothing here has had an independent
 > audit, a large-scale fuzzing campaign, or a security review, and no part of it has been run in
 > production. Expect wrong answers, silent miscompiles and missing checks. **Use it at your own
 > risk**: nothing in this repository is a promise of correctness, and none of it should be
 > pointed at data, code or machines you cannot afford to lose.
 
+> **The one known defect, stated here rather than buried.** `karatn` — the compiler written in
+> Karat that emits an executable image directly, with no C compiler in the path — compiles
+> `bootstrap/karatc` to a working 179,200 B compiler, and that compiler writes the *same*
+> 156,070 B of C for `karatn`'s source as the C route does, and then exits `0xC0000005`; about one
+> run in three it dies partway through the output instead, at a different byte each time, and under
+> a debugger it exits normally. `docs/07-review-log.md` R60-01 has every number and the three
+> plans, `docs/00-task.md § Open` has the decision it is waiting on, and both `tests/agree.ps1` and
+> `bootstrap/ladder.ps1` measure it on every run so it cannot quietly become "fixed". Everything
+> else in the ladder — one C compile, no Rust after rung 0, the compiler reproducing itself byte
+> for byte — passes.
 # Karat
 
 A systems language and toolchain that tries to keep three things that have never been kept
@@ -29,7 +39,7 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.37 has two compilers written in Karat that each compile the other.** Each compiles
+Status: **v0.37 has two compilers written in Karat that each compile the other, and a gate that proves it without Rust.** Each compiles
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
@@ -308,3 +318,4 @@ Two consequences worth stating plainly:
   the right to train on it.
 
 Contributions are offered under the same terms; there is no CLA and no copyright assignment.
+
