@@ -32,6 +32,75 @@ pub enum Ty {
     Ref(Box<Ty>),
 }
 
+/// The names `vendor/ui` declares are the *platform's* names, not structs the backend lays out:
+/// a window, a drawing surface, a colour and a rectangle live in the runtime, so a crate that
+/// draws is the only crate whose C type names are these (`12 § 8.23`). `Exit` is the language's
+/// name for "the window closed", which is a process status and so an `int64_t`.
+fn native_ty(n: &str) -> Option<&'static str> {
+    match n {
+        "Color" => Some("krt_color"),
+        "Rect" => Some("krt_rect"),
+        // A window and a drawing surface are *handles*: the C type is already the address, so a
+        // `&mut Canvas` is the same `krt_canvas*` and not a second level of indirection.
+        "App" => Some("krt_app*"),
+        "Canvas" => Some("krt_canvas*"),
+        // `Exit` is the language's name for "the window closed", which is a process status.
+        "Exit" => Some("int64_t"),
+        _ => None,
+    }
+}
+
+/// The fields a native type has, and the type of each. `vendor/ui` spells no fields, so this is
+/// where `b.x` on a `Rect` learns that it is an `int64_t` and `canvas.fps` that it is not.
+fn native_field(ty: &str, f: &str) -> Option<Ty> {
+    match (ty, f) {
+        ("Color", "r" | "g" | "b") => Some(Ty::I64),
+        ("Rect", "x" | "y" | "w" | "h") => Some(Ty::I64),
+        ("App", "title") => Some(Ty::Str),
+        ("App", "w" | "h") => Some(Ty::I64),
+        ("Canvas", "frame" | "w" | "h") => Some(Ty::I64),
+        ("Canvas", "fps") => Some(Ty::F64),
+        _ => None,
+    }
+}
+
+/// The four constructors a crate that draws writes, and the type each one answers. They are
+/// *static* methods in `vendor/ui` with no body to emit, so the type pass learns them here.
+fn ui_static_ty(key: &str) -> Option<Ty> {
+    match key {
+        "Color::rgb" => Some(Ty::Struct("Color".into())),
+        "Rect::new" => Some(Ty::Struct("Rect".into())),
+        "App::new" => Some(Ty::Struct("App".into())),
+        "Exit::Close" => Some(Ty::Struct("Exit".into())),
+        _ => None,
+    }
+}
+
+/// What a canvas or an app answers, by name. `12 § 8.23` lists the surface; a name that is not
+/// here is a name the backend has never heard of, and the error says so with the method's name.
+fn ui_method_ty(rt: &Ty, name: &str) -> Option<Ty> {
+    let base = match rt {
+        Ty::Struct(t) => t.as_str(),
+        Ty::Ref(inner) => match &**inner {
+            Ty::Struct(t) => t.as_str(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match (base, name) {
+        ("Canvas", "width") | ("Canvas", "height") | ("Canvas", "frame") => Some(Ty::I64),
+        ("Canvas", "fps") => Some(Ty::F64),
+        ("Canvas", "bounds") => Some(Ty::Struct("Rect".into())),
+        ("Canvas", "fill" | "clear" | "fill_rect" | "vgrad" | "round_rect" | "circle" | "ring"
+            | "line" | "text" | "text_centered" | "text_at") => Some(Ty::Unit),
+        ("App", "run") => Some(Ty::Struct("Exit".into())),
+        ("App", "title") => Some(Ty::Str),
+        ("App", "on_draw") => Some(Ty::Unit),
+        ("App", "size") => Some(Ty::Arr(Box::new(Ty::I64))),
+        _ => None,
+    }
+}
+
 impl Ty {
     fn c(&self) -> String {
         match self {
@@ -41,9 +110,19 @@ impl Ty {
             Ty::Str => "krt_str".into(),
             Ty::Bytes => "krt_bytes".into(),
             Ty::Unit => "void".into(),
-            Ty::Struct(n) => format!("struct S_{n}"),
+            Ty::Struct(n) => match native_ty(n) {
+                Some(c) => c.into(),
+                None => format!("struct S_{n}"),
+            },
             Ty::Arr(_) => "krt_arr".into(),
-            Ty::Ref(t) => format!("{}*", t.c()),
+            Ty::Ref(t) => match &**t {
+                // A borrow of a handle is the handle: `&mut Canvas` is `krt_canvas*`, not
+                // `krt_canvas**`, because a canvas already *is* an address (`12 § 8.23`).
+                Ty::Struct(n) if native_ty(n).map(|c| c.ends_with('*')).unwrap_or(false) => {
+                    native_ty(n).unwrap().to_string()
+                }
+                _ => format!("{}*", t.c()),
+            },
         }
     }
 
@@ -413,6 +492,13 @@ pub struct Cg {
     /// a call site that wrote a value has to be given one — that is what `12 § 8.13` means by
     /// "a borrow is a level the emitter adds, not a level the program writes".
     ptys: HashMap<String, Vec<Ty>>,
+    /// The C function each `on_draw` closure became, in the order `on_draw` sites reached them,
+    /// and the file-scope slots their captures are copied into. A closure that outlives its frame
+    /// cannot hold a pointer to it, so what it reads is copied into a `static` at the call site
+    /// (`12 § 8.23`).
+    side: String,
+    caps: String,
+    draw_n: usize,
 }
 
 impl Cg {
@@ -439,18 +525,36 @@ impl Cg {
             arrlen: HashMap::new(),
             elems: HashMap::new(),
             ptys: HashMap::new(),
+            side: String::new(),
+            caps: String::new(),
+            draw_n: 0,
         }
     }
 }
 
-pub fn emit(prog: &Program, crate_name: &str) -> R<(String, Stats)> {
+pub fn emit(prog: &Program, crate_name: &str, ui: bool) -> R<(String, Stats)> {
     let mut cg = Cg::new();
     let _ = writeln!(cg.out, "/* {} — generated by `karat build`; the karat is in docs/12. */", crate_name);
+    // One runtime text, two shapes: a crate that draws defines `KRT_UI` and gets the window
+    // host; every other crate's C is byte for byte what it was before the host existed.
+    if ui {
+        cg.out.push_str("#define KRT_UI 1\n");
+    }
     cg.out.push_str(RUNTIME);
+    if ui {
+        cg.out.push_str(UI_RUNTIME);
+    }
     cg.collect(prog)?;
     cg.decls(prog)?;
     cg.protos(prog);
+    // Where the bodies begin: the capture slots a draw function reads are discovered while those
+    // bodies are written, and they have to be declared before them, not after.
+    let mark = cg.out.len();
     cg.bodies(prog)?;
+    let caps = std::mem::take(&mut cg.caps);
+    cg.out.insert_str(mark, &caps);
+    let side = std::mem::take(&mut cg.side);
+    cg.out.push_str(&side);
     cg.entry(prog)?;
     Ok((cg.out, cg.stats))
 }
@@ -1561,12 +1665,23 @@ impl Cg {
 
     fn ty_text(&self, t: &str) -> R<Ty> {
         let t = t.trim();
+        // The parser hands a reference along as `&mut T` when it saw the `&`, and as `mut T`
+        // when the `&` was already consumed by the caller. Both name one layout.
+        if let Some(r) = t.strip_prefix("mut") {
+            if r.is_empty() || r.starts_with(char::is_whitespace) || !r.starts_with(char::is_lowercase)
+            {
+                return self.ty_text(r.trim());
+            }
+        }
         // `&T`, `&mut T`, `&'a T`: three spellings of one layout. A lifetime is not part of what
         // the machine sees, so it is dropped here rather than carried and ignored later.
         if let Some(rest) = t.strip_prefix('&') {
             let mut rest = rest.trim();
             if let Some(r) = rest.strip_prefix("mut") {
-                if r.starts_with(char::is_whitespace) {
+                // `&mut T` reaches this function as `&mut T` or as `&mutT`: `take_type` in the
+                // parser joins tokens with no space, so the separator may not be there.
+                if r.is_empty() || r.starts_with(char::is_whitespace) || !r.starts_with(char::is_lowercase)
+                {
                     rest = r.trim();
                 }
             }
@@ -1606,6 +1721,10 @@ impl Cg {
                 }
                 Ok(Ty::Arr(Box::new(elem)))
             }
+            // A native type is one the runtime owns: `Color`, `Rect`, `Canvas`, `App`, `Exit`.
+            // Its name never enters `structs`, because the crate that declares it declares no
+            // fields either (`09 § 10`).
+            other if native_ty(other).is_some() => Ok(Ty::Struct(other.to_string())),
             other if self.structs.iter().any(|s| s == other) => {
                 if self.dev {
                     // The device translation unit carries no struct declarations, so a struct
@@ -1633,9 +1752,18 @@ impl Cg {
 
     fn collect(&mut self, prog: &Program) -> R<()> {
         for s in &prog.structs {
+            if native_ty(&s.name).is_some() {
+                // `Color`, `Rect`, `App`, `Canvas` and `Exit` are the runtime's types; the
+                // declarations in `vendor/ui` are the *names* the language writes, and a name
+                // that already means something in the runtime is not laid out twice.
+                continue;
+            }
             self.structs.push(s.name.clone());
         }
         for s in &prog.structs {
+            if native_ty(&s.name).is_some() {
+                continue;
+            }
             for (f, t) in s.fields.iter().zip(s.field_types.iter()) {
                 let ty = self.ty_text(t)?;
                 self.fields.insert((s.name.clone(), f.clone()), ty);
@@ -1656,6 +1784,12 @@ impl Cg {
             self.decl_of.insert(f.name.clone(), f.clone());
         }
         for i in &prog.impls {
+            if native_ty(&i.ty).is_some() {
+                // The bodies in `vendor/ui` are `{}` by design (`09 § 10`): the method a crate
+                // calls is a runtime function, so there is nothing here to emit and nothing to
+                // resolve. `method()` and `call()` answer those names directly.
+                continue;
+            }
             for f in &i.fns {
                 let r = self.fn_ret(f)?;
                 let key = format!("{}::{}", i.ty, f.name);
@@ -1678,6 +1812,9 @@ impl Cg {
         self.line("");
         for s in &prog.structs {
             if s.fields.is_empty() {
+                continue;
+            }
+            if native_ty(&s.name).is_some() {
                 continue;
             }
             let mut line = format!("struct S_{} {{", s.name);
@@ -1712,11 +1849,20 @@ impl Cg {
             }
         }
         for i in &prog.impls {
+            if native_ty(&i.ty).is_some() {
+                continue;
+            }
             for f in &i.fns {
                 if let Ok(sig) = self.sig(f, Some(&i.ty)) {
                     self.line(&format!("{sig};"));
                 }
             }
+        }
+        // The draw functions are defined beside the crate and called from inside it, so the one
+        // thing the caller needs is a prototype — and the count comes from the same walk that
+        // numbers them (`12 § 8.23`).
+        for k in 1..=Self::draw_count(prog) {
+            self.line(&format!("static void krt_draw_{k}(krt_canvas* canvas);"));
         }
     }
 
@@ -1740,16 +1886,317 @@ impl Cg {
         Ok(format!("static {} {}({})", self.fn_ret(f)?.c(), name, ps.join(", ")))
     }
 
-    fn bodies(&mut self, prog: &Program) -> R<()> {
-        for i in 0..prog.fns.len() {
-            let f = prog.fns[i].clone();
-            self.function(&f, None)?;
+    // ---- the one closure the backend takes ------------------------------------------
+    //
+    // `app.on_draw(|canvas| { .. })` is a *callback*: the runtime calls it once per frame. In C
+    // that is a function pointer, so the closure becomes a `static void krt_draw_N(krt_canvas*)`
+    // and everything it reads from the enclosing frame is copied into a file-scope slot at the
+    // call site — the frame it was written in is long gone by the time the host draws the second
+    // frame (`12 § 8.23`). The definition is emitted beside the crate rather than inside it,
+    // because a C function definition cannot sit inside another function.
+
+    /// How many `on_draw` sites the crate has, in the order emission will reach them: this is
+    /// what gives `protos` its list, since a prototype has to arrive before the caller.
+    fn draw_count(prog: &Program) -> usize {
+        let mut found = Vec::new();
+        for f in &prog.fns {
+            Self::find_draws_block(&f.body, &mut found);
         }
-        for i in 0..prog.impls.len() {
-            let owner = prog.impls[i].ty.clone();
-            for j in 0..prog.impls[i].fns.len() {
-                let f = prog.impls[i].fns[j].clone();
-                self.function(&f, Some(&owner))?;
+        for i in &prog.impls {
+            for f in &i.fns {
+                Self::find_draws_block(&f.body, &mut found);
+            }
+        }
+        found.len()
+    }
+
+    /// The names a closure body reads from outside itself, in the order it reads them.
+    fn free_in_block(b: &Block, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        for s in &b.stmts {
+            match s {
+                Stmt::Let(n, e) => {
+                    Self::free_in_expr(e, bound, out);
+                    bound.push(n.clone());
+                }
+                Stmt::Expr(e, _) => Self::free_in_expr(e, bound, out),
+                Stmt::Assign(t, _, e) => {
+                    Self::free_in_expr(t, bound, out);
+                    Self::free_in_expr(e, bound, out);
+                }
+                Stmt::Return(Some(e)) => Self::free_in_expr(e, bound, out),
+                Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+                Stmt::Block(x) => Self::free_in_block(x, bound, out),
+                Stmt::If(c, a, b) => {
+                    Self::free_in_expr(c, bound, out);
+                    Self::free_in_block(a, bound, out);
+                    if let Some(x) = b {
+                        Self::free_in_stmt(x, bound, out);
+                    }
+                }
+                Stmt::While(c, x, _) => {
+                    Self::free_in_expr(c, bound, out);
+                    Self::free_in_block(x, bound, out);
+                }
+                Stmt::For(n, c, x) => {
+                    Self::free_in_expr(c, bound, out);
+                    bound.push(n.clone());
+                    Self::free_in_block(x, bound, out);
+                    bound.pop();
+                }
+                Stmt::Loop(x, _) => Self::free_in_block(x, bound, out),
+                Stmt::Match(e, arms) => {
+                    Self::free_in_expr(e, bound, out);
+                    for (_, a) in arms {
+                        Self::free_in_block(a, bound, out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        Self::free_in_block(&Block { stmts: vec![s.clone()] }, bound, out);
+    }
+
+    fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        match e {
+            Expr::Path(p) => {
+                if p.len() == 1 && !bound.contains(&p[0]) && !out.contains(&p[0]) {
+                    out.push(p[0].clone());
+                }
+            }
+            Expr::Closure(ps, _) => bound.extend(ps.iter().cloned()),
+            Expr::Call(c, args) => {
+                Self::free_in_expr(c, bound, out);
+                for a in args {
+                    Self::free_in_expr(a, bound, out);
+                }
+            }
+            Expr::Method(r, _, args) => {
+                Self::free_in_expr(r, bound, out);
+                for a in args {
+                    Self::free_in_expr(a, bound, out);
+                }
+            }
+            Expr::Binary(_, a, b) | Expr::Index(a, b) | Expr::Range(a, b, _) => {
+                Self::free_in_expr(a, bound, out);
+                Self::free_in_expr(b, bound, out);
+            }
+            Expr::Unary(_, a) | Expr::Cast(a, _) | Expr::Field(a, _) => {
+                Self::free_in_expr(a, bound, out)
+            }
+            Expr::Array(items) | Expr::Macro(_, items) => {
+                for a in items {
+                    Self::free_in_expr(a, bound, out);
+                }
+            }
+            Expr::StructLit(_, fs) => {
+                for (_, a) in fs {
+                    Self::free_in_expr(a, bound, out);
+                }
+            }
+            Expr::If(c, a, b) => {
+                Self::free_in_expr(c, bound, out);
+                Self::free_in_block(a, bound, out);
+                Self::free_in_block(b, bound, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Emit `f` into a separate buffer: the draw function it writes goes beside the crate, not
+    /// into the frame it was written in. The scope stack and the range environment are the
+    /// caller's and are restored, because the body being written belongs to another function.
+    fn deferred<F>(&mut self, f: F) -> R<String>
+    where
+        F: FnOnce(&mut Self) -> R<()>,
+    {
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_ind = self.ind;
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_ret = self.ret.clone();
+        let saved_fn = std::mem::replace(&mut self.cur_fn, String::new());
+        self.ind = 0;
+        self.push_scope();
+        let r = f(self);
+        self.pop_scope();
+        let text = std::mem::replace(&mut self.out, saved_out);
+        self.ind = saved_ind;
+        self.env = saved_env;
+        self.scopes = saved_scopes;
+        self.ret = saved_ret;
+        self.cur_fn = saved_fn;
+        r?;
+        Ok(text)
+    }
+
+    /// `krt_app_on_draw(app, krt_draw_N)`, with the copies that make the captures survive the
+    /// frame: `(krt_cap_1_img = img, krt_app_on_draw(..))`.
+    fn on_draw(&mut self, app: String, arg: &Expr) -> R<String> {
+        let Expr::Closure(params, body) = arg else {
+            return err(
+                "`on_draw` takes a closure written where it is used: a named function has no \
+                 canvas parameter and no captures (`12 § 8.23`)",
+            );
+        };
+        if params.len() != 1 {
+            return err("`on_draw` takes a closure with one parameter: the canvas (`12 § 8.23`)");
+        }
+        self.draw_n += 1;
+        let n = self.draw_n;
+        let name = format!("krt_draw_{n}");
+        // Reads the body takes from the enclosing frame: resolved here, where that frame's names
+        // still mean something, and copied into a slot that outlives it.
+        let mut bound = vec![params[0].clone()];
+        let mut free = Vec::new();
+        Self::free_in_block(body, &mut bound, &mut free);
+        let mut copies = Vec::new();
+        let mut slots: Vec<(String, Ty, String)> = Vec::new();
+        for f in &free {
+            let Some((ty, c)) = self.lookup(f) else {
+                continue; // a constant or a function: not captured, just named
+            };
+            let slot = format!("krt_cap_{n}_{}", f);
+            // An array captured out of a frame keeps the element type `push` taught the emitter,
+            // because the slot is a new binding and the stride of `img[j]` is read from it.
+            let ty = match (&ty, self.elems.get(&c).cloned()) {
+                (Ty::Arr(e), Some(t)) if **e == Ty::I64 => {
+                    self.elems.insert(slot.clone(), t.clone());
+                    Ty::Arr(Box::new(t))
+                }
+                _ => ty,
+            };
+            self.caps.push_str(&format!("static {} {};\n", ty.c(), slot));
+            copies.push(format!("{} = {}", slot, c));
+            slots.push((f.clone(), ty, slot));
+        }
+        let body = body.clone();
+        let param = params[0].clone();
+        let text = self.deferred(|cg| {
+            cg.line("");
+            cg.line(&format!("static void {}(krt_canvas* canvas) {{", name));
+            cg.ind += 1;
+            // The canvas, and one alias per capture: the body names them, the slots hold them.
+            cg.scopes
+                .last_mut()
+                .unwrap()
+                .push(("canvas".into(), Ty::Ref(Box::new(Ty::Struct("Canvas".into()))), "canvas".into()));
+            cg.scopes
+                .last_mut()
+                .unwrap()
+                .push((param.clone(), Ty::Ref(Box::new(Ty::Struct("Canvas".into()))), "canvas".into()));
+            for (f, t, slot) in &slots {
+                cg.scopes.last_mut().unwrap().push((f.clone(), t.clone(), slot.clone()));
+            }
+            cg.block_inner(&body)?;
+            cg.ind -= 1;
+            cg.line("}");
+            Ok(())
+        })?;
+        self.side.push_str(&text);
+        let mut pre = String::new();
+        for c in &copies {
+            pre.push_str(c);
+            pre.push_str(", ");
+        }
+        Ok(format!(
+            "({}krt_app_on_draw({}, {}))",
+            pre, app, name
+        ))
+    }
+
+    fn find_draws_block(b: &Block, out: &mut Vec<(usize, Vec<String>, Block)>) {
+        for s in &b.stmts {
+            Self::find_draws_stmt(s, out);
+        }
+    }
+
+    fn find_draws_stmt(s: &Stmt, out: &mut Vec<(usize, Vec<String>, Block)>) {
+        match s {
+            Stmt::Let(_, e) | Stmt::Expr(e, _) | Stmt::Assign(_, _, e) => Self::find_draws_expr(e, out),
+            Stmt::Return(Some(e)) => Self::find_draws_expr(e, out),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::Block(b) => Self::find_draws_block(b, out),
+            Stmt::If(c, a, b) => {
+                Self::find_draws_expr(c, out);
+                Self::find_draws_block(a, out);
+                if let Some(s) = b {
+                    Self::find_draws_stmt(s, out);
+                }
+            }
+            Stmt::While(c, b, _) | Stmt::For(_, c, b) => {
+                Self::find_draws_expr(c, out);
+                Self::find_draws_block(b, out);
+            }
+            Stmt::Loop(b, _) => Self::find_draws_block(b, out),
+            Stmt::Match(e, arms) => {
+                Self::find_draws_expr(e, out);
+                for (_, b) in arms {
+                    Self::find_draws_block(b, out);
+                }
+            }
+        }
+    }
+
+    fn find_draws_expr(e: &Expr, out: &mut Vec<(usize, Vec<String>, Block)>) {
+        match e {
+            Expr::Closure(params, b) => {
+                out.push((e as *const Expr as usize, params.clone(), b.clone()));
+            }
+            Expr::Call(c, args) => {
+                Self::find_draws_expr(c, out);
+                for a in args {
+                    Self::find_draws_expr(a, out);
+                }
+            }
+            Expr::Method(r, _, args) => {
+                Self::find_draws_expr(r, out);
+                for a in args {
+                    Self::find_draws_expr(a, out);
+                }
+            }
+            Expr::Binary(_, a, b) => {
+                Self::find_draws_expr(a, out);
+                Self::find_draws_expr(b, out);
+            }
+            Expr::Unary(_, a) | Expr::Cast(a, _) | Expr::Field(a, _) => Self::find_draws_expr(a, out),
+            Expr::Index(a, b) | Expr::Range(a, b, _) => {
+                Self::find_draws_expr(a, out);
+                Self::find_draws_expr(b, out);
+            }
+            Expr::Array(items) | Expr::Macro(_, items) => {
+                for a in items {
+                    Self::find_draws_expr(a, out);
+                }
+            }
+            Expr::StructLit(_, fs) => {
+                for (_, a) in fs {
+                    Self::find_draws_expr(a, out);
+                }
+            }
+            Expr::If(c, a, b) => {
+                Self::find_draws_expr(c, out);
+                Self::find_draws_block(a, out);
+                Self::find_draws_block(b, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn bodies(&mut self, prog: &Program) -> R<()> {
+        // The program is emitted in place: a closure is turned into a function where `on_draw`
+        // names it, and that site needs the enclosing scope's types, which only exist while the
+        // enclosing function is being written (`12 § 8.23`).
+        for f in &prog.fns {
+            self.function(f, None)?;
+        }
+        for i in &prog.impls {
+            if native_ty(&i.ty).is_some() {
+                continue;
+            }
+            for f in &i.fns {
+                self.function(f, Some(&i.ty))?;
             }
         }
         Ok(())
@@ -1810,9 +2257,19 @@ impl Cg {
                 self.line("    return 0;");
                 self.line("}");
             }
+            // `main() -> Exit` is the shape a crate that opens a window has, and the status it
+            // answers is the process status (`12 § 8.23`): `Exit::Close()` is 0.
+            Ty::Struct(t) if t == "Exit" => {
+                self.line("int main(int argc, char** argv) {");
+                self.line("    krt_binary_stdout();");
+                self.line("    krt_args_v.p = (const void*)(argv + 1);");
+                self.line("    krt_args_v.n = argc > 0 ? argc - 1 : 0;");
+                self.line("    return (int)fn_main();");
+                self.line("}");
+            }
             other => {
                 return err(format!(
-                    "`main` returns `{}`; the `c` backend only builds a `main` that returns nothing (a window needs the `ui` host — docs/12 § 4)",
+                    "`main` returns `{}`; the `c` backend builds a `main` that returns nothing, or `Exit` (docs/12 § 8.23)",
                     other.c()
                 ))
             }
@@ -1824,6 +2281,18 @@ impl Cg {
 
     fn block(&mut self, b: &Block) -> R<()> {
         self.block_tail(b, None)
+    }
+
+    /// The statements of a block, with no braces of its own: the caller wrote the opening `{`
+    /// (a draw function's signature has to carry it, or C reads the parameter as a K&R list).
+    fn block_inner(&mut self, b: &Block) -> R<()> {
+        if b.stmts.is_empty() {
+            self.line("(void)0;");
+        }
+        for st in &b.stmts {
+            self.stmt(st)?;
+        }
+        Ok(())
     }
 
     fn block_tail(&mut self, b: &Block, tail: Option<Ty>) -> R<()> {
@@ -2352,15 +2821,33 @@ impl Cg {
             Expr::Str(s) => c_string(s),
             Expr::Bool(b) => if *b { "true".into() } else { "false".into() },
             Expr::Path(p) => self.path(p)?,
+            Expr::Closure(..) => {
+                return err(
+                    "this closure has no lowering: `on_draw` is the one place the `c` backend \
+                     takes a closure (`12 § 8.23`)",
+                )
+            }
             Expr::Call(callee, args) => self.call(callee, args)?,
             Expr::Method(recv, name, args) => self.method(recv, name, args)?,
             Expr::Field(b, f) => match &**b {
                 Expr::Path(p) if p.len() == 1 && p[0] == "self" => format!("self->{f}"),
                 other => {
+                    // A field of a native type is a field of the C struct the runtime declares
+                    // (`krt_rect.x`, `krt_rect.y`, …), and a native *handle* is already an
+                    // address, so `app.w` takes the arrow (`12 § 8.23`).
+                    let ty = self.ty(other).ok();
+                    let native = match &ty {
+                        Some(Ty::Struct(n)) => native_ty(n).map(|c| c.ends_with('*')),
+                        Some(Ty::Ref(i)) => match &**i {
+                            Ty::Struct(n) => native_ty(n).map(|c| c.ends_with('*')),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                     // `v.x` where `v` is `&Vec3` is a field of the place `v` borrows, i.e. `v->x`.
-                    let by_ref = matches!(self.ty(other), Ok(Ty::Ref(_)));
+                    let by_ref = matches!(ty, Some(Ty::Ref(_)));
                     let r = self.ex(other)?;
-                    if by_ref {
+                    if native == Some(true) || (by_ref && native.is_none()) {
                         format!("({})->{}", r, f)
                     } else {
                         format!("({}).{}", r, f)
@@ -2432,12 +2919,6 @@ impl Cg {
                     ty.c()
                 )
             }
-            Expr::Closure(..) => {
-                return err(format!(
-                    "closures are not implemented by the `c` backend ({} uses one — docs/12 § 4)",
-                    self.cur_fn
-                ))
-            }
             Expr::Cast(x, t) => {
                 let v = self.ex(x)?;
                 let ty = self.ty_text(t)?;
@@ -2458,7 +2939,12 @@ impl Cg {
                 let ty = self.ty(e)?;
                 let cond = self.ex(c)?;
                 let tmp = self.fresh("if");
-                self.pre.push(format!("{} {} = {};", ty.c(), tmp, ty.zero().unwrap_or("0")));
+                // A struct has no scalar zero, and `= 0` on a `struct S_Vec3` is not C: the
+                // declaration is left open and every arm writes it (`12 § 8.13`).
+                match ty.zero() {
+                    Some(z) => self.pre.push(format!("{} {} = {};", ty.c(), tmp, z)),
+                    None => self.pre.push(format!("{} {};", ty.c(), tmp)),
+                }
                 self.pre.push(format!("if ({}) {{", cond));
                 let a = self.ex_tail(th, &ty)?;
                 self.pre.push(format!("    {} = {};", tmp, a));
@@ -2551,6 +3037,14 @@ impl Cg {
         if let Expr::Path(p) = callee {
             if p.len() == 1 && (p[0] == "par_run" || p[0] == "gpu_run") {
                 return self.accel_call(&p[0], args);
+            }
+            // The four constructors `vendor/ui` declares. Each one is a compound literal or a
+            // runtime allocation, and none of them has a body in the crate that names it.
+            if p.len() == 2 {
+                let key = format!("{}::{}", p[0], p[1]);
+                if ui_static_ty(&key).is_some() {
+                    return self.ui_static(&key, args);
+                }
             }
         }
         let key = match callee {
@@ -2892,8 +3386,114 @@ impl Cg {
         Ok(self.int_op(op, ra, rb, &l, &r))
     }
 
+    /// `Color::rgb`, `Rect::new`, `App::new`, `Exit::Close`: four names the type pass already
+    /// answered, emitted as the compound literal or runtime allocation each one means.
+    fn ui_static(&mut self, key: &str, args: &[Expr]) -> R<String> {
+        let mut v = Vec::new();
+        for a in args {
+            v.push(self.ex(a)?);
+        }
+        match (key, v.len()) {
+            ("Color::rgb", 3) => Ok(format!(
+                "((krt_color){{(int64_t)({}), (int64_t)({}), (int64_t)({})}})",
+                v[0], v[1], v[2]
+            )),
+            ("Rect::new", 4) => Ok(format!(
+                "((krt_rect){{(int64_t)({}), (int64_t)({}), (int64_t)({}), (int64_t)({})}})",
+                v[0], v[1], v[2], v[3]
+            )),
+            ("App::new", 3) => Ok(format!("krt_app_new({}, {}, {})", v[0], v[1], v[2])),
+            ("Exit::Close", 0) => Ok("0".into()),
+            (k, n) => err(format!("`{k}` takes {} argument(s), not {n} (`12 § 8.23`)", match k {
+                "Color::rgb" => 3,
+                "Rect::new" => 4,
+                "App::new" => 3,
+                _ => 0,
+            })),
+        }
+    }
+
+    /// The canvas and the app: names that are runtime calls, because the crate that declares
+    /// them declares no bodies (`09 § 10`, `12 § 8.23`).
+    fn ui_method(&mut self, rt: &Ty, recv: &Expr, name: &str, args: &[Expr]) -> R<String> {
+        let base = match rt {
+            Ty::Struct(t) => t.clone(),
+            Ty::Ref(inner) => match &**inner {
+                Ty::Struct(t) => t.clone(),
+                _ => return err(format!("`{name}` on a reference that is not a ui type")),
+            },
+            _ => return err(format!("`{name}` is not a ui method")),
+        };
+        let me = self.ex(recv)?;
+        if base == "App" {
+            return match name {
+                "on_draw" => {
+                    let Some(arg) = args.first() else {
+                        return err("`on_draw` needs a closure (`12 § 8.23`)");
+                    };
+                    self.on_draw(me, arg)
+                }
+                "run" => Ok(format!("krt_app_run({})", me)),
+                "title" => Ok(format!("({})->title", me)),
+                "size" => err("`App::size` answers a tuple, which the `c` backend has no layout for"),
+                other => err(format!("`App` has no method `{other}` the `c` backend knows")),
+            };
+        }
+        // Canvas: every argument is a value, and the colour is a colour and not a pointer, so
+        // there is nothing here for `arg_for` to bridge.
+        let mut v = Vec::new();
+        for a in args {
+            v.push(self.ex(a)?);
+        }
+        let call = |n: &str, extra: &[String]| -> String {
+            let mut all = vec![me.clone()];
+            all.extend(extra.iter().cloned());
+            format!("krt_canvas_{}({})", n, all.join(", "))
+        };
+        Ok(match name {
+            "width" => call("width", &[]),
+            "height" => call("height", &[]),
+            "frame" => call("frame", &[]),
+            "fps" => call("fps", &[]),
+            "bounds" => call("bounds", &[]),
+            "fill" => call("fill", &v),
+            "clear" => call("fill", &v),
+            "fill_rect" => call("fill_rect", &v),
+            "vgrad" => call("vgrad", &v),
+            "round_rect" => call("round_rect", &v),
+            "circle" => call("circle", &v),
+            "ring" => call("ring", &v),
+            "line" => {
+                // `line(x1, y1, x2, y2, colour, width)`, and the width defaults to 1 exactly as
+                // it does in the evaluator (`12 § 8.23`).
+                if v.len() < 5 {
+                    return err("`line` needs five arguments: two points and a colour");
+                }
+                let mut a: Vec<String> = v[..5].to_vec();
+                a.push(if v.len() > 5 { v[5].clone() } else { "1".into() });
+                call("line", &a)
+            }
+            "text" => call("text", &v),
+            "text_centered" => call("text_centered", &v),
+            "text_at" => call("text_at", &v),
+            other => return err(format!("`Canvas` has no method `{other}` the `c` backend knows")),
+        })
+    }
+
     fn method(&mut self, recv: &Expr, name: &str, args: &[Expr]) -> R<String> {
         let rt = self.ty(recv)?;
+        if let Some(base) = match &rt {
+            Ty::Struct(t) => Some(t.as_str()),
+            Ty::Ref(inner) => match &**inner {
+                Ty::Struct(t) => Some(t.as_str()),
+                _ => None,
+            },
+            _ => None,
+        } {
+            if base == "App" || base == "Canvas" {
+                return self.ui_method(&rt, recv, name, args);
+            }
+        }
         // The method's declared parameter types drive the argument form: `sub(&self, o: &Vec3)`
         // called as `a.sub(b)` needs `&(b)`, and the source never says so (`12 § 8.13`).
         let mkey = match &rt {
@@ -3152,6 +3752,9 @@ impl Cg {
                 },
                 Expr::Path(p) if p.len() == 2 => {
                     let key = format!("{}::{}", p[0], p[1]);
+                    if let Some(t) = ui_static_ty(&key) {
+                        return Ok(t);
+                    }
                     match self.assoc.get(&key) {
                         Some(t) => t.clone(),
                         None => return err(format!("cannot infer the type of `{key}()`")),
@@ -3159,8 +3762,11 @@ impl Cg {
                 }
                 _ => return err("cannot infer the type of this call"),
             },
-            Expr::Method(recv, name, _) => {
+            Expr::Method(recv, name, _args) => {
                 let rt = self.ty(recv)?;
+                if let Some(t) = ui_method_ty(&rt, name) {
+                    return Ok(t);
+                }
                 match &rt {
                     Ty::Struct(t) => match self.methods.get(&format!("{}::{}", t, name)) {
                         Some(x) => x.clone(),
@@ -3222,6 +3828,11 @@ impl Cg {
                     t => t,
                 };
                 match base {
+                    // The fields a native type has are the fields the runtime's C struct has
+                    // (`12 § 8.23`); they are not in `fields`, because no crate spells them.
+                    Ty::Struct(t) if native_field(&t, f).is_some() => {
+                        native_field(&t, f).unwrap()
+                    }
                     Ty::Struct(t) => match self.fields.get(&(t.clone(), f.clone())) {
                         Some(x) => x.clone(),
                         None => return err(format!("`{t}` has no field `{f}`")),
@@ -3274,10 +3885,7 @@ impl Cg {
                 }
             }
             Expr::Cast(_, t) => self.ty_text(t)?,
-            Expr::Index(b, _) => match self.ty(b)? {
-                Ty::Arr(t) => *t,
-                _ => return err("cannot index a value that is not an array (`12 § 8.7`)"),
-            },
+            Expr::Index(b, _) => self.elem_of(b)?,
             Expr::If(_, th, _) => self.tail_ty(th)?.unwrap_or(Ty::Unit),
             Expr::Macro(name, _) => {
                 let short = name.rsplit("::").next().unwrap_or(name);
@@ -3352,6 +3960,7 @@ pub fn runtime_header() -> String {
     s.push_str("/* krt_runtime.h — generated by `karat build --emit-runtime`; do not edit. */\n");
     s.push_str("#ifndef KRT_RUNTIME_H\n#define KRT_RUNTIME_H\n");
     s.push_str(RUNTIME);
+    s.push_str(UI_RUNTIME);
     s.push_str("\n#endif /* KRT_RUNTIME_H */\n");
     s
 }
@@ -4384,4 +4993,560 @@ static void krt_buf_f64(krt_buf* b, double v, int64_t width, int64_t align, int6
 }
 
 static krt_str krt_buf_take(krt_buf* b) { return b->p; }
+"#;
+
+/// The window host, as C. Only a crate that draws pulls it in: `karat build` writes
+/// `#define KRT_UI 1` before the runtime when the crate says `use ui`, links `gdi32` and
+/// `user32`, and every other crate's C is byte for byte what it was (`12 § 8.23`).
+///
+/// The display list is not a list here: a `Canvas` method draws straight onto the surface,
+/// because C has no reason to build the frame twice. The *surface* is the thing the two
+/// hosts share — a 32-bit DIB — so a frame that goes to a window and the same frame written
+/// to a PNG are the same pixels by construction, which is what gate 14 measures.
+const UI_RUNTIME: &str = r#"
+#ifdef KRT_UI
+/* ---- the window host: a display list in, a window or a PNG out ---- */
+#if defined(_WIN32)
+#include <windows.h>
+#include <direct.h>
+
+typedef struct { int64_t r, g, b; } krt_color;
+typedef struct { int64_t x, y, w, h; } krt_rect;
+
+typedef struct krt_surf {
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old;
+    uint32_t* px;
+    int64_t w, h;
+    HFONT font;
+    int64_t font_px, font_wt;
+    HBRUSH brush;
+    uint32_t brush_key;
+    int brush_set;
+    HPEN pen;
+    uint32_t pen_key;
+    int64_t pen_w;
+    int pen_set;
+} krt_surf;
+
+typedef struct krt_canvas {
+    krt_surf* s;
+    int64_t frame;
+    double fps;
+} krt_canvas;
+
+typedef struct krt_app {
+    krt_str title;
+    int64_t w, h;
+    void (*draw)(krt_canvas*);
+} krt_app;
+
+static krt_surf* krt_surf_new(int64_t w, int64_t h) {
+    HDC screen = GetDC(NULL);
+    if (!screen) krt_fatal("no screen: GDI has no device context");
+    HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = (LONG)w;
+    bi.bmiHeader.biHeight = (LONG)(-h);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    bi.bmiHeader.biSizeImage = (DWORD)(w * h * 4);
+    void* bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) { ReleaseDC(NULL, screen); krt_fatal("CreateDIBSection failed"); }
+    HGDIOBJ old = SelectObject(dc, bmp);
+    ReleaseDC(NULL, screen);
+    krt_surf* s = (krt_surf*)calloc(1, sizeof(krt_surf));
+    if (!s) krt_fatal("out of memory");
+    s->dc = dc; s->bmp = bmp; s->old = old; s->px = (uint32_t*)bits; s->w = w; s->h = h;
+    s->font_px = -1; s->font_wt = -1;
+    return s;
+}
+
+static void krt_surf_free(krt_surf* s) {
+    if (!s) return;
+    if (s->font) DeleteObject(s->font);
+    if (s->brush_set) DeleteObject(s->brush);
+    if (s->pen_set) DeleteObject(s->pen);
+    SelectObject(s->dc, s->old);
+    DeleteObject(s->bmp);
+    DeleteDC(s->dc);
+    free(s);
+}
+
+static uint32_t krt_rgb(krt_color c) {
+    return (uint32_t)(c.r & 0xFF) | ((uint32_t)(c.g & 0xFF) << 8) | ((uint32_t)(c.b & 0xFF) << 16);
+}
+
+static void krt_fill_all(krt_surf* s, krt_color c) {
+    uint32_t v = 0xFF000000u | ((uint32_t)(c.r & 0xFF) << 16) | ((uint32_t)(c.g & 0xFF) << 8) | (uint32_t)(c.b & 0xFF);
+    int64_t n = s->w * s->h, i;
+    for (i = 0; i < n; i++) s->px[i] = v;
+}
+
+static void krt_fill_rect(krt_surf* s, krt_rect r, krt_color c) {
+    int64_t x0 = r.x < 0 ? 0 : r.x;
+    int64_t y0 = r.y < 0 ? 0 : r.y;
+    int64_t x1 = r.x + r.w < s->w ? r.x + r.w : s->w;
+    int64_t y1 = r.y + r.h < s->h ? r.y + r.h : s->h;
+    uint32_t v = 0xFF000000u | ((uint32_t)(c.r & 0xFF) << 16) | ((uint32_t)(c.g & 0xFF) << 8) | (uint32_t)(c.b & 0xFF);
+    int64_t y, x;
+    for (y = y0; y < y1; y++) {
+        uint32_t* row = s->px + y * s->w;
+        for (x = x0; x < x1; x++) row[x] = v;
+    }
+}
+
+/* The gradient is `f32` arithmetic on both sides, in this order, because the pixels are
+   compared byte for byte: `12 § 8.23` says the rounding is part of the contract. */
+static void krt_vgrad(krt_surf* s, krt_rect r, krt_color top, krt_color bottom) {
+    int64_t y0 = r.y < 0 ? 0 : r.y;
+    int64_t y1 = r.y + r.h < s->h ? r.y + r.h : s->h;
+    float span = (float)((r.h - 1) < 1 ? 1 : (r.h - 1));
+    int64_t y;
+    for (y = y0; y < y1; y++) {
+        float t = (float)(y - r.y) / span;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        krt_color c;
+        c.r = (uint8_t)((float)top.r + ((float)bottom.r - (float)top.r) * t);
+        c.g = (uint8_t)((float)top.g + ((float)bottom.g - (float)top.g) * t);
+        c.b = (uint8_t)((float)top.b + ((float)bottom.b - (float)top.b) * t);
+        krt_rect one;
+        one.x = r.x; one.y = y; one.w = r.w; one.h = 1;
+        krt_fill_rect(s, one, c);
+    }
+}
+
+static HBRUSH krt_brush(krt_surf* s, krt_color c) {
+    uint32_t k = krt_rgb(c);
+    if (s->brush_set && s->brush_key == k) return s->brush;
+    HBRUSH b = CreateSolidBrush((COLORREF)k);
+    s->brush = b; s->brush_key = k; s->brush_set = 1;
+    return b;
+}
+
+static HPEN krt_pen(krt_surf* s, krt_color c, int64_t w) {
+    uint32_t k = krt_rgb(c);
+    if (w < 1) w = 1;
+    if (s->pen_set && s->pen_key == k && s->pen_w == w) return s->pen;
+    HPEN p = CreatePen(PS_SOLID, (int)w, (COLORREF)k);
+    s->pen = p; s->pen_key = k; s->pen_w = w; s->pen_set = 1;
+    return p;
+}
+
+static HFONT krt_font(krt_surf* s, int64_t size) {
+    int64_t px = size * 4 / 3;
+    if (px < 8) px = 8;
+    int64_t weight = size >= 26 ? 600 : 400;
+    if (s->font && s->font_px == px && s->font_wt == weight) return s->font;
+    if (s->font) DeleteObject(s->font);
+    s->font = CreateFontW((int)(-px), 0, 0, 0, (int)weight, 0, 0, 0, 1, 5, 0, 4, 0, L"Segoe UI");
+    s->font_px = px; s->font_wt = weight;
+    return s->font;
+}
+
+/* `str` is UTF-8 and GDI wants UTF-16, so the one place the language's text meets the
+   platform's is this function. It is also the only place a `·` in a demo title is decoded. */
+static int krt_utf16(const char* s, WCHAR* out, int cap) {
+    const unsigned char* p = (const unsigned char*)s;
+    int n = 0;
+    while (p && *p) {
+        unsigned cp = *p;
+        if (cp < 0x80) { p += 1; }
+        else if ((cp & 0xE0) == 0xC0) { cp = ((cp & 0x1Fu) << 6) | (p[1] & 0x3Fu); p += 2; }
+        else if ((cp & 0xF0) == 0xE0) { cp = ((cp & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu); p += 3; }
+        else { cp = ((cp & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu); p += 4; }
+        if (cp < 0x10000u) {
+            if (n < cap) out[n] = (WCHAR)cp;
+            n++;
+        } else {
+            cp -= 0x10000u;
+            if (n < cap) out[n] = (WCHAR)(0xD800u + (cp >> 10));
+            n++;
+            if (n < cap) out[n] = (WCHAR)(0xDC00u + (cp & 0x3FFu));
+            n++;
+        }
+    }
+    if (n < cap) out[n] = 0;
+    return n;
+}
+
+static void krt_draw_text(krt_surf* s, krt_rect r, krt_str text, int64_t size, krt_color c, int centered) {
+    WCHAR w[1024];
+    int n = krt_utf16(text, w, 1023);
+    HFONT f = krt_font(s, size);
+    HGDIOBJ oldf = SelectObject(s->dc, f);
+    SetTextColor(s->dc, (COLORREF)krt_rgb(c));
+    SetBkMode(s->dc, TRANSPARENT);
+    SetTextAlign(s->dc, 0);
+    SIZE sz;
+    sz.cx = 0; sz.cy = 0;
+    GetTextExtentPoint32W(s->dc, w, n, &sz);
+    int64_t x = centered ? r.x + (r.w - sz.cx) / 2 : r.x;
+    int64_t y = r.h > 0 ? r.y + (r.h - sz.cy) / 2 : r.y;
+    TextOutW(s->dc, (int)x, (int)y, w, n);
+    SelectObject(s->dc, oldf);
+}
+
+/* ---- canvas: the methods the language calls, one function each ---- */
+
+static int64_t krt_canvas_width(krt_canvas* c) { return c->s->w; }
+static int64_t krt_canvas_height(krt_canvas* c) { return c->s->h; }
+static int64_t krt_canvas_frame(krt_canvas* c) { return c->frame; }
+static double krt_canvas_fps(krt_canvas* c) { return c->fps; }
+
+static krt_rect krt_canvas_bounds(krt_canvas* c) {
+    krt_rect r;
+    r.x = 0; r.y = 0; r.w = c->s->w; r.h = c->s->h;
+    return r;
+}
+
+static void krt_canvas_fill(krt_canvas* c, krt_color col) { krt_fill_all(c->s, col); }
+static void krt_canvas_fill_rect(krt_canvas* c, krt_rect r, krt_color col) { krt_fill_rect(c->s, r, col); }
+static void krt_canvas_vgrad(krt_canvas* c, krt_rect r, krt_color a, krt_color b) { krt_vgrad(c->s, r, a, b); }
+
+static void krt_canvas_round_rect(krt_canvas* c, krt_rect r, int64_t radius, krt_color col) {
+    krt_surf* s = c->s;
+    HBRUSH b = krt_brush(s, col);
+    HGDIOBJ oldb = SelectObject(s->dc, b);
+    HGDIOBJ oldp = SelectObject(s->dc, GetStockObject(NULL_PEN));
+    int64_t rr = radius < 0 ? 0 : radius;
+    RoundRect(s->dc, (int)r.x, (int)r.y, (int)(r.x + r.w), (int)(r.y + r.h), (int)(rr * 2), (int)(rr * 2));
+    SelectObject(s->dc, oldp);
+    SelectObject(s->dc, oldb);
+}
+
+static void krt_canvas_circle(krt_canvas* c, int64_t x, int64_t y, int64_t r, krt_color col) {
+    krt_surf* s = c->s;
+    HBRUSH b = krt_brush(s, col);
+    HGDIOBJ oldb = SelectObject(s->dc, b);
+    HGDIOBJ oldp = SelectObject(s->dc, GetStockObject(NULL_PEN));
+    int64_t rad = r < 1 ? 1 : r;
+    Ellipse(s->dc, (int)(x - rad), (int)(y - rad), (int)(x + rad), (int)(y + rad));
+    SelectObject(s->dc, oldp);
+    SelectObject(s->dc, oldb);
+}
+
+static void krt_canvas_ring(krt_canvas* c, int64_t x, int64_t y, int64_t r, int64_t w, krt_color col) {
+    krt_surf* s = c->s;
+    HPEN p = krt_pen(s, col, w);
+    HGDIOBJ oldp = SelectObject(s->dc, p);
+    HGDIOBJ oldb = SelectObject(s->dc, GetStockObject(NULL_BRUSH));
+    Ellipse(s->dc, (int)(x - r), (int)(y - r), (int)(x + r), (int)(y + r));
+    SelectObject(s->dc, oldb);
+    SelectObject(s->dc, oldp);
+}
+
+static void krt_canvas_line(krt_canvas* c, int64_t x1, int64_t y1, int64_t x2, int64_t y2, krt_color col, int64_t w) {
+    krt_surf* s = c->s;
+    HPEN p = krt_pen(s, col, w);
+    HGDIOBJ oldp = SelectObject(s->dc, p);
+    MoveToEx(s->dc, (int)x1, (int)y1, NULL);
+    LineTo(s->dc, (int)x2, (int)y2);
+    SelectObject(s->dc, oldp);
+}
+
+static void krt_canvas_text(krt_canvas* c, krt_rect r, krt_str t, int64_t size, krt_color col) {
+    krt_draw_text(c->s, r, t, size, col, 0);
+}
+static void krt_canvas_text_centered(krt_canvas* c, krt_rect r, krt_str t, int64_t size, krt_color col) {
+    krt_draw_text(c->s, r, t, size, col, 1);
+}
+static void krt_canvas_text_at(krt_canvas* c, int64_t x, int64_t y, krt_str t, int64_t size, krt_color col) {
+    krt_rect r;
+    r.x = x; r.y = y; r.w = 0; r.h = 0;
+    krt_draw_text(c->s, r, t, size, col, 0);
+}
+
+/* ---- PNG: CRC-32, Adler-32 and stored deflate, the same writer as `png.rs` ----
+   The bytes are compared, not the picture, so this is a port and not a reimplementation. */
+static uint32_t krt_crc32(const unsigned char* d, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    size_t i;
+    int k;
+    for (i = 0; i < n; i++) {
+        c ^= d[i];
+        for (k = 0; k < 8; k++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+static uint32_t krt_adler32(const unsigned char* d, size_t n) {
+    uint32_t a = 1, b = 0;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        a = (a + d[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+static void krt_be32(unsigned char* p, uint32_t v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+static void krt_png(const char* path, int64_t w, int64_t h, const unsigned char* rgb) {
+    size_t rawlen = (size_t)(w * h * 3 + h);
+    unsigned char* raw = (unsigned char*)malloc(rawlen ? rawlen : 1);
+    if (!raw) krt_fatal("out of memory");
+    size_t o = 0;
+    int64_t y;
+    for (y = 0; y < h; y++) {
+        raw[o++] = 0;
+        memcpy(raw + o, rgb + (size_t)(y * w * 3), (size_t)(w * 3));
+        o += (size_t)(w * 3);
+    }
+    size_t zcap = rawlen + rawlen / 65535 * 5 + 16;
+    unsigned char* z = (unsigned char*)malloc(zcap);
+    if (!z) krt_fatal("out of memory");
+    size_t zn = 0, i = 0;
+    z[zn++] = 0x78; z[zn++] = 0x01;
+    if (rawlen == 0) {
+        z[zn++] = 0x01; z[zn++] = 0x00; z[zn++] = 0x00; z[zn++] = 0xFF; z[zn++] = 0xFF;
+    }
+    while (i < rawlen) {
+        size_t n = rawlen - i < 65535 ? rawlen - i : 65535;
+        int last = (i + n == rawlen);
+        uint16_t nn = (uint16_t)n, inv = (uint16_t)(~nn);
+        z[zn++] = (unsigned char)(last ? 1 : 0);
+        z[zn++] = (unsigned char)(nn & 0xFF); z[zn++] = (unsigned char)(nn >> 8);
+        z[zn++] = (unsigned char)(inv & 0xFF); z[zn++] = (unsigned char)(inv >> 8);
+        memcpy(z + zn, raw + i, n);
+        zn += n;
+        i += n;
+    }
+    krt_be32(z + zn, krt_adler32(raw, rawlen));
+    zn += 4;
+
+    FILE* f = fopen(path, "wb");
+    if (!f) { free(raw); free(z); krt_fatal("cannot write the PNG frame"); }
+    static const unsigned char sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    fwrite(sig, 1, 8, f);
+    unsigned char ihdr[13];
+    krt_be32(ihdr, (uint32_t)w);
+    krt_be32(ihdr + 4, (uint32_t)h);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    unsigned char len[4];
+    unsigned char crcbuf[4];
+    krt_be32(len, 13);
+    fwrite(len, 1, 4, f);
+    fwrite("IHDR", 1, 4, f);
+    fwrite(ihdr, 1, 13, f);
+    {
+        unsigned char* tmp = (unsigned char*)malloc(17);
+        memcpy(tmp, "IHDR", 4);
+        memcpy(tmp + 4, ihdr, 13);
+        krt_be32(crcbuf, krt_crc32(tmp, 17));
+        free(tmp);
+    }
+    fwrite(crcbuf, 1, 4, f);
+    krt_be32(len, (uint32_t)zn);
+    fwrite(len, 1, 4, f);
+    fwrite("IDAT", 1, 4, f);
+    fwrite(z, 1, zn, f);
+    {
+        unsigned char* tmp = (unsigned char*)malloc(zn + 4);
+        memcpy(tmp, "IDAT", 4);
+        memcpy(tmp + 4, z, zn);
+        krt_be32(crcbuf, krt_crc32(tmp, zn + 4));
+        free(tmp);
+    }
+    fwrite(crcbuf, 1, 4, f);
+    krt_be32(len, 0);
+    fwrite(len, 1, 4, f);
+    fwrite("IEND", 1, 4, f);
+    krt_be32(crcbuf, krt_crc32((const unsigned char*)"IEND", 4));
+    fwrite(crcbuf, 1, 4, f);
+    fclose(f);
+    free(raw);
+    free(z);
+}
+
+/* ---- the frame loop: the same one `ui.rs` runs ---- */
+
+static LRESULT CALLBACK krt_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default: return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static void krt_mkdir(const char* path) {
+    char buf[1024];
+    size_t n = strlen(path), i;
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, path, n);
+    buf[n] = 0;
+    for (i = 1; i < n; i++) {
+        if (buf[i] == '/' || buf[i] == '\\') {
+            char keep = buf[i];
+            buf[i] = 0;
+            _mkdir(buf);
+            buf[i] = keep;
+        }
+    }
+    _mkdir(buf);
+}
+
+/* `--frames N`, `--shot DIR`, `--every M`, read off the command line the binary was given.
+   The interpreter takes them as `karat run` flags; a binary has only its own argv, which is
+   the one difference `12 § 8.23` writes down. */
+static int64_t krt_ui_opts(int64_t* frames, const char** shot, int64_t* every) {
+    int64_t i, n = krt_args_v.n;
+    *frames = -1; *shot = NULL; *every = 1;
+    for (i = 0; i + 1 < n; i++) {
+        const char* a = ((const char* const*)krt_args_v.p)[i];
+        const char* b = ((const char* const*)krt_args_v.p)[i + 1];
+        if (strcmp(a, "--frames") == 0) { *frames = krt_parse_i64(b); i++; }
+        else if (strcmp(a, "--shot") == 0) { *shot = b; i++; }
+        else if (strcmp(a, "--every") == 0) { *every = krt_parse_i64(b); i++; }
+    }
+    if (*every < 1) *every = 1;
+    return 0;
+}
+
+static void krt_shot_frame(krt_surf* s, const char* dir, int64_t f) {
+    unsigned char* rgb = (unsigned char*)malloc((size_t)(s->w * s->h * 3));
+    if (!rgb) krt_fatal("out of memory");
+    int64_t i, n = s->w * s->h;
+    for (i = 0; i < n; i++) {
+        uint32_t v = s->px[i];
+        rgb[i * 3 + 0] = (unsigned char)((v >> 16) & 0xFF);
+        rgb[i * 3 + 1] = (unsigned char)((v >> 8) & 0xFF);
+        rgb[i * 3 + 2] = (unsigned char)(v & 0xFF);
+    }
+    char path[1200];
+    snprintf(path, sizeof path, "%s/frame_%04d.png", dir, (int)f);
+    char shown[1200];
+    size_t k;
+    for (k = 0; k < sizeof shown - 1 && path[k]; k++) shown[k] = path[k] == '\\' ? '/' : path[k];
+    shown[k] = 0;
+    krt_png(path, s->w, s->h, rgb);
+    printf("wrote %s\n", shown);
+    fflush(stdout);
+    free(rgb);
+}
+
+static krt_app* krt_app_new(krt_str title, int64_t w, int64_t h) {
+    krt_app* a = (krt_app*)calloc(1, sizeof(krt_app));
+    if (!a) krt_fatal("out of memory");
+    a->title = title; a->w = w; a->h = h; a->draw = NULL;
+    return a;
+}
+
+static void krt_app_on_draw(krt_app* a, void (*draw)(krt_canvas*)) { a->draw = draw; }
+
+static int64_t krt_app_run(krt_app* a) {
+    int64_t frames = -1, every = 1;
+    const char* shot = NULL;
+    krt_ui_opts(&frames, &shot, &every);
+    krt_canvas cv;
+    cv.frame = 0;
+    cv.fps = 60.0;
+    cv.s = krt_surf_new(a->w, a->h);
+
+    if (shot) {
+        int64_t total = frames < 0 ? 1 : frames;
+        int64_t f;
+        krt_mkdir(shot);
+        for (f = 0; f < total; f++) {
+            cv.frame = f;
+            cv.fps = 60.0;
+            krt_fill_all(cv.s, (krt_color){0, 0, 0});
+            if (a->draw) a->draw(&cv);
+            if (f % every == 0) krt_shot_frame(cv.s, shot, f);
+        }
+        krt_surf_free(cv.s);
+        return 0;
+    }
+
+    SetProcessDPIAware();
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = krt_wnd_proc;
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)(intptr_t)32512);
+    wc.lpszClassName = L"KaratWindow";
+    if (!RegisterClassExW(&wc)) { krt_surf_free(cv.s); krt_fatal("RegisterClassExW failed"); }
+    RECT wr;
+    wr.left = 0; wr.top = 0; wr.right = (LONG)a->w; wr.bottom = (LONG)a->h;
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, 0);
+    WCHAR title[1024];
+    krt_utf16(a->title, title, 1023);
+    HWND hwnd = CreateWindowExW(0, L"KaratWindow", title, WS_OVERLAPPEDWINDOW, 120, 90,
+                                wr.right - wr.left, wr.bottom - wr.top,
+                                NULL, NULL, NULL, NULL);
+    if (!hwnd) { krt_surf_free(cv.s); krt_fatal("CreateWindowExW failed (is there an interactive desktop?)"); }
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    SetForegroundWindow(hwnd);
+
+    LARGE_INTEGER freq, last;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    int64_t done = 0;
+    while (1) {
+        MSG msg;
+        int quit = 0;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { quit = 1; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (quit) break;
+        krt_fill_all(cv.s, (krt_color){0, 0, 0});
+        if (a->draw) a->draw(&cv);
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            BitBlt(dc, 0, 0, (int)a->w, (int)a->h, cv.s->dc, 0, 0, SRCCOPY);
+            ReleaseDC(hwnd, dc);
+        }
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        double dt = (double)(now.QuadPart - last.QuadPart) / (double)freq.QuadPart;
+        if (dt > 0.0) cv.fps = cv.fps * 0.88 + (1.0 / dt) * 0.12;
+        last = now;
+        cv.frame++;
+        done++;
+        if (frames >= 0 && done >= frames) break;
+        Sleep(14);
+    }
+    DestroyWindow(hwnd);
+    krt_surf_free(cv.s);
+    return 0;
+}
+
+#else  /* not Windows: the same honest sentence `ui.rs` gives */
+
+typedef struct { int64_t r, g, b; } krt_color;
+typedef struct { int64_t x, y, w, h; } krt_rect;
+typedef struct krt_canvas { int64_t frame; double fps; } krt_canvas;
+typedef struct krt_app { krt_str title; int64_t w, h; } krt_app;
+
+static krt_app* krt_app_new(krt_str title, int64_t w, int64_t h) {
+    (void)title; (void)w; (void)h;
+    krt_fatal("the window host is Windows-only in v0.2; use `--shot` on a host with GDI");
+    return NULL;
+}
+static void krt_app_on_draw(krt_app* a, void (*draw)(krt_canvas*)) { (void)a; (void)draw; }
+static int64_t krt_app_run(krt_app* a) { (void)a; return 0; }
+
+#endif /* _WIN32 */
+#endif /* KRT_UI */
 "#;

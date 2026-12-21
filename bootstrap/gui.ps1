@@ -1,0 +1,131 @@
+# language: PowerShell
+# Gate 14: the window — a binary `karat build` produced draws the same pixels the evaluator draws.
+#
+# `docs/12 § 8.23` lowers the `ui` crate: `App::new`, `on_draw`, the canvas methods, the GDI host
+# and the PNG writer are C now, so a crate that draws is a crate the `c` backend accepts. This
+# gate is what says the two engines agree, and it compares the strongest thing available — the
+# files, byte for byte:
+#
+#   1. `karat build examples/gui-demo`, then the binary with `--frames 6 --shot <a> --every 2`.
+#   2. `karat run examples/gui-demo` with the same flags into `<b>`.
+#   3. Every `frame_*.png` in `<a>` is byte-identical to the one in `<b>`, and both sides printed
+#      the same `wrote …` lines with the directory masked.
+#   4. The same two engines over `examples/raytracer` in its window mode, which is the largest
+#      `ui` program in the repository (97,200 rays, a captured closure, 240×135).
+#   5. A binary with `--frames` and no `--shot` renders offscreen and exits 0, which is the path a
+#      machine without a desktop takes.
+#
+# A window is not opened here: the gate must run on a machine with no visible desktop. Opening one
+# is a manual check (`README`, "a real window"), and the pixels are the same code either way.
+#
+# Usage: pwsh bootstrap/gui.ps1
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$karat = Join-Path $root 'tools/karat/target/release/karat.exe'
+$cc = Get-Command cc -ErrorAction SilentlyContinue
+
+$bad = 0
+function Say($ok, $msg) {
+    if ($ok) { Write-Host "  ok   $msg" } else { Write-Host "  FAIL $msg"; $script:bad++ }
+}
+
+if (-not (Test-Path $karat)) { Write-Host "gui: no karat at $karat"; exit 1 }
+if ($null -eq $cc) { Write-Host "gui: no cc on PATH"; exit 1 }
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ("karat-gui-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# The whole point of the gate: two runs, two directories, and the bytes either agree or they do
+# not. `[IO.File]::ReadAllBytes` and `SequenceEqual`, because `Get-FileHash` was refused by the
+# virus scanner on this development box and this is the same question without it.
+function Same-Bytes($a, $b) {
+    $x = [IO.File]::ReadAllBytes($a)
+    $y = [IO.File]::ReadAllBytes($b)
+    if ($x.Length -ne $y.Length) { return $false }
+    [Linq.Enumerable]::SequenceEqual($x, $y)
+}
+
+function Mask($s) { [regex]::Replace($s, '[A-Za-z]:[\\/][^\r\n]*', '<dir>') }
+
+$checks = 0
+
+Write-Host "== 1. gui-demo: build, then 6 frames every 2 into a directory"
+$crate = Join-Path $root 'examples/gui-demo'
+$log = Join-Path $work 'gui-demo.build.log'
+& $karat build $crate *> $log
+Say ($LASTEXITCODE -eq 0) "karat build gui-demo$(if ($LASTEXITCODE -ne 0) { ' — ' + ((Get-Content $log | Select-String 'error' | Select-Object -First 1)) })"
+$checks += 1
+$exe = Join-Path $crate 'target/c/gui-demo.exe'
+
+$mine = Join-Path $work 'mine'
+$theirs = Join-Path $work 'theirs'
+$p = Start-Process -FilePath $exe -ArgumentList @('--frames', '6', '--shot', $mine, '--every', '2') `
+    -RedirectStandardOutput (Join-Path $work 'mine.txt') -RedirectStandardError (Join-Path $work 'mine.err') -NoNewWindow -PassThru
+$p.WaitForExit()
+$codeMine = $p.ExitCode
+Say ($codeMine -eq 0) "the binary drew 6 frames and exited 0$(if ($codeMine -ne 0) { " (exit $codeMine)" })"
+$checks += 1
+
+$p = Start-Process -FilePath $karat -ArgumentList @('run', $crate, '--frames', '6', '--shot', $theirs, '--every', '2') `
+    -RedirectStandardOutput (Join-Path $work 'theirs.txt') -RedirectStandardError (Join-Path $work 'theirs.err') -NoNewWindow -PassThru
+$p.WaitForExit()
+Say ($p.ExitCode -eq 0) "the evaluator drew 6 frames and exited 0"
+$checks += 1
+
+Write-Host "== 2. the same frames, byte for byte"
+$minePngs = @(Get-ChildItem $mine -Filter 'frame_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+$theirsPngs = @(Get-ChildItem $theirs -Filter 'frame_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+Say ($minePngs.Count -eq 3 -and $theirsPngs.Count -eq 3) "3 frames each (every 2 of 6)"
+$checks += 1
+if ($minePngs.Count -eq 3 -and $theirsPngs.Count -eq 3) {
+    $same = 0
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($minePngs[$i].Name -ne $theirsPngs[$i].Name) { break }
+        if (Same-Bytes $minePngs[$i].FullName $theirsPngs[$i].FullName) { $same++ }
+    }
+    Say ($same -eq 3) "3/3 frames identical — $(($minePngs[0].Length)) bytes, PNG stored-deflate (`png.rs` § 3)"
+    $checks += 1
+}
+
+$mineSaid = Mask ([IO.File]::ReadAllText((Join-Path $work 'mine.txt')))
+$theirsSaid = Mask ([IO.File]::ReadAllText((Join-Path $work 'theirs.txt')))
+Say ($mineSaid -ceq $theirsSaid) "the same 'wrote …' lines, $(($theirsSaid -split "`n").Count) of them"
+$checks += 1
+
+Write-Host "== 3. raytracer in window mode: 240x135, 3 bounces, two engines"
+$crate = Join-Path $root 'examples/raytracer'
+$log = Join-Path $work 'raytracer.build.log'
+& $karat build $crate *> $log
+Say ($LASTEXITCODE -eq 0) "karat build raytracer$(if ($LASTEXITCODE -ne 0) { ' — ' + ((Get-Content $log | Select-String 'error' | Select-Object -First 1)) })"
+$checks += 1
+$exe = Join-Path $crate 'target/c/raytracer.exe'
+if ($LASTEXITCODE -eq 0 -or (Test-Path $exe)) {
+    $a = Join-Path $work 'rt-mine.ppm'
+    $b = Join-Path $work 'rt-theirs.ppm'
+    $p = Start-Process -FilePath $exe -ArgumentList @('240', '135', '3', 'ppm') -RedirectStandardOutput $a `
+        -RedirectStandardError (Join-Path $work 'rt-mine.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    Say ($p.ExitCode -eq 0) "the binary traced 97,200 rays and exited 0"
+    $checks += 1
+    $p = Start-Process -FilePath $karat -ArgumentList @('run', $crate, '--', '240', '135', '3', 'ppm') -RedirectStandardOutput $b `
+        -RedirectStandardError (Join-Path $work 'rt-theirs.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    Say (Same-Bytes $a $b) "the same $(if (Test-Path $a) { (Get-Item $a).Length } else { 0 }) bytes of P3"
+    $checks += 1
+}
+
+Write-Host "== 4. offscreen: --frames with no --shot opens no window and exits 0"
+$p = Start-Process -FilePath (Join-Path $root 'examples/gui-demo/target/c/gui-demo.exe') -ArgumentList @('--frames', '3') `
+    -RedirectStandardOutput (Join-Path $work 'offscreen.txt') -RedirectStandardError (Join-Path $work 'offscreen.err') -NoNewWindow -PassThru
+$p.WaitForExit()
+Say ($p.ExitCode -eq 0) "3 frames offscreen, exit 0"
+$checks += 1
+
+Write-Host ""
+if ($bad -eq 0) {
+    Write-Host "gui: $checks/$checks — a compiled binary and the evaluator drew the same bytes"
+    exit 0
+}
+Write-Host "gui: $bad failure(s) of $checks"
+exit 1

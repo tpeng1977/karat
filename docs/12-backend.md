@@ -144,9 +144,9 @@ header, so an empty array runs zero times instead of reading a null pointer.
   as constants. There is no varargs formatter and no run-time format parser in the output.
   `eprintln!` is the same sequence against `stderr` (`krt_put_*_f`), which was a bug until stage 3
   needed it: the first version sent the text to stdout and only the `\n` to stderr.
-- **No `main` → no exe.** A crate with no `fn main()` is refused (`E-0001`), and a `main` that
-  has a return type is refused too: a window needs the `ui` host, which is `karat run`'s
-  business (`11 § 2`).
+- **No `main` → no exe.** A crate with no `fn main()` is refused (`E-0001`), and a `main` whose
+  return type is neither nothing nor `Exit` is refused too: `main() -> Exit` is the shape a crate
+  that draws has, and the status it answers is the process status (`12 § 8.23`).
 
 ## 4. What is refused
 
@@ -156,9 +156,9 @@ backend fails loudly instead of emitting something that compiles and means somet
 | refused | why it is refused rather than approximated |
 |---|---|
 | traits, generics | monomorphisation, and the backend has no type variables |
-| closures | the one gap left by an engine difference: `karat run` captures by reference through the evaluator's environment, so a `c` closure needs a capture list, an environment struct and a specialised function per closure — a change with its own argument to write, not a lowering detail (§ 8.8) |
+| a closure outside the one `on_draw` argument | `on_draw` takes a closure with no captures, lowered as a function pointer plus file-scope slots (§ 8.23). Every other closure position would need an environment struct and an indirect-call ABI for a value the language does not have (a first-class function) — a change with its own argument to write, not a lowering detail (§ 8.8) |
 | a store of a non-`i64` element, or a store inside a `gpu_run` kernel | `a[i] = v` on an `i64` array *is* lowered (§ 8.7). Another element type would need the buffer laid out per type, and the device has no bounds check to fall back on, so a device store must be proved and is refused when it is not (§ 9) |
-| the `ui` module (`use ui::{…}`) | needs the Win32 host in `ui.rs`; `karat run` has it, a `c` build does not |
+| `App::size`, and a tuple anywhere else | a tuple has no layout here: it would need a struct per arity and `.0`/`.1` in the field rule (§ 8.8) |
 | `asm!(…)` and unknown macros | there is no lowering, and guessing one is how a compiler lies |
 | an expression whose type cannot be inferred | the emitted C must be types-first; guessing silently changes results |
 | `.pop`/`.clear` and the other mutating array methods | `push` *is* lowered (§ 8.21): it grows the buffer and withdraws the length proofs after it. `pop` and `clear` shrink, and a shrink changes the same premise in the other direction with no caller to re-check against (§ 8.7) |
@@ -822,13 +822,14 @@ engine it ran (`11 § 3`, `08 § Bands`). Plus the whole `examples/index` crate,
 ### 8.8 What the compiler still cannot do, and why each one is a line not a promise
 
 The question "is the compiler as strong as the interpreter" deserves a list rather than a claim.
-Three items, all refused **by name with a file and a line**, none of them silently approximated:
+What is left, all refused **by name with a file and a line**, none of them silently approximated:
 
 | `karat run` accepts | `karat build` says | what it would take |
 |---|---|---|
-| closures (`\|x: i64\| { … }` as a value) | `closures are not implemented by the `c` backend` | a capture list, an environment struct, and one specialised C function per closure. The evaluator captures *by reference* (`Rc<RefCell<…>>`), so the environment has to be a pointer to the outer frame's cells, not a copy — the argument is about aliasing, and it is the same argument § 8.7 defers |
+| a closure anywhere but the one `on_draw` argument | `this closure has no lowering: on_draw is the one place the c backend takes a closure` | a capture list for every closure, an environment struct per closure type, and an indirect-call ABI — § 8.23 does the `on_draw` half with file-scope slots, which is enough because there is exactly one callback and it lives as long as the process |
 | `.pop`/`.clear` | `` `pop` is not a method the `c` backend implements`` | a shrink rather than a growth: `push` proves the model by withdrawing the length proofs it invalidates (§ 8.21), and there is no equivalent move for a length that shrinks under a proof already made |
-| the `ui` module, `asm!`, effect handlers | one line each (`§ 4`) | a Win32 host in the binary, an assembler, a runtime for effects — none of them is a compiler question |
+| `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
+| `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
 any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
@@ -1579,6 +1580,80 @@ two engines that disagree about how many words a header has disagree about the h
 
 `http-demo` compiles now, and prints 33 lines that are `karat run`'s 33 lines — the request, the
 route, the status line, the header block, all of it.
+
+### 8.23 The window: a compiled binary that draws
+
+`gui-demo` and `raytracer` were the two crates the `c` backend refused at the crate level: their
+`main` returns `Exit`, their bodies name `Color`, `Rect`, `Canvas` and `App`, and the only thing
+that had ever executed them was the evaluator's window host (`11 § 4`). A capability that exists in
+one engine and not the other is not a capability, it is a difference — so the host is C now, and
+this section is what that cost.
+
+**The type map.** Five names in `vendor/ui` are the runtime's, not the crate's: `vendor/ui`
+declares them and spells no fields (`09 § 10`), so there is nothing to emit for them and the
+emitter has to know what each one is.
+
+| Karat | C | why |
+|---|---|---|
+| `Color` | `krt_color {r,g,b}` | three `i64`, by value, a compound literal |
+| `Rect` | `krt_rect {x,y,w,h}` | four `i64`, by value |
+| `Canvas` | `krt_canvas*` | a handle — a surface, a DC, a frame counter |
+| `App` | `krt_app*` | a handle — a title, a size, a draw callback |
+| `Exit` | `int64_t` | "the window closed" is a process status |
+
+A *borrow* of a handle is the handle: `&mut Canvas` is `krt_canvas*`, not `krt_canvas**`, because
+a canvas already is an address. That is the one place `Ty::Ref` does not add a level, and it is
+written down here because `8.7`'s index proof counts levels.
+
+**The four constructors** are compound literals or one allocation: `Color::rgb` and `Rect::new` are
+`((krt_color){…})`, `App::new` is `krt_app_new`, `Exit::Close()` is `0`. The canvas methods are one
+call each (`krt_canvas_fill`, `…_fill_rect`, `…_vgrad`, `…_round_rect`, `…_circle`, `…_ring`,
+`…_line`, `…_text`, `…_text_centered`, `…_text_at`), `line`'s sixth argument defaults to 1 exactly
+as it does in the evaluator, and `width`/`height`/`frame`/`fps`/`bounds` are reads.
+
+**`on_draw` is the one closure the backend takes.** In C a callback is a function pointer, so the
+closure becomes `static void krt_draw_N(krt_canvas* canvas)` and the call site becomes
+`krt_app_on_draw(app, krt_draw_N)`. It is emitted *beside* the crate — a C function definition
+cannot sit inside another function — with a prototype in the crate's own declaration list, and it
+is numbered in the order emission reaches the `on_draw` sites.
+
+What it captures is the interesting half. The frame that wrote the closure is gone by the second
+frame, so a captured name cannot be a pointer into it: everything the body reads from outside
+itself is copied into a file-scope slot at the call site, and the call becomes
+
+```c
+(krt_cap_1_img = img, krt_cap_1_w = w, krt_app_on_draw(app, krt_draw_1))
+```
+
+— a comma expression, because `on_draw` is written as a method call and not as a statement. The
+slots are declared *before* the bodies that read them (the header is spliced in at the point the
+bodies begin, once the walk has said what the slots are), the element type of a captured array is
+the one `push` taught the emitter (`8.21`), and a name that is a constant or a function is not a
+capture at all. `raytracer` is the crate this exists for: its `on_draw` reads `img`, `w` and
+`canvas_h`, and all three are arrays and numbers, not borrows.
+
+**`main() -> Exit`** is a shape, not a special case: `return (int)fn_main();`.
+
+**Two libraries.** A crate that draws links `-lgdi32` and `-luser32`, after the source file,
+because a linker reads its libraries left to right and keeps only the symbols it has already
+missed. Every other crate's command line is what it was.
+
+**The pixels.** `krt_surf` is a 32-bit top-down DIB and a memory DC; the drawing operations are the
+`Cmd` variants of `ui.rs`, in the same order, with the same arithmetic — `vgrad` interpolates in
+`float` and not `double` for the same reason `ui.rs` does, and the PNG writer is a port of `png.rs`
+(stored deflate, filter 0, CRC-32, Adler-32) because a byte-identical file is the only comparison
+that does not need a tolerance. `bootstrap/gui.ps1` is the gate: it builds `gui-demo`, asks both
+engines for 6 frames every 2, and requires the three `frame_*.png` files to be byte-identical —
+1,170,653 bytes each — then asks both engines for `raytracer` at 240×135×3 and requires the
+379,621 bytes of P3 to be identical too, and finally that a binary with `--frames` and no `--shot`
+renders offscreen and exits 0, which is the path a machine with no desktop takes.
+
+**What is still refused, by name.** A named function where a closure is expected (`on_draw` takes
+the closure written where it is used); a closure whose parameter list is not one `&mut Canvas`;
+`App::size`, which answers a tuple and a tuple has no layout here. `examples/gui-app` still does not
+build, and the reason is one construct: `(self.w, self.h)` — a tuple expression inside `vendor/ui`'s
+own `App::size` body, which the subset parser does not read. That is a front-end line, not a window
+one.
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

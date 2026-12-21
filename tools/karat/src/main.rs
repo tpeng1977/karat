@@ -662,14 +662,7 @@ fn cmd_build(paths: &[String], flags: &Flags) -> ExitCode {
     }
     let parse_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    if uses_ui {
-        eprintln!("error[E-0001]: `c` backend: this crate draws with `ui`, which needs the window host");
-        eprintln!("  help: `karat run {dir}` runs it a frame at a time; `karat build` covers the non-GUI subset (docs/12 § 4)",
-            dir = slash(dir));
-        return ExitCode::from(3);
-    }
-
-    let (c, stats) = match cgen::emit(&prog, &name) {
+    let (c, stats) = match cgen::emit(&prog, &name, uses_ui) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error[E-0001]: `c` backend: {}", e.msg);
@@ -720,7 +713,14 @@ fn cmd_build(paths: &[String], flags: &Flags) -> ExitCode {
     } else {
         cc_cmd.arg("-O2");
     }
-    let out = cc_cmd.arg("-o").arg(&exe).arg(&cpath).output();
+    cc_cmd.arg("-o").arg(&exe).arg(&cpath);
+    if uses_ui {
+        // The window host is GDI and the window itself is user32, so a crate that draws links
+        // two libraries no other crate names (`12 § 8.23`) — after the source file, because a
+        // linker reads its libraries left to right and only keeps symbols it has already missed.
+        cc_cmd.arg("-lgdi32").arg("-luser32");
+    }
+    let out = cc_cmd.output();
     let cc_ms = t1.elapsed().as_secs_f64() * 1000.0;
     let out = match out {
         Ok(o) => o,

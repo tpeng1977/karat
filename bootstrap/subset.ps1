@@ -50,22 +50,25 @@ $cases = @(
 # still measures them, on the engine that does accept them: `karat build` must produce a binary
 # whose stdout is `karat run`'s, line for line. A crate on this list is a promise with a date on
 # it, and its reason says what `karatc` would have to learn (`12 § 8.8`).
+#
+# `args` is what the demo needs to run; `mask` is a pattern for the lines the two engines are
+# allowed to disagree about, and every such entry names why it is allowed.
 $built = @(
-    @{ name = 'physics';   why = 'karatc has no element type for `[Body]`, so `bodies[i].m` would be read as an `i64` (`12 § 8.21`)' }
-    @{ name = 'http-demo'; why = 'karatc does not lower `str.split` yet (`12 § 8.22`)' }
+    @{ name = 'physics';   args = @();                  mask = $null;                          why = 'karatc has no element type for `[Body]`, so `bodies[i].m` would be read as an `i64` (`12 § 8.21`)' }
+    @{ name = 'http-demo'; args = @();                  mask = $null;                          why = 'karatc does not lower `str.split` yet (`12 § 8.22`)' }
+    @{ name = 'compute';   args = @();                  mask = $null;                          why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
+    @{ name = 'raytracer'; args = @('240','135','3','ppm'); mask = $null;                      why = 'karatc does not lower the `ui` capability at all (`12 § 8.23`)' }
+    @{ name = 'accel';     args = @();                  mask = '(?m)^device\s+.*$';            why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
 )
 
-# Crates this compiler refuses, and the reason a reader can check. Each reason names the construct
-# and the section of `docs/12` that explains why it is where it is.
+# Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
+# nonzero exit and a diagnostic, and it prints the tool's own first line — which is the only
+# honest statement of where the front end stops.
 $refused = @(
-    @{ name = 'raytracer';   why = '`Color` and `App` come from `vendor/ui`, which declares names and has no bodies (`09 § 10`)' }
-    @{ name = 'gui-demo';    why = '`Canvas::circle(..)`: the window host is the evaluator (`12 § 4`)' }
-    @{ name = 'accel';       why = '`par_run`/`gpu_run`: the device path emits unchecked arithmetic and has no interpreter to agree with (`12 § 9`)' }
-    @{ name = 'compute';     why = '`par_run`/`gpu_run`: same device path (`12 § 9`)' }
-    @{ name = 'hello-os';    why = '`vendor/core` declares the OS entry points and has no bodies (`09 § 10`)' }
-    @{ name = 'net-service'; why = '`vendor/net` declares the socket and has no bodies (`09 § 10`)' }
-    @{ name = 'gpu-kernel';  why = 'a `gpu_run` kernel is device code, not host code (`12 § 9`)' }
-    @{ name = 'gui-app';     why = '`vendor/ui` declares the widget tree and has no bodies (`09 § 10`)' }
+    @{ name = 'hello-os' }
+    @{ name = 'net-service' }
+    @{ name = 'gpu-kernel' }
+    @{ name = 'gui-app' }
 )
 
 $passed = 0
@@ -136,17 +139,23 @@ foreach ($b in $built) {
     $exe = Join-Path $crate "target/c/$name.exe"
     $mineOut = Join-Path $work "$name.cbuild.txt"
     $ranOut = Join-Path $work "$name.run2.txt"
-    $p = Start-Process -FilePath $exe -RedirectStandardOutput $mineOut `
+    $p = Start-Process -FilePath $exe -ArgumentList $b.args -RedirectStandardOutput $mineOut `
         -RedirectStandardError (Join-Path $work "$name.cbuild.err") -NoNewWindow -PassThru
     $p.WaitForExit()
     $codeMine = $p.ExitCode
-    $p = Start-Process -FilePath $karat -ArgumentList @('run', $crate) `
+    $p = Start-Process -FilePath $karat -ArgumentList (@('run', $crate, '--') + $b.args) `
         -RedirectStandardOutput $ranOut -RedirectStandardError (Join-Path $work "$name.run2.err") -NoNewWindow -PassThru
     $p.WaitForExit()
     $codeRun = $p.ExitCode
 
     $mine = [regex]::Replace([IO.File]::ReadAllText($mineOut), '\d+(\.\d+)? ms', '<ms>')
     $ran = [regex]::Replace([IO.File]::ReadAllText($ranOut), '\d+(\.\d+)? ms', '<ms>')
+    if ($b.mask) {
+        # One line the engines cannot share, and the reason is on the `$built` row: the device
+        # name is a property of the machine, and the interpreter has no device (`12 § 8.8`).
+        $mine = [regex]::Replace($mine, $b.mask, '<device>')
+        $ran = [regex]::Replace($ran, $b.mask, '<device>')
+    }
     Say ($codeMine -eq $codeRun) "${name}: same exit status ($codeMine)"
     Say ($mine -ceq $ran) "${name}: same stdout, $(($ran -split "`n").Count) lines"
     if ($mine -cne $ran) {
@@ -165,14 +174,15 @@ foreach ($b in $built) {
 }
 
 Write-Host ""
-Write-Host "== the crates this compiler refuses, and why"
+Write-Host "== the crates this compiler refuses, and why (the tool's own sentence)"
 foreach ($r in $refused) {
     $f = Join-Path $root "examples/$($r.name)/src/main.krt"
     if (-not (Test-Path $f)) { continue }
     $p = Start-Process -FilePath $karatc -ArgumentList @($f) -RedirectStandardOutput (Join-Path $work 'x.c') `
         -RedirectStandardError (Join-Path $work 'x.err') -NoNewWindow -PassThru
     $p.WaitForExit()
-    Say ($p.ExitCode -ne 0) "$($r.name) is refused — $($r.why)"
+    $said = (Get-Content (Join-Path $work 'x.err') -ErrorAction SilentlyContinue | Select-Object -First 1)
+    Say ($p.ExitCode -ne 0 -and "$said".Length -gt 0) "$($r.name) is refused — $said"
 }
 
 Write-Host ""

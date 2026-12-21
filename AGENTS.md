@@ -93,7 +93,12 @@ bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtur
                        refused twice
 bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
 bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
-bootstrap/census.ps1   the statement diff: 260 functions, 3,234 statements, 0 mismatches
+bootstrap/census.ps1   the statement diff: 450 functions, 7,238 statements, 0 mismatches
+bootstrap/subset.ps1   what the Karat-written compilers accept, and what they refuse in their own
+                       words: karatc on its own source twice, five crates through `karat build`,
+                       four refused with the compiler's first line quoted verbatim
+bootstrap/gui.ps1      the fourteenth gate: a compiled binary that draws — gui-demo's PNGs and
+                       raytracer's PPM byte-identical between `karat build` and `karat run`
 tests/                 negative-path fixtures: crates that must fail, with expected codes and lines
 tests/native.ps1       the eighth gate: for every crate under tests/native, interpreter == machine
                        code == reviewed expectation, on stdout, stderr and exit status
@@ -184,7 +189,7 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All thirteen gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All fourteen gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/` and `bootstrap/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `tests/agree.ps1` must report 0 failures, because it is the only check that runs the *two builds of
 the same compiler* over inputs that are not that compiler's own source — same exit status, same
@@ -682,3 +687,37 @@ the `c` backend and identical to `karat run` (`physics`, `http-demo`), and 8 ref
 is 3,316 lines and 104 functions; `bootstrap/karatn` is 4,860 lines and 148 functions. The runtime
 header a C route compiles against is generated (`build --emit-runtime`) and is now 41,549 B; a gate
 fails if it drifts.
+## Baseline, re-measured 2026-12-21, after a compiled binary learned to draw
+
+`ui` is lowered by the `c` backend (`12 § 8.23`), so the two crates whose whole product is a picture
+now compile: `examples/gui-demo` and `examples/raytracer`. Their binaries produce the same bytes as
+`karat run` — 1,170,653 B per PNG frame, 379,621 B of P3 — and the fourteenth gate
+(`bootstrap/gui.ps1`, **10/10**) is what compares them, with `[Linq.Enumerable]::SequenceEqual`,
+because `Get-FileHash` is blocked by Defender on this box.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 446
+functions / 253 goals**; `bootstrap/diff.ps1` reports **44 files / 82,476 tokens / 0 mismatches**;
+`bootstrap/shape.ps1` **44 files / 633 items / 0**; `bootstrap/census.ps1` **44 files / 450
+functions / 7,238 statements / 0**; `bootstrap/selfhost.ps1` the C fixpoint at **118,097 B**
+(FNV-1a `9B04E316039B9192`) and 4/4; `bootstrap/ladder.ps1` **6/6** (`karatc` as machine code
+217,600 B, its C for `karatn` 163,148 B); `bootstrap/karatn.ps1` **52/52**; `tests/native.ps1`
+**23/23** over 309,760 B of image; `tests/agree.ps1` 19 checks / 0 failures; `tests/run.ps1` 6/6;
+`bootstrap/subset.ps1` **2/2 karatc, 5/5 `karat build`, 4 refused**; `tests/proofs.ps1 -Fuzz 30`
+**10 crates / 112 comparisons / 0 failures** — the ten include the two drawing crates, and the two
+of them are the reason section A grew a rule: a drawing crate must not open a window inside a gate.
+`--frames` does not make a window offscreen; `--shot` does (`ui.rs` branches on `shot_dir` first).
+So `gui-demo` renders three frames into one directory from both engines and their `wrote …` lines
+must match, and `raytracer` prints `96 54 1 ppm` from both — 60,687 characters of image, compared
+rather than assumed. A gate that passed `--frames` on the command line instead opened a real window
+and blocked until the process was killed.
+
+`gui-demo`'s build reports `5 proved / 12 kept · index 0/0/0`; `raytracer`'s `14 proved / 12 kept ·
+index 0 proved, 7 kept, 0 assumed`, and both binaries are 288 KB. `karatc` still refuses four
+crates by name — `hello-os` (`Port::COM1` in an argument position), `net-service` (`b"GET"`),
+`gpu-kernel` (`vec![x; n]`), `gui-app` (a tuple return) — and `bootstrap/subset.ps1` now quotes the
+compiler's own first line for each instead of paraphrasing it.
+
+`tools/karat` is **15,094 lines / 11 files / 0 dependencies**: `cgen.rs` 5,552 (the window host,
+the canvas methods, the closure-to-function-pointer rule and the PNG writer are C text in it),
+`native.rs` 3,210, `interp.rs` 1,605, `main.rs` 1,332, `parse.rs` 1,179, `scan.rs` 565,
+`manifest.rs` 394, `report.rs` 228, `lex.rs` 262, `png.rs` 92.

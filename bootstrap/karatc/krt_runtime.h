@@ -1030,4 +1030,550 @@ static void krt_buf_f64(krt_buf* b, double v, int64_t width, int64_t align, int6
 
 static krt_str krt_buf_take(krt_buf* b) { return b->p; }
 
+#ifdef KRT_UI
+/* ---- the window host: a display list in, a window or a PNG out ---- */
+#if defined(_WIN32)
+#include <windows.h>
+#include <direct.h>
+
+typedef struct { int64_t r, g, b; } krt_color;
+typedef struct { int64_t x, y, w, h; } krt_rect;
+
+typedef struct krt_surf {
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old;
+    uint32_t* px;
+    int64_t w, h;
+    HFONT font;
+    int64_t font_px, font_wt;
+    HBRUSH brush;
+    uint32_t brush_key;
+    int brush_set;
+    HPEN pen;
+    uint32_t pen_key;
+    int64_t pen_w;
+    int pen_set;
+} krt_surf;
+
+typedef struct krt_canvas {
+    krt_surf* s;
+    int64_t frame;
+    double fps;
+} krt_canvas;
+
+typedef struct krt_app {
+    krt_str title;
+    int64_t w, h;
+    void (*draw)(krt_canvas*);
+} krt_app;
+
+static krt_surf* krt_surf_new(int64_t w, int64_t h) {
+    HDC screen = GetDC(NULL);
+    if (!screen) krt_fatal("no screen: GDI has no device context");
+    HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = (LONG)w;
+    bi.bmiHeader.biHeight = (LONG)(-h);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    bi.bmiHeader.biSizeImage = (DWORD)(w * h * 4);
+    void* bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) { ReleaseDC(NULL, screen); krt_fatal("CreateDIBSection failed"); }
+    HGDIOBJ old = SelectObject(dc, bmp);
+    ReleaseDC(NULL, screen);
+    krt_surf* s = (krt_surf*)calloc(1, sizeof(krt_surf));
+    if (!s) krt_fatal("out of memory");
+    s->dc = dc; s->bmp = bmp; s->old = old; s->px = (uint32_t*)bits; s->w = w; s->h = h;
+    s->font_px = -1; s->font_wt = -1;
+    return s;
+}
+
+static void krt_surf_free(krt_surf* s) {
+    if (!s) return;
+    if (s->font) DeleteObject(s->font);
+    if (s->brush_set) DeleteObject(s->brush);
+    if (s->pen_set) DeleteObject(s->pen);
+    SelectObject(s->dc, s->old);
+    DeleteObject(s->bmp);
+    DeleteDC(s->dc);
+    free(s);
+}
+
+static uint32_t krt_rgb(krt_color c) {
+    return (uint32_t)(c.r & 0xFF) | ((uint32_t)(c.g & 0xFF) << 8) | ((uint32_t)(c.b & 0xFF) << 16);
+}
+
+static void krt_fill_all(krt_surf* s, krt_color c) {
+    uint32_t v = 0xFF000000u | ((uint32_t)(c.r & 0xFF) << 16) | ((uint32_t)(c.g & 0xFF) << 8) | (uint32_t)(c.b & 0xFF);
+    int64_t n = s->w * s->h, i;
+    for (i = 0; i < n; i++) s->px[i] = v;
+}
+
+static void krt_fill_rect(krt_surf* s, krt_rect r, krt_color c) {
+    int64_t x0 = r.x < 0 ? 0 : r.x;
+    int64_t y0 = r.y < 0 ? 0 : r.y;
+    int64_t x1 = r.x + r.w < s->w ? r.x + r.w : s->w;
+    int64_t y1 = r.y + r.h < s->h ? r.y + r.h : s->h;
+    uint32_t v = 0xFF000000u | ((uint32_t)(c.r & 0xFF) << 16) | ((uint32_t)(c.g & 0xFF) << 8) | (uint32_t)(c.b & 0xFF);
+    int64_t y, x;
+    for (y = y0; y < y1; y++) {
+        uint32_t* row = s->px + y * s->w;
+        for (x = x0; x < x1; x++) row[x] = v;
+    }
+}
+
+/* The gradient is `f32` arithmetic on both sides, in this order, because the pixels are
+   compared byte for byte: `12 § 8.23` says the rounding is part of the contract. */
+static void krt_vgrad(krt_surf* s, krt_rect r, krt_color top, krt_color bottom) {
+    int64_t y0 = r.y < 0 ? 0 : r.y;
+    int64_t y1 = r.y + r.h < s->h ? r.y + r.h : s->h;
+    float span = (float)((r.h - 1) < 1 ? 1 : (r.h - 1));
+    int64_t y;
+    for (y = y0; y < y1; y++) {
+        float t = (float)(y - r.y) / span;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        krt_color c;
+        c.r = (uint8_t)((float)top.r + ((float)bottom.r - (float)top.r) * t);
+        c.g = (uint8_t)((float)top.g + ((float)bottom.g - (float)top.g) * t);
+        c.b = (uint8_t)((float)top.b + ((float)bottom.b - (float)top.b) * t);
+        krt_rect one;
+        one.x = r.x; one.y = y; one.w = r.w; one.h = 1;
+        krt_fill_rect(s, one, c);
+    }
+}
+
+static HBRUSH krt_brush(krt_surf* s, krt_color c) {
+    uint32_t k = krt_rgb(c);
+    if (s->brush_set && s->brush_key == k) return s->brush;
+    HBRUSH b = CreateSolidBrush((COLORREF)k);
+    s->brush = b; s->brush_key = k; s->brush_set = 1;
+    return b;
+}
+
+static HPEN krt_pen(krt_surf* s, krt_color c, int64_t w) {
+    uint32_t k = krt_rgb(c);
+    if (w < 1) w = 1;
+    if (s->pen_set && s->pen_key == k && s->pen_w == w) return s->pen;
+    HPEN p = CreatePen(PS_SOLID, (int)w, (COLORREF)k);
+    s->pen = p; s->pen_key = k; s->pen_w = w; s->pen_set = 1;
+    return p;
+}
+
+static HFONT krt_font(krt_surf* s, int64_t size) {
+    int64_t px = size * 4 / 3;
+    if (px < 8) px = 8;
+    int64_t weight = size >= 26 ? 600 : 400;
+    if (s->font && s->font_px == px && s->font_wt == weight) return s->font;
+    if (s->font) DeleteObject(s->font);
+    s->font = CreateFontW((int)(-px), 0, 0, 0, (int)weight, 0, 0, 0, 1, 5, 0, 4, 0, L"Segoe UI");
+    s->font_px = px; s->font_wt = weight;
+    return s->font;
+}
+
+/* `str` is UTF-8 and GDI wants UTF-16, so the one place the language's text meets the
+   platform's is this function. It is also the only place a `·` in a demo title is decoded. */
+static int krt_utf16(const char* s, WCHAR* out, int cap) {
+    const unsigned char* p = (const unsigned char*)s;
+    int n = 0;
+    while (p && *p) {
+        unsigned cp = *p;
+        if (cp < 0x80) { p += 1; }
+        else if ((cp & 0xE0) == 0xC0) { cp = ((cp & 0x1Fu) << 6) | (p[1] & 0x3Fu); p += 2; }
+        else if ((cp & 0xF0) == 0xE0) { cp = ((cp & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu); p += 3; }
+        else { cp = ((cp & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu); p += 4; }
+        if (cp < 0x10000u) {
+            if (n < cap) out[n] = (WCHAR)cp;
+            n++;
+        } else {
+            cp -= 0x10000u;
+            if (n < cap) out[n] = (WCHAR)(0xD800u + (cp >> 10));
+            n++;
+            if (n < cap) out[n] = (WCHAR)(0xDC00u + (cp & 0x3FFu));
+            n++;
+        }
+    }
+    if (n < cap) out[n] = 0;
+    return n;
+}
+
+static void krt_draw_text(krt_surf* s, krt_rect r, krt_str text, int64_t size, krt_color c, int centered) {
+    WCHAR w[1024];
+    int n = krt_utf16(text, w, 1023);
+    HFONT f = krt_font(s, size);
+    HGDIOBJ oldf = SelectObject(s->dc, f);
+    SetTextColor(s->dc, (COLORREF)krt_rgb(c));
+    SetBkMode(s->dc, TRANSPARENT);
+    SetTextAlign(s->dc, 0);
+    SIZE sz;
+    sz.cx = 0; sz.cy = 0;
+    GetTextExtentPoint32W(s->dc, w, n, &sz);
+    int64_t x = centered ? r.x + (r.w - sz.cx) / 2 : r.x;
+    int64_t y = r.h > 0 ? r.y + (r.h - sz.cy) / 2 : r.y;
+    TextOutW(s->dc, (int)x, (int)y, w, n);
+    SelectObject(s->dc, oldf);
+}
+
+/* ---- canvas: the methods the language calls, one function each ---- */
+
+static int64_t krt_canvas_width(krt_canvas* c) { return c->s->w; }
+static int64_t krt_canvas_height(krt_canvas* c) { return c->s->h; }
+static int64_t krt_canvas_frame(krt_canvas* c) { return c->frame; }
+static double krt_canvas_fps(krt_canvas* c) { return c->fps; }
+
+static krt_rect krt_canvas_bounds(krt_canvas* c) {
+    krt_rect r;
+    r.x = 0; r.y = 0; r.w = c->s->w; r.h = c->s->h;
+    return r;
+}
+
+static void krt_canvas_fill(krt_canvas* c, krt_color col) { krt_fill_all(c->s, col); }
+static void krt_canvas_fill_rect(krt_canvas* c, krt_rect r, krt_color col) { krt_fill_rect(c->s, r, col); }
+static void krt_canvas_vgrad(krt_canvas* c, krt_rect r, krt_color a, krt_color b) { krt_vgrad(c->s, r, a, b); }
+
+static void krt_canvas_round_rect(krt_canvas* c, krt_rect r, int64_t radius, krt_color col) {
+    krt_surf* s = c->s;
+    HBRUSH b = krt_brush(s, col);
+    HGDIOBJ oldb = SelectObject(s->dc, b);
+    HGDIOBJ oldp = SelectObject(s->dc, GetStockObject(NULL_PEN));
+    int64_t rr = radius < 0 ? 0 : radius;
+    RoundRect(s->dc, (int)r.x, (int)r.y, (int)(r.x + r.w), (int)(r.y + r.h), (int)(rr * 2), (int)(rr * 2));
+    SelectObject(s->dc, oldp);
+    SelectObject(s->dc, oldb);
+}
+
+static void krt_canvas_circle(krt_canvas* c, int64_t x, int64_t y, int64_t r, krt_color col) {
+    krt_surf* s = c->s;
+    HBRUSH b = krt_brush(s, col);
+    HGDIOBJ oldb = SelectObject(s->dc, b);
+    HGDIOBJ oldp = SelectObject(s->dc, GetStockObject(NULL_PEN));
+    int64_t rad = r < 1 ? 1 : r;
+    Ellipse(s->dc, (int)(x - rad), (int)(y - rad), (int)(x + rad), (int)(y + rad));
+    SelectObject(s->dc, oldp);
+    SelectObject(s->dc, oldb);
+}
+
+static void krt_canvas_ring(krt_canvas* c, int64_t x, int64_t y, int64_t r, int64_t w, krt_color col) {
+    krt_surf* s = c->s;
+    HPEN p = krt_pen(s, col, w);
+    HGDIOBJ oldp = SelectObject(s->dc, p);
+    HGDIOBJ oldb = SelectObject(s->dc, GetStockObject(NULL_BRUSH));
+    Ellipse(s->dc, (int)(x - r), (int)(y - r), (int)(x + r), (int)(y + r));
+    SelectObject(s->dc, oldb);
+    SelectObject(s->dc, oldp);
+}
+
+static void krt_canvas_line(krt_canvas* c, int64_t x1, int64_t y1, int64_t x2, int64_t y2, krt_color col, int64_t w) {
+    krt_surf* s = c->s;
+    HPEN p = krt_pen(s, col, w);
+    HGDIOBJ oldp = SelectObject(s->dc, p);
+    MoveToEx(s->dc, (int)x1, (int)y1, NULL);
+    LineTo(s->dc, (int)x2, (int)y2);
+    SelectObject(s->dc, oldp);
+}
+
+static void krt_canvas_text(krt_canvas* c, krt_rect r, krt_str t, int64_t size, krt_color col) {
+    krt_draw_text(c->s, r, t, size, col, 0);
+}
+static void krt_canvas_text_centered(krt_canvas* c, krt_rect r, krt_str t, int64_t size, krt_color col) {
+    krt_draw_text(c->s, r, t, size, col, 1);
+}
+static void krt_canvas_text_at(krt_canvas* c, int64_t x, int64_t y, krt_str t, int64_t size, krt_color col) {
+    krt_rect r;
+    r.x = x; r.y = y; r.w = 0; r.h = 0;
+    krt_draw_text(c->s, r, t, size, col, 0);
+}
+
+/* ---- PNG: CRC-32, Adler-32 and stored deflate, the same writer as `png.rs` ----
+   The bytes are compared, not the picture, so this is a port and not a reimplementation. */
+static uint32_t krt_crc32(const unsigned char* d, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    size_t i;
+    int k;
+    for (i = 0; i < n; i++) {
+        c ^= d[i];
+        for (k = 0; k < 8; k++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+static uint32_t krt_adler32(const unsigned char* d, size_t n) {
+    uint32_t a = 1, b = 0;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        a = (a + d[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+static void krt_be32(unsigned char* p, uint32_t v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+static void krt_png(const char* path, int64_t w, int64_t h, const unsigned char* rgb) {
+    size_t rawlen = (size_t)(w * h * 3 + h);
+    unsigned char* raw = (unsigned char*)malloc(rawlen ? rawlen : 1);
+    if (!raw) krt_fatal("out of memory");
+    size_t o = 0;
+    int64_t y;
+    for (y = 0; y < h; y++) {
+        raw[o++] = 0;
+        memcpy(raw + o, rgb + (size_t)(y * w * 3), (size_t)(w * 3));
+        o += (size_t)(w * 3);
+    }
+    size_t zcap = rawlen + rawlen / 65535 * 5 + 16;
+    unsigned char* z = (unsigned char*)malloc(zcap);
+    if (!z) krt_fatal("out of memory");
+    size_t zn = 0, i = 0;
+    z[zn++] = 0x78; z[zn++] = 0x01;
+    if (rawlen == 0) {
+        z[zn++] = 0x01; z[zn++] = 0x00; z[zn++] = 0x00; z[zn++] = 0xFF; z[zn++] = 0xFF;
+    }
+    while (i < rawlen) {
+        size_t n = rawlen - i < 65535 ? rawlen - i : 65535;
+        int last = (i + n == rawlen);
+        uint16_t nn = (uint16_t)n, inv = (uint16_t)(~nn);
+        z[zn++] = (unsigned char)(last ? 1 : 0);
+        z[zn++] = (unsigned char)(nn & 0xFF); z[zn++] = (unsigned char)(nn >> 8);
+        z[zn++] = (unsigned char)(inv & 0xFF); z[zn++] = (unsigned char)(inv >> 8);
+        memcpy(z + zn, raw + i, n);
+        zn += n;
+        i += n;
+    }
+    krt_be32(z + zn, krt_adler32(raw, rawlen));
+    zn += 4;
+
+    FILE* f = fopen(path, "wb");
+    if (!f) { free(raw); free(z); krt_fatal("cannot write the PNG frame"); }
+    static const unsigned char sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    fwrite(sig, 1, 8, f);
+    unsigned char ihdr[13];
+    krt_be32(ihdr, (uint32_t)w);
+    krt_be32(ihdr + 4, (uint32_t)h);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    unsigned char len[4];
+    unsigned char crcbuf[4];
+    krt_be32(len, 13);
+    fwrite(len, 1, 4, f);
+    fwrite("IHDR", 1, 4, f);
+    fwrite(ihdr, 1, 13, f);
+    {
+        unsigned char* tmp = (unsigned char*)malloc(17);
+        memcpy(tmp, "IHDR", 4);
+        memcpy(tmp + 4, ihdr, 13);
+        krt_be32(crcbuf, krt_crc32(tmp, 17));
+        free(tmp);
+    }
+    fwrite(crcbuf, 1, 4, f);
+    krt_be32(len, (uint32_t)zn);
+    fwrite(len, 1, 4, f);
+    fwrite("IDAT", 1, 4, f);
+    fwrite(z, 1, zn, f);
+    {
+        unsigned char* tmp = (unsigned char*)malloc(zn + 4);
+        memcpy(tmp, "IDAT", 4);
+        memcpy(tmp + 4, z, zn);
+        krt_be32(crcbuf, krt_crc32(tmp, zn + 4));
+        free(tmp);
+    }
+    fwrite(crcbuf, 1, 4, f);
+    krt_be32(len, 0);
+    fwrite(len, 1, 4, f);
+    fwrite("IEND", 1, 4, f);
+    krt_be32(crcbuf, krt_crc32((const unsigned char*)"IEND", 4));
+    fwrite(crcbuf, 1, 4, f);
+    fclose(f);
+    free(raw);
+    free(z);
+}
+
+/* ---- the frame loop: the same one `ui.rs` runs ---- */
+
+static LRESULT CALLBACK krt_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default: return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static void krt_mkdir(const char* path) {
+    char buf[1024];
+    size_t n = strlen(path), i;
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, path, n);
+    buf[n] = 0;
+    for (i = 1; i < n; i++) {
+        if (buf[i] == '/' || buf[i] == '\\') {
+            char keep = buf[i];
+            buf[i] = 0;
+            _mkdir(buf);
+            buf[i] = keep;
+        }
+    }
+    _mkdir(buf);
+}
+
+/* `--frames N`, `--shot DIR`, `--every M`, read off the command line the binary was given.
+   The interpreter takes them as `karat run` flags; a binary has only its own argv, which is
+   the one difference `12 § 8.23` writes down. */
+static int64_t krt_ui_opts(int64_t* frames, const char** shot, int64_t* every) {
+    int64_t i, n = krt_args_v.n;
+    *frames = -1; *shot = NULL; *every = 1;
+    for (i = 0; i + 1 < n; i++) {
+        const char* a = ((const char* const*)krt_args_v.p)[i];
+        const char* b = ((const char* const*)krt_args_v.p)[i + 1];
+        if (strcmp(a, "--frames") == 0) { *frames = krt_parse_i64(b); i++; }
+        else if (strcmp(a, "--shot") == 0) { *shot = b; i++; }
+        else if (strcmp(a, "--every") == 0) { *every = krt_parse_i64(b); i++; }
+    }
+    if (*every < 1) *every = 1;
+    return 0;
+}
+
+static void krt_shot_frame(krt_surf* s, const char* dir, int64_t f) {
+    unsigned char* rgb = (unsigned char*)malloc((size_t)(s->w * s->h * 3));
+    if (!rgb) krt_fatal("out of memory");
+    int64_t i, n = s->w * s->h;
+    for (i = 0; i < n; i++) {
+        uint32_t v = s->px[i];
+        rgb[i * 3 + 0] = (unsigned char)((v >> 16) & 0xFF);
+        rgb[i * 3 + 1] = (unsigned char)((v >> 8) & 0xFF);
+        rgb[i * 3 + 2] = (unsigned char)(v & 0xFF);
+    }
+    char path[1200];
+    snprintf(path, sizeof path, "%s/frame_%04d.png", dir, (int)f);
+    char shown[1200];
+    size_t k;
+    for (k = 0; k < sizeof shown - 1 && path[k]; k++) shown[k] = path[k] == '\\' ? '/' : path[k];
+    shown[k] = 0;
+    krt_png(path, s->w, s->h, rgb);
+    printf("wrote %s\n", shown);
+    fflush(stdout);
+    free(rgb);
+}
+
+static krt_app* krt_app_new(krt_str title, int64_t w, int64_t h) {
+    krt_app* a = (krt_app*)calloc(1, sizeof(krt_app));
+    if (!a) krt_fatal("out of memory");
+    a->title = title; a->w = w; a->h = h; a->draw = NULL;
+    return a;
+}
+
+static void krt_app_on_draw(krt_app* a, void (*draw)(krt_canvas*)) { a->draw = draw; }
+
+static int64_t krt_app_run(krt_app* a) {
+    int64_t frames = -1, every = 1;
+    const char* shot = NULL;
+    krt_ui_opts(&frames, &shot, &every);
+    krt_canvas cv;
+    cv.frame = 0;
+    cv.fps = 60.0;
+    cv.s = krt_surf_new(a->w, a->h);
+
+    if (shot) {
+        int64_t total = frames < 0 ? 1 : frames;
+        int64_t f;
+        krt_mkdir(shot);
+        for (f = 0; f < total; f++) {
+            cv.frame = f;
+            cv.fps = 60.0;
+            krt_fill_all(cv.s, (krt_color){0, 0, 0});
+            if (a->draw) a->draw(&cv);
+            if (f % every == 0) krt_shot_frame(cv.s, shot, f);
+        }
+        krt_surf_free(cv.s);
+        return 0;
+    }
+
+    SetProcessDPIAware();
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = krt_wnd_proc;
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)(intptr_t)32512);
+    wc.lpszClassName = L"KaratWindow";
+    if (!RegisterClassExW(&wc)) { krt_surf_free(cv.s); krt_fatal("RegisterClassExW failed"); }
+    RECT wr;
+    wr.left = 0; wr.top = 0; wr.right = (LONG)a->w; wr.bottom = (LONG)a->h;
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, 0);
+    WCHAR title[1024];
+    krt_utf16(a->title, title, 1023);
+    HWND hwnd = CreateWindowExW(0, L"KaratWindow", title, WS_OVERLAPPEDWINDOW, 120, 90,
+                                wr.right - wr.left, wr.bottom - wr.top,
+                                NULL, NULL, NULL, NULL);
+    if (!hwnd) { krt_surf_free(cv.s); krt_fatal("CreateWindowExW failed (is there an interactive desktop?)"); }
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    SetForegroundWindow(hwnd);
+
+    LARGE_INTEGER freq, last;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    int64_t done = 0;
+    while (1) {
+        MSG msg;
+        int quit = 0;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { quit = 1; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (quit) break;
+        krt_fill_all(cv.s, (krt_color){0, 0, 0});
+        if (a->draw) a->draw(&cv);
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            BitBlt(dc, 0, 0, (int)a->w, (int)a->h, cv.s->dc, 0, 0, SRCCOPY);
+            ReleaseDC(hwnd, dc);
+        }
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        double dt = (double)(now.QuadPart - last.QuadPart) / (double)freq.QuadPart;
+        if (dt > 0.0) cv.fps = cv.fps * 0.88 + (1.0 / dt) * 0.12;
+        last = now;
+        cv.frame++;
+        done++;
+        if (frames >= 0 && done >= frames) break;
+        Sleep(14);
+    }
+    DestroyWindow(hwnd);
+    krt_surf_free(cv.s);
+    return 0;
+}
+
+#else  /* not Windows: the same honest sentence `ui.rs` gives */
+
+typedef struct { int64_t r, g, b; } krt_color;
+typedef struct { int64_t x, y, w, h; } krt_rect;
+typedef struct krt_canvas { int64_t frame; double fps; } krt_canvas;
+typedef struct krt_app { krt_str title; int64_t w, h; } krt_app;
+
+static krt_app* krt_app_new(krt_str title, int64_t w, int64_t h) {
+    (void)title; (void)w; (void)h;
+    krt_fatal("the window host is Windows-only in v0.2; use `--shot` on a host with GDI");
+    return NULL;
+}
+static void krt_app_on_draw(krt_app* a, void (*draw)(krt_canvas*)) { (void)a; (void)draw; }
+static int64_t krt_app_run(krt_app* a) { (void)a; return 0; }
+
+#endif /* _WIN32 */
+#endif /* KRT_UI */
+
 #endif /* KRT_RUNTIME_H */

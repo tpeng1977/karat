@@ -87,11 +87,36 @@ foreach ($crate in $crates) {
     $cpath = Join-Path $crate "target\c\$name.c"
     if (-not (Test-Path $cpath)) { $script:failures.Add("$name : --emit c wrote no $cpath"); continue }
     $trap = Join-Path $work "$name-trap.exe"
-    & $cc -std=c11 -O2 -ftrapv -o $trap $cpath 2>&1 | Out-Null
+    # A crate that draws names two libraries no other crate names (`12 § 8.23`); the C carries
+    # `#define KRT_UI 1`, so the gate asks the same question of the same file and links what
+    # `karat build` links. Anything else would be auditing a program nobody builds.
+    $libs = @()
+    $nativeArgs = @()
+    $interpArgs = @()
+    if ((Get-Content $cpath -TotalCount 2) -match 'KRT_UI') {
+        $libs = @('-lgdi32', '-luser32')
+        # A drawing crate must not open a window inside a gate, and `--frames` alone does not
+        # make it offscreen: `--shot` does (`12 § 8.23`). gui-demo has no product but its pixels,
+        # so both engines write three frames into the same directory and the stdout that names
+        # them must match; raytracer's product is the PPM on stdout, so both sides print 379 KB
+        # of pixels and the comparison is over the image, not over a blank frame.
+        if ($name -eq 'raytracer') {
+            # width, height, samples, mode: the four arguments `main` reads, with `ppm` last so
+            # the program prints the image instead of opening a window (`12 § 8.23`).
+            $nativeArgs = @('96', '54', '1', 'ppm')
+            $interpArgs = @('--') + $nativeArgs
+        } else {
+            $shut = Join-Path $work 'shots'
+            Remove-Item -LiteralPath $shut -Recurse -Force -ErrorAction SilentlyContinue
+            $nativeArgs = @('--frames', '3', '--shot', $shut, '--every', '1')
+            $interpArgs = @('--frames', '3', '--shot', $shut, '--every', '1')
+        }
+    }
+    & $cc -std=c11 -O2 -ftrapv -o $trap $cpath @libs 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $script:failures.Add("$name : cc -ftrapv failed to build the emitted C"); continue }
-    $native = & $trap 2>&1
+    $native = & $trap @nativeArgs 2>&1
     $nativeCode = $LASTEXITCODE
-    $interp = & $karat run $crate 2>&1
+    $interp = & $karat run $crate @interpArgs 2>&1
     $interpCode = $LASTEXITCODE
     Compare-Two "$name (-ftrapv)" $interp $native $interpCode $nativeCode
     $accepted++

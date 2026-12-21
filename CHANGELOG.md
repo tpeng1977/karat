@@ -1,3 +1,74 @@
+## v0.42 — the window, in the binary
+
+`karat run` could open a window and `karat build` could not. That is not a feature difference, it is
+a capability difference: two crates in `examples/` — `gui-demo` and `raytracer` — were refused at
+the crate level, and the honest sentence was "the window host is the evaluator's". It is C now
+(`12 § 8.23`), and the two engines draw the same bytes.
+
+**Five names are the runtime's.** `Color`, `Rect`, `Canvas`, `App`, `Exit`: `vendor/ui` declares
+them and spells no fields (`09 § 10`), so the emitter has a type map instead of a declaration —
+`krt_color` and `krt_rect` by value, `krt_canvas*` and `krt_app*` as handles, `int64_t` for `Exit`
+("the window closed" is a process status). A borrow of a handle is the handle: `&mut Canvas` is
+`krt_canvas*`, not `krt_canvas**`, because a canvas already is an address.
+
+**`on_draw` takes a closure with captures.** In C a callback is a function pointer, so the closure
+becomes `static void krt_draw_N(krt_canvas* canvas)`, emitted beside the crate with a prototype in
+the crate's own declaration list. What it captures cannot be a pointer into the frame that wrote it
+— that frame is gone by the second frame — so every name the body reads from outside itself is
+copied into a file-scope slot at the call site, and the call becomes a comma expression:
+
+```c
+(krt_cap_1_img = img, krt_cap_1_w = w, krt_app_on_draw(app, krt_draw_1))
+```
+
+`raytracer` is the crate that needed this: its `on_draw` reads `img`, `w` and `canvas_h`. The
+element type of a captured array is the one `push` taught the emitter, and a name that is a
+constant or a function is not a capture at all.
+
+**The pixels are ported, not approximated.** `krt_surf` is a top-down 32-bit DIB and a memory DC;
+`vgrad` interpolates in `float` and not `double` for the same reason `ui.rs` does; the PNG writer is
+a port of `png.rs` — stored deflate, filter 0, CRC-32, Adler-32 — because a byte-identical file is
+the only comparison that does not need a tolerance. A crate that draws links `-lgdi32 -luser32`
+*after* the source file, because a linker keeps only the symbols it has already missed.
+
+`bootstrap/gui.ps1` is the fourteenth gate, and it is 10 checks of the strongest kind: `gui-demo`
+built, 6 frames every 2 requested from both engines, and the three `frame_*.png` must be identical
+(1,170,653 bytes each); `raytracer` at 240×135×3 from both engines and the 379,621 bytes of P3 must
+be identical; and a binary with `--frames` and no `--shot` must render offscreen and exit 0.
+
+**Two front-end lines fell out of the same work.** `a -> b` parses as the contract implication
+(`01 § 12`) — `hello-os` no longer dies on its own `ens` clause — and `let v = img[k]` types the
+element from what `push` said rather than from the empty literal, which is what made `raytracer`'s
+pixels an `i64` and its C uncompilable. And the `c` backend now accepts `main() -> Exit` as
+`return (int)fn_main();`, which is the shape a drawing crate has.
+
+Measured, all fourteen gates green:
+
+  check examples vendor bootstrap --deny-warnings   20 crates / 22 files, 446 functions, 253 goals
+  tests/run.ps1                                     6/6
+  tests/agree.ps1                                   19 checks, 0 failures
+  bootstrap/diff.ps1                                44 files / 82,476 tokens / 0
+  bootstrap/shape.ps1                               44 files / 633 items / 0
+  bootstrap/census.ps1                              44 files / 450 fn / 7,238 st / 0
+  bootstrap/selfhost.ps1                            fixpoint 118,097 B,
+                                                    FNV 9B04E316039B9192, 4/4
+  bootstrap/karatn.ps1                              52/52
+  tests/native.ps1                                  23/23, 309,760 B of image
+  tests/proofs.ps1 -Fuzz 30                         10 crates / 112 comparisons / 0 failures
+  tests/bench.ps1                                   every kernel inside its ceiling
+  bootstrap/ladder.ps1                              6/6
+  bootstrap/subset.ps1                              2/2 by karatc, 5/5 by `karat build`,
+                                                    4 refused by name
+  bootstrap/gui.ps1                                 10/10, the same bytes from both engines
+
+`bootstrap/subset.ps1` also stopped putting words in the tool's mouth: the four crates `karatc`
+refuses are printed with the compiler's own first line, and the table of what `karat build` accepts
+now lists `compute`, `raytracer` and `accel` — the last one with one masked line, the device name,
+because the interpreter has no device.
+
+Docs: `12 § 8.23`, `12 § 4` and `12 § 8.8`'s refusal rows, `12 § 5`'s `main` row, `00 § Canonical
+numbers`, `README`, `AGENTS`, and review log Pass 66.
+
 ## v0.41 — a borrow, a growable array, and the two crates those unlocked
 
 `karat build` refused three of the twelve crates in `examples/`, and refused them with the same two

@@ -803,6 +803,10 @@ impl Parser {
                 _ => break,
             };
             let (lbp, rbp) = match op.as_str() {
+                // `a -> b` is the contract implication (`01 § 12`): lowest precedence, right
+                // associated, and it never reaches the `c` backend because a contract is not a
+                // statement.
+                "->" => (1, 2),
                 "||" => (1, 2),
                 "&&" => (2, 3),
                 "==" | "!=" | "<" | ">" | "<=" | ">=" => (3, 4),

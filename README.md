@@ -1,5 +1,5 @@
 > **Warning — read this first.** Karat is a research prototype, and it has **not** been tested
-> rigorously or completely. The thirteen gates described below, over the crates checked in here, on
+> rigorously or completely. The fourteen gates described below, over the crates checked in here, on
 > one development machine, are the *entire* test suite; nothing here has had an independent
 > audit, a large-scale fuzzing campaign, or a security review, and no part of it has been run in
 > production. Expect wrong answers, silent miscompiles and missing checks. **Use it at your own
@@ -39,7 +39,7 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.41 is self-hosted — one C compile, no Rust after it, the compiler reproduces itself byte for byte — and it compiles demos: `examples/cli-demo`, `examples/physics` and `examples/http-demo` print, from a compiled binary, what `karat run` prints.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
+Status: **v0.42 is self-hosted — one C compile, no Rust after it, the compiler reproduces itself byte for byte — it compiles demos, and a compiled binary now opens a window: `examples/gui-demo` and `examples/raytracer` draw the same pixels from the binary and from `karat run`, byte for byte.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
@@ -240,7 +240,7 @@ and `docs/07-review-log.md` for the 400 review comments that shaped these docume
 | crate | what it shows |
 |---|---|
 | `cli-demo` | `karat run` **and** `karat build`: primes with a contracted loop, `fib(25)`, 5M iterations, string spec, `match`, casts |
-| `gui-demo` | `karat run`: a 780×500 window, gradients, rings, orbits and a sine wave — also renders to PNG headless |
+| `gui-demo` | `karat run` **and** `karat build`: a 780×500 window, gradients, rings, orbits and a sine wave — also renders to PNG headless |
 | `hello-os` | freestanding x86-64, UART via `unsafe(reason: …)`, a `Frames` allocator with `req`/`ens` |
 | `net-service` | `mode = "proved"`, a parser whose contract *is* the grammar, `#[no_alloc] #[no_panic]` serve path |
 | `gui-app` | one window, three targets, no per-platform code |
@@ -248,7 +248,7 @@ and `docs/07-review-log.md` for the 400 review comments that shaped these docume
 | `index` | `karat run` **and** `karat build`: one array read three ways — a constant index, a counted loop whose bound is the length, and an index the `req` bounds but the intervals do not — with `index: 5 proved, 1 kept, 1 assumed` printed by the build (`12 § 8.7`) |
 | `accel` | `karat build` **and** `karat run`: one sum computed on one core, on every core (`par_run`), and on the GPU (`gpu_run` → OpenCL), all three printed and compared — 236 ms / 47 ms / 3 ms on 200M elements (`12 § 9`) |
 | `compute` | `karat run` **and** `karat build`: a fixed-point Mandelbrot over the same three engines, with the set drawn as ASCII — the compiled binary prints `116390` from one core, from 32 chunks and from the RTX 3060, and says `agree` |
-| `raytracer` | `karat run`: spheres and a checkerboard plane, shadows, mirror bounces, stratified samples — a P3 image on stdout, or the same pixels in a window (`--shot` writes PNG) |
+| `raytracer` | `karat run` **and** `karat build`: spheres and a checkerboard plane, shadows, mirror bounces, stratified samples — a P3 image on stdout, or the same pixels in a window (`--shot` writes PNG) |
 | `physics` | `karat run`: the figure-eight three-body orbit integrated with RK4 — one period in 2.1 s, energy held to `1.5e-13` relative, closure `1.1e-4` |
 | `http-demo` | `karat run`: an HTTP/1.1 request parsed, routed and serialised, over a corpus that includes the malformed requests — the protocol half of a service, with the socket named as the missing half |
 
@@ -257,11 +257,12 @@ The two crates under `vendor/` that are **libraries** rather than declarations �
 `karat build` resolve by splicing sources (`04 § 3`, `09 § 10`). `vendor/core`, `net` and `ui`
 are still checked slices with no bodies.
 
-## What v0.19 does not do
+## What v0.42 does not do
 
 - No typecheck and no borrow check: `check` is structure. `karat build` is a **real** compiler
-  to native code, but only over the subset in `docs/12 § 2` — closures, growing arrays, generics and
-  the `ui` host are refused by name (`E-0001`) rather than miscompiled. Array reads and writes
+  to native code, but only over the subset in `docs/12 § 2` — tuples, generics, traits, `enum`
+  and a closure that is not a callback (`on_draw`) are refused by name (`E-0001`) rather than
+  miscompiled. Array reads and writes
   are lowered, with the bounds check proved away only when an interval says it can be.
 - No solver. `prove` still reports `inventory`; the contracts are checked structurally, not
   proved. The `c` backend *reads* `req` and `invariant` as assumptions it may use to elide an
@@ -282,7 +283,8 @@ are still checked slices with no bodies.
   with a `path` is spliced into the build, and nothing resolves a version, a git revision or a
   registry yet (`04 § 3`).
 - No claim that `examples/` build for real hardware. `hello-os` and `gpu-kernel` are refused by
-  `karat build` at the first construct the backend cannot lower, with a `file:line`.
+  `karat build` at the first construct the backend cannot lower — a port constant in an argument
+  position, a repeated-vector literal — with a `file:line`.
 - The trust report is a measurement of source, not a theorem about a binary.
 - Karat compiles itself for the subset it is written in, and that is a smaller claim than "Karat
   compiles Karat". `bootstrap/karatc` reads a `.krt` file and prints C, and `stage1.c` equals
