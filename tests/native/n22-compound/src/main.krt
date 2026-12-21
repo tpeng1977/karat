@@ -1,0 +1,39 @@
+//! `a[i] op= v` for all five operators, in the direct backend.
+//!
+//! The evaluator and the `c` backend have lowered this since v0.13 and the direct backend did
+//! not, which is the kind of gap `docs/12 § 8.8` is a list of: an accepted program on one side,
+//! a refusal by name on the other. It is read → apply → store here, and the read keeps the bounds
+//! check, so an index off the end traps *before* anything is written.
+//!
+//! Written down before the tool ran: `15 12 24 4 1`, then `1 115 0`, then `280`.
+
+fn main() {
+    let a = zeros(3);
+    a[0] = 10;
+    a[0] += 5;
+    print!("{} ", a[0]);
+    a[0] -= 3;
+    print!("{} ", a[0]);
+    a[0] *= 2;
+    print!("{} ", a[0]);
+    a[0] /= 5;
+    print!("{} ", a[0]);
+    a[0] %= 3;
+    println!("{}", a[0]);
+
+    // The index is a variable here, and the element is one a loop wrote: a compound assignment
+    // must see the value that is in the array, not a copy left in a slot.
+    let k = 1;
+    a[k] = 100;
+    let mut i = 0;
+    while i < 3 invariant { i >= 0 } decreases { 3 - i } {
+        a[k] += 5;
+        i += 1;
+    }
+    println!("{} {} {}", a[0], a[1], a[2]);
+
+    a[2] = a[1] + 30;
+    a[2] -= 5;
+    a[2] *= 2;
+    println!("{}", a[2]);
+}

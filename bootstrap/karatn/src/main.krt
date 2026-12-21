@@ -48,7 +48,7 @@ const S_FIX = 16448;    // 3 words per fixup: kind, site, argument
 const S_SYM = 81984;    // 3 words per variable: name start, name end, frame slot
 const S_SFLAG = 106560; // 1 word per variable: 1 when it holds a `str`
 const S_LBL = 114752;   // 1 word per label: where it was marked
-const S_FN = 131136;    // 3 words per function: packed name, parameter count, label id
+const S_FN = 131136;    // 4 words per function: name, parameter count, label id, returns a str?
 const S_LOOP = 134208;  // 2 words per loop: where `continue` goes, where `break` goes
 const S_CONST = 135232; // 2 words per constant: packed name, value
 const S_CAP = 136256;   // one past the last region: the state array must be at least this
@@ -105,6 +105,13 @@ const LBL_SB_IN = 58;
 const LBL_SIG = 91;    // the labels inside the number printer
 const LBL_LOOP = 92;
 const LBL_DONE = 93;
+const LBL_SUBSTR = 11; // `substr(s, from, to)`: a new object holding the bytes in [from, to)
+const LBL_SUB_SETF = 59;
+const LBL_SUB_SETT = 60;
+const LBL_SUB_SETN = 61;
+const LBL_SUB_LOOP = 62;
+const LBL_SUB_DONE = 63;
+const LBL_SUB_COPY = 64;
 const LBL_FIRST = 100; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
@@ -408,13 +415,26 @@ fn new_lbl(S: [i64]) -> i64 {
     n
 }
 
+/// Is the text at `at` a `-> str` return type? Asked in two places, so asked once here.
+fn ret_is_str(src: str, at: i64) -> bool {
+    let t = skipws(src, at);
+    if byte_at(src, t) != 45 {            // '-'
+        return false;
+    }
+    if byte_at(src, t + 1) != 62 {        // '>'
+        return false;
+    }
+    deq(src, skipws(src, t + 2), "str")
+}
+
 /// Register a function; the answer is the label its body will be marked with.
-fn fn_add(S: [i64], a: i64, b: i64, np: i64) -> i64 {
+fn fn_add(S: [i64], a: i64, b: i64, np: i64, rs: i64) -> i64 {
     let n = S[S_NFN];
     let lbl = new_lbl(S);
-    S[S_FN + n * 3] = pack(a, b);
-    S[S_FN + n * 3 + 1] = np;
-    S[S_FN + n * 3 + 2] = lbl;
+    S[S_FN + n * 4] = pack(a, b);
+    S[S_FN + n * 4 + 1] = np;
+    S[S_FN + n * 4 + 2] = lbl;
+    S[S_FN + n * 4 + 3] = rs;         // 1 when the return type is `str`
     S[S_NFN] = n + 1;
     lbl
 }
@@ -423,12 +443,28 @@ fn fn_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NFN];
     let mut k = 0;
     while k < n invariant { k >= 0 } decreases { n - k } {
-        if seq(src, a, b, S[S_FN + k * 3]) {
-            return S[S_FN + k * 3 + 2];
+        if seq(src, a, b, S[S_FN + k * 4]) {
+            return S[S_FN + k * 4 + 2];
         }
         k += 1;
     }
     -1
+}
+
+/// Does the function whose label is `lbl` answer a `str`? The one piece of type information
+/// this compiler needs: `{}` prints a number through `krt_put_i64` and a string through
+/// `krt_put_s`, and a call to a function that answers a string is the case a scanner cannot
+/// see (`12 § 8.11`).
+fn fn_ret_str(S: [i64], lbl: i64) -> bool {
+    let n = S[S_NFN];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_FN + k * 4 + 2] == lbl {
+            return S[S_FN + k * 4 + 3] == 1;
+        }
+        k += 1;
+    }
+    false
 }
 
 /// Store the `i`th argument register into the slot for parameter `i`.
@@ -437,23 +473,39 @@ fn store_param(S: [i64], C: [i64], i: i64, off: i64) {
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 141);
+        t32(S, C, 0 - off);
+        return;
     }
     if i == 1 {
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 149);
+        t32(S, C, 0 - off);
+        return;
     }
     if i == 2 {
         tb(S, C, 76);
         tb(S, C, 137);
         tb(S, C, 133);
+        t32(S, C, 0 - off);
+        return;
     }
     if i == 3 {
         tb(S, C, 76);
         tb(S, C, 137);
         tb(S, C, 141);
+        t32(S, C, 0 - off);
+        return;
     }
-    t32(S, C, 0 - off);
+    // The fifth and later arguments arrive on the stack, at `[rbp + 48 + 8*(i-4)]`: the return
+    // address, the 32 bytes of shadow space and the pushed `rbp` sit between the caller's slot
+    // and this frame. Loading through `rax` is free here — the prologue runs before anything
+    // else is called, and `rax` is the answer register, not an argument one.
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 133);
+    t32(S, C, 48 + (i - 4) * 8);
+    mov_store(S, C, off);
 }
 
 /// Move `rax` into the `i`th argument register.
@@ -477,7 +529,17 @@ fn load_arg(S: [i64], C: [i64], i: i64) {
         tb(S, C, 73);
         tb(S, C, 137);
         tb(S, C, 193);
+        return;
     }
+    // The fifth and later arguments go on the stack at `[rsp + 32 + 8*(i-4)]`, above the 32
+    // bytes of shadow space. Every frame here is 1,024 bytes with the first local at 128, so
+    // that block is inside space this function already owns: no `sub rsp` per call, and the
+    // frame stays a constant.
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 68);
+    tb(S, C, 36);                    // mov [rsp + disp8], rax: mod = 01, rm = 100 (SIB follows)
+    tb(S, C, 32 + (i - 4) * 8);
 }
 
 /// `cmp rax, rdx` then a `setcc` that leaves 0 or 1 in `rax`. `op` is the second opcode byte:
@@ -1750,6 +1812,107 @@ fn emit_kwbytes(S: [i64], C: [i64]) {
     x_xor32(S, C, R_AX, R_AX);
     x_leave(S, C);
 }
+
+/// `substr(s, from, to)` — a new object holding the bytes in `[from, to)`, each end clamped to
+/// the string, and `to` clamped up to `from`. The answer is the slice `01 § 19` defines: the
+/// same three clamps the runtime's `krt_substr` makes, so a program that slices a name out of
+/// its own source gets the same bytes whichever engine compiled it.
+fn emit_ksubstr(S: [i64], C: [i64]) {
+    mark(S, LBL_SUBSTR);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 112);                  // sub rsp, 112
+    x_store(S, C, 8, R_CX);          // the source object
+    x_store(S, C, 16, R_DX);         // from
+    x_store(S, C, 24, R_8);          // to
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — how long it is
+    x_store(S, C, 32, R_AX);
+    // from < 0 → 0
+    x_load(S, C, R_DX, 16);
+    x_test(S, C, R_DX, R_DX);
+    x_jcc(S, C, CC_GE, LBL_SUB_SETF);
+    x_store0(S, C, 16);
+    mark(S, LBL_SUB_SETF);
+    // n < from → from = n  (only `jl` and `jge` exist here, so the comparison is turned round)
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_DX, 16);
+    x_cmp(S, C, R_AX, R_DX);
+    x_jcc(S, C, CC_GE, LBL_SUB_SETT);
+    x_store(S, C, 16, R_AX);
+    mark(S, LBL_SUB_SETT);
+    // to < from → to = from
+    x_load(S, C, R_DX, 24);
+    x_load(S, C, R_9, 16);
+    x_cmp(S, C, R_DX, R_9);
+    x_jcc(S, C, CC_GE, LBL_SUB_SETN);
+    x_store(S, C, 24, R_9);
+    mark(S, LBL_SUB_SETN);
+    // n < to → to = n
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_DX, 24);
+    x_cmp(S, C, R_AX, R_DX);
+    x_jcc(S, C, CC_GE, LBL_SUB_LOOP);
+    x_store(S, C, 24, R_AX);
+    mark(S, LBL_SUB_LOOP);
+    // m = to - from, then an object of exactly m bytes
+    x_load(S, C, R_AX, 24);
+    x_load(S, C, R_DX, 16);
+    x_sub(S, C, R_AX, R_DX);
+    x_store(S, C, 40, R_AX);
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 40);
+    x_add8(S, C, R_DX, 16);
+    x_mov32(S, C, R_8, 12288);
+    x_mov32(S, C, R_9, 4);
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_store(S, C, 48, R_AX);         // the new object
+    x_load(S, C, R_CX, 40);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the count
+    x_store0(S, C, 56);              // i = 0
+    mark(S, LBL_SUB_COPY);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_9, 40);
+    x_cmp(S, C, R_AX, R_9);
+    x_jcc(S, C, CC_GE, LBL_SUB_DONE);
+    x_load(S, C, R_CX, 8);           // src + 8 + from + i
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 16);
+    x_add(S, C, R_CX, R_DX);
+    x_load(S, C, R_DX, 56);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);       // the byte
+    x_load(S, C, R_CX, 48);          // obj + 8 + i
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 56);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);        // mov [rcx], al
+    x_load(S, C, R_AX, 56);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 56, R_AX);
+    x_jmp(S, C, LBL_SUB_COPY);
+    mark(S, LBL_SUB_DONE);
+    x_load(S, C, R_CX, 48);          // the NUL past the last byte, like every other object
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 40);
+    x_add(S, C, R_CX, R_DX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_CX, R_DX);
+    x_load(S, C, R_AX, 48);
+    x_leave(S, C);
+}
 //
 // One value at a time in `rax`, and a spill slot per nesting level: a binary operator evaluates
 // its left side, parks it in the frame, evaluates its right side, and comes back for it. The
@@ -1782,11 +1945,23 @@ fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
     if e == q {
         return false;
     }
-    if name_is(src, q, e, "read_stdin") || name_is(src, q, e, "read_file") || name_is(src, q, e, "arg") {
+    if name_is(src, q, e, "read_stdin") || name_is(src, q, e, "read_file") || name_is(src, q, e, "arg")
+        || name_is(src, q, e, "substr")
+    {
         return true;
     }
     let slot = sym_find(src, S, q, e);
     if slot < 0 {
+        // A call to a function that answers a `str` is a string too. Without this, a compiler
+        // that prints the name it just sliced out of its own source prints the pointer, and the
+        // damage is a `.c` full of addresses (`12 § 8.11`).
+        let g = skipws(src, e);
+        if byte_at(src, g) == 40 {
+            let lbl = fn_find(src, S, q, e);
+            if lbl >= 0 {
+                return fn_ret_str(S, lbl);
+            }
+        }
         return false;
     }
     sym_str(S, slot)
@@ -2205,6 +2380,42 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         call_l(S, C, LBL_RDFILE);
         return true;
     }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "substr") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        // Three arguments, each spilled before the next is parsed: the second and third may
+        // themselves be calls, and `rcx`/`rdx` do not survive one.
+        let d = S[S_DEPTH];
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+        S[S_DEPTH] = d + 2;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        x_mov(S, C, R_8, R_AX);      // `to`
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+        mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+        S[S_DEPTH] = d;
+        if !expect(src, S, ")") {
+            return false;
+        }
+        call_l(S, C, LBL_SUBSTR);
+        return true;
+    }
     if byte_at(src, g) == 40 && name_is(src, p, e, "arg") {
         if !expect(src, S, "(") {
             return false;
@@ -2411,8 +2622,17 @@ fn index_store_at(src: str, q: i64) -> bool {
         if c == 93 {
             depth -= 1;
             if depth == 0 {
+                // `a[i] = v` and `a[i] op= v` store; `a[i] == v`, `a[i] + 1` and the rest are
+                // expressions, and the second byte is what tells the two apart.
                 let r = skipws(src, i + 1);
-                return byte_at(src, r) == 61 && byte_at(src, r + 1) != 61;
+                let c1 = byte_at(src, r);
+                if c1 == 61 {
+                    return byte_at(src, r + 1) != 61;
+                }
+                if byte_at(src, r + 1) != 61 {
+                    return false;
+                }
+                return c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47 || c1 == 37;
             }
         }
         i += 1;
@@ -2466,7 +2686,7 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
     let q0 = skipws(src, S[S_POS]);
     let c0 = byte_at(src, q0);
     let n0 = byte_at(src, q0 + 1);
-    if n0 == 61 && (c0 == 43 || c0 == 45 || c0 == 42 || c0 == 47) {   // `+= -= *= /=`
+    if n0 == 61 && (c0 == 43 || c0 == 45 || c0 == 42 || c0 == 47 || c0 == 37) {   // `+= -= *= /= %=`
         S[S_POS] = q0 + 2;
         let d0 = S[S_DEPTH];
         mov_load(S, C, slot_of(S, slot));
@@ -2496,12 +2716,15 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
             tb(S, C, 175);
             tb(S, C, 193);           // imul rax, rcx
         }
-        if c0 == 47 {
+        if c0 == 47 || c0 == 37 {
             tb(S, C, 72);
             tb(S, C, 153);           // cqo
             tb(S, C, 72);
             tb(S, C, 247);
             tb(S, C, 249);           // idiv rcx
+        }
+        if c0 == 37 {
+            x_mov(S, C, 0, 2);       // remainder in rdx
         }
         mov_store(S, C, slot_of(S, slot));
         return expect(src, S, ";");
@@ -2522,9 +2745,79 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
             S[S_ERR] = 43;
             return false;
         }
-        if !expect(src, S, "=") {
+        // `a[i] = v` and `a[i] op= v`. The compound form is read, applied and written back in
+        // place: the element load walks the same `base + index*8 + 8` the store uses, the
+        // operator is the one the scalar `x op= v` takes, and nothing here is checked — this
+        // engine's `a[i]` is unchecked too, which is the deviation `12 § 8.11` names.
+        let cop_pos = skipws(src, S[S_POS]);
+        let cop = byte_at(src, cop_pos);
+        let mut op = 0;
+        if cop == 61 {
+            S[S_POS] = cop_pos + 1;
+        } else if (cop == 43 || cop == 45 || cop == 42 || cop == 47 || cop == 37) && byte_at(src, cop_pos + 1) == 61 {
+            op = cop;
+            S[S_POS] = cop_pos + 2;
+        } else {
             S[S_ERR] = 44;
             return false;
+        }
+        if op != 0 {
+            if !expr(src, S, C) {
+                return false;
+            }
+            mov_store(S, C, slot_of(S, S[S_NSYM] + d + 2));
+            mov_load_r(S, C, 0, slot_of(S, S[S_NSYM] + d));
+            mov_load_r(S, C, 2, slot_of(S, S[S_NSYM] + d + 1));
+            tb(S, C, 72);
+            tb(S, C, 139);
+            tb(S, C, 68);
+            tb(S, C, 208);           // mov rax, [rax + rdx*8 + 8] — the element
+            tb(S, C, 8);
+            if op == 43 || op == 45 || op == 42 {
+                if op == 43 {
+                    mov_load_r(S, C, 2, slot_of(S, S[S_NSYM] + d + 2));
+                    tb(S, C, 72);
+                    tb(S, C, 1);
+                    tb(S, C, 208);   // add rax, rdx
+                }
+                if op == 45 {
+                    mov_load_r(S, C, 2, slot_of(S, S[S_NSYM] + d + 2));
+                    tb(S, C, 72);
+                    tb(S, C, 41);
+                    tb(S, C, 208);   // sub rax, rdx
+                }
+                if op == 42 {
+                    mov_load_r(S, C, 2, slot_of(S, S[S_NSYM] + d + 2));
+                    tb(S, C, 72);
+                    tb(S, C, 15);
+                    tb(S, C, 175);
+                    tb(S, C, 194);   // imul rax, rdx
+                }
+            } else {
+                mov_load_r(S, C, 1, slot_of(S, S[S_NSYM] + d + 2));
+                tb(S, C, 72);
+                tb(S, C, 153);       // cqo
+                tb(S, C, 72);
+                tb(S, C, 247);
+                tb(S, C, 249);       // idiv rcx — quotient in rax
+                if op == 37 {
+                    x_mov(S, C, 0, 2);   // remainder in rdx
+                }
+            }
+            x_mov(S, C, 1, 0);       // mov rcx, rax — the new value
+            mov_load_r(S, C, 2, slot_of(S, S[S_NSYM] + d + 1));
+            mov_load_r(S, C, 0, slot_of(S, S[S_NSYM] + d));
+            S[S_DEPTH] = d;
+            tb(S, C, 72);
+            tb(S, C, 137);
+            tb(S, C, 76);
+            tb(S, C, 208);           // mov [rax + rdx*8 + 8], rcx
+            tb(S, C, 8);
+            if !expect(src, S, ";") {
+                S[S_ERR] = 42;
+                return false;
+            }
+            return true;
         }
         if !expr(src, S, C) {
             return false;
@@ -2990,12 +3283,16 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             let q = skipws(src, b);
             let c1 = byte_at(src, q);
             let c2 = byte_at(src, q + 1);
-            let compound = c2 == 61 && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47);
+            let compound = c2 == 61 && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47 || c1 == 37);
             // `a[i]` starts a store only when a lone `=` follows the bracket: `a[i] & 255` is an
             // expression statement, and reading it as a store was the last thing this compiler
             // could not compile of its own source.
             let store = c1 == 91 && index_store_at(src, q);
-            if c1 == 61 || compound || store {
+            // `b == 32` at the start of a statement is a comparison, not a store to `b`: the
+            // second byte of `==` is what tells them apart, and reading it as `=` is what made
+            // this compiler reject every statement that began with one.
+            let assign = c1 == 61 && c2 != 61;
+            if assign || compound || store {
                 if !stmt_assign(src, S, C) {
                     return false;
                 }
@@ -3348,6 +3645,10 @@ fn scan_fns(src: str, S: [i64]) -> bool {
             }
             S[S_POS] = i + 1;
             let mut j = S[S_POS];
+            let mut rstr = 0;
+            if ret_is_str(src, j) {
+                rstr = 1;
+            }
             loop invariant { j >= 0 } {          // past the return type to the body
                 let c = byte_at(src, j);
                 if c == 0 {
@@ -3365,7 +3666,7 @@ fn scan_fns(src: str, S: [i64]) -> bool {
                 return false;
             }
             if fn_find(src, S, q, e) < 0 {
-                fn_add(S, q, e, np);
+                fn_add(S, q, e, np, rstr);
             }
             continue;
         }
@@ -3394,7 +3695,11 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
     S[S_POS] = b;
     let mut lbl = fn_find(src, S, a, b);
     if lbl < 0 {
-        lbl = fn_add(S, a, b, 0);
+        let mut rs = 0;
+        if ret_is_str(src, S[S_POS]) {
+            rs = 1;
+        }
+        lbl = fn_add(S, a, b, 0, rs);
     }
     S[S_NSYM] = 0;
     S[S_NLOOP] = 0;
@@ -3456,6 +3761,21 @@ fn parse_const(src: str, S: [i64]) -> bool {
         return false;
     }
     S[S_POS] = b;
+    // `const NAME: i64 = v;` — the annotation is not read. A constant here is always a number,
+    // so the type can only repeat what the initialiser already says; skipping it to the `=` is
+    // the whole rule, and it keeps `const` in one place instead of two.
+    let mut tp = skipws(src, S[S_POS]);
+    if byte_at(src, tp) == 58 {
+        tp += 1;
+        loop invariant { tp >= 0 } {
+            let c = byte_at(src, tp);
+            if c == 0 || c == 61 {
+                break;
+            }
+            tp += 1;
+        }
+        S[S_POS] = tp;
+    }
     if !expect(src, S, "=") {
         S[S_ERR] = 91;
         return false;
@@ -3534,6 +3854,7 @@ fn main() {
     emit_kbytes(S, C);
     emit_ksetbyte(S, C);
     emit_kwbytes(S, C);
+    emit_ksubstr(S, C);
     S[S_NLBL] = LBL_FIRST;
     if !scan_fns(src, S) {
         fail(S);

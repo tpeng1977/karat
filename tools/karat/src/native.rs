@@ -193,6 +193,16 @@ impl Emitter {
         self.raw(&imm.to_le_bytes());
     }
 
+    /// `mov qword [rsp + disp], src` — a fifth or later argument of a Win64 call, above the
+    /// 32 bytes of shadow space that every frame already reserves.
+    fn store_rsp_reg(&mut self, disp: i32, src: u8) {
+        self.rex(true, src, RSP);
+        self.code.push(0x89);
+        self.modrm(2, src, RSP);
+        self.code.push(0x24); // SIB: base rsp, no index
+        self.raw(&disp.to_le_bytes());
+    }
+
     /// `lea dst, [rbp + disp]`
     fn lea_rbp(&mut self, dst: u8, disp: i32) {
         self.rex(true, dst, RBP);
@@ -507,6 +517,10 @@ struct FnState {
     loops: Vec<(String, String)>,
     epilogue: String,
     frame_at: usize,
+    /// Bytes of stack arguments this function passes to the widest call it makes, above the
+    /// shadow space: a Win64 call puts arguments five and later at `[rsp+32+8*i]`, so the frame
+    /// has to be large enough to hold the widest one before the call happens.
+    stack_args: i32,
 }
 
 impl FnState {
@@ -519,6 +533,7 @@ impl FnState {
             loops: Vec::new(),
             epilogue: String::new(),
             frame_at: 0,
+            stack_args: 0,
         }
     }
 
@@ -754,12 +769,6 @@ impl<'a> Gen<'a> {
                 let Some(fd) = self.fns.get(&name).copied() else {
                     return Err(Refused::new(format!("the call `{name}(..)`")));
                 };
-                if fd.params.len() > 4 {
-                    return Err(Refused::new(format!(
-                        "`{name}` with {} parameters (the direct backend passes four in registers)",
-                        fd.params.len()
-                    )));
-                }
                 // Every argument is evaluated into its own frame slot first: a call inside an
                 // argument would otherwise overwrite a register the previous argument sits in.
                 let mut slots = Vec::new();
@@ -769,9 +778,23 @@ impl<'a> Gen<'a> {
                     self.em.store(RAX, disp(s));
                     slots.push(s);
                 }
+                if slots.len() > args.len() {
+                    return Err(Refused::new("a call with more slots than arguments"));
+                }
                 let regs = [RCX, RDX, R8, R9];
+                // Arguments five and later travel on the stack, at `[rsp+32+8*i]`; the frame
+                // reserves the widest such block before any call in this body is made.
+                let extra = slots.len().saturating_sub(regs.len()) as i32 * 8;
+                if extra > self.st.stack_args {
+                    self.st.stack_args = extra;
+                }
                 for (i, s) in slots.iter().enumerate() {
-                    self.em.load(regs[i], disp(*s));
+                    if i < regs.len() {
+                        self.em.load(regs[i], disp(*s));
+                    } else {
+                        self.em.load(RAX, disp(*s));
+                        self.em.store_rsp_reg(32 + 8 * (i as i32 - 4), RAX);
+                    }
                 }
                 for s in slots {
                     self.st.drop_temp(s);
@@ -1336,27 +1359,78 @@ impl<'a> Gen<'a> {
             }
             Stmt::Assign(place, op, value) => {
                 if let Expr::Index(base, idx) = place {
-                    if op.is_some() {
-                        return Err(Refused::new("a compound assignment to an element"));
+                    if op.is_none() {
+                        // `a[i] = v`: the base, the index and the value are each evaluated once,
+                        // in source order, into slots — an index expression may itself read a
+                        // table.
+                        self.expr(base)?;
+                        let b = self.st.temp();
+                        self.em.store(RAX, disp(b));
+                        self.expr(idx)?;
+                        let i = self.st.temp();
+                        self.em.store(RAX, disp(i));
+                        let t = self.expr(value)?;
+                        if t != Ty::Int {
+                            return Err(Refused::new("storing a non-integer in a `[i64]`"));
+                        }
+                        self.em.mov_rr(R8, RAX);
+                        self.em.load(RDX, disp(i));
+                        self.em.load(RCX, disp(b));
+                        self.st.drop_temp(i);
+                        self.st.drop_temp(b);
+                        self.used.index = true;
+                        self.call_rt("rt_store");
+                        return Ok(());
                     }
-                    // `a[i] = v`: the base, the index and the value are each evaluated once, in
-                    // source order, into slots — an index expression may itself read a table.
-                    self.expr(base)?;
+                    // `a[i] op= v`: the base and the index are evaluated once, the element is
+                    // read through the same bounds-checked helper as `a[i]`, the right-hand side
+                    // goes through the same helper as `x op= v`, and the answer is written back
+                    // the way `a[i] = v` writes it. Nothing here is a second decision point, so
+                    // a table read and a table write keep exactly the semantics they have alone.
+                    let op = op.clone().unwrap_or_default();
+                    let rt = match op.as_str() {
+                        "+" => "rt_add",
+                        "-" => "rt_sub",
+                        "*" => "rt_mul",
+                        "/" => "rt_div",
+                        "%" => "rt_rem",
+                        other => {
+                            return Err(Refused::new(format!(
+                                "the compound operator `{other}=` on an element"
+                            )))
+                        }
+                    };
+                    let t = self.expr(base)?;
+                    if t != Ty::Arr {
+                        return Err(Refused::new("indexing something that is not a `[i64]`"));
+                    }
                     let b = self.st.temp();
                     self.em.store(RAX, disp(b));
-                    self.expr(idx)?;
+                    let t = self.expr(idx)?;
+                    if t != Ty::Int {
+                        return Err(Refused::new("a non-integer index"));
+                    }
                     let i = self.st.temp();
                     self.em.store(RAX, disp(i));
-                    let t = self.expr(value)?;
-                    if t != Ty::Int {
-                        return Err(Refused::new("storing a non-integer in a `[i64]`"));
+                    self.em.load(RCX, disp(b));
+                    self.em.load(RDX, disp(i));
+                    self.used.index = true;
+                    self.call_rt("rt_index");
+                    let e = self.st.temp();
+                    self.em.store(RAX, disp(e));
+                    let t2 = self.expr(value)?;
+                    if t2 != Ty::Int {
+                        return Err(Refused::new("a compound assignment with a non-integer"));
                     }
+                    self.em.mov_rr(RDX, RAX);
+                    self.em.load(RCX, disp(e));
+                    self.call_rt(rt);
                     self.em.mov_rr(R8, RAX);
                     self.em.load(RDX, disp(i));
                     self.em.load(RCX, disp(b));
+                    self.st.drop_temp(e);
                     self.st.drop_temp(i);
                     self.st.drop_temp(b);
-                    self.used.index = true;
                     self.call_rt("rt_store");
                     return Ok(());
                 }
@@ -1542,13 +1616,6 @@ impl<'a> Gen<'a> {
     // ---- functions -----------------------------------------------------------------
 
     fn function(&mut self, f: &FnDecl) -> Result<(), Refused> {
-        if f.params.len() > 4 {
-            return Err(Refused::new(format!(
-                "`{}` with {} parameters (four are passed in registers)",
-                f.name,
-                f.params.len()
-            )));
-        }
         if f.self_param {
             return Err(Refused::new(format!("the method `{}`", f.name)));
         }
@@ -1584,7 +1651,15 @@ impl<'a> Gen<'a> {
             params.push((slot, i));
         }
         for (slot, i) in params {
-            self.em.store(regs[i], disp(slot));
+            if i < regs.len() {
+                self.em.store(regs[i], disp(slot));
+            } else {
+                // The fifth and later parameters are above the return address, at
+                // `[rbp + 48 + 8*(i-4)]`: eight bytes of return address, 32 of shadow space
+                // and the pushed `rbp` sit between the caller's slot and this frame.
+                self.em.load(RAX, 48 + 8 * (i as i32 - 4));
+                self.em.store(RAX, disp(slot));
+            }
         }
 
         let epilogue = self.next("ret");
@@ -1599,9 +1674,11 @@ impl<'a> Gen<'a> {
         self.em.ret();
 
         // The frame is known only now, and it must be a multiple of 16 so the aligned `rsp`
-        // stays aligned through every `sub rsp`.
+        // stays aligned through every `sub rsp`. The 32 bytes above the frame are the shadow
+        // space, and `stack_args` on top of it is where this body's widest call puts its fifth
+        // and later arguments.
         let slots = 8 * self.st.max_slot as i32;
-        let frame = ((slots + 32 + 15) / 16) * 16;
+        let frame = ((slots + 32 + self.st.stack_args + 15) / 16) * 16;
         let at = self.st.frame_at;
         self.em.code[at..at + 4].copy_from_slice(&frame.to_le_bytes());
         self.stats_fns += 1;

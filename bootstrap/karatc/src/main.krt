@@ -1280,14 +1280,18 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
             return TY_F64;
         }
         if eq_range(src, s, e, "len") || eq_range(src, s, e, "byte_at")
-            || eq_range(src, s, e, "now_ms") || eq_range(src, s, e, "arg")
+            || eq_range(src, s, e, "now_ms")
             || eq_range(src, s, e, "min") || eq_range(src, s, e, "max")
             || eq_range(src, s, e, "abs") || eq_range(src, s, e, "cores")
             || eq_range(src, s, e, "rand")
         {
             return TY_I64;
         }
-        if eq_range(src, s, e, "read_file") || eq_range(src, s, e, "substr")
+        // `arg(i)` is a `str` — `krt_arg` returns `krt_str`, and `len(arg(0))` is how a program
+        // asks whether it was given an argument. It sat in the integer group above until this
+        // compiler compiled itself and gcc said `int64_t path = krt_arg(0)` (`12 § 8.11`).
+        if eq_range(src, s, e, "arg")
+            || eq_range(src, s, e, "read_file") || eq_range(src, s, e, "substr")
             || eq_range(src, s, e, "gpu_device") || eq_range(src, s, e, "format")
         {
             return TY_STR;
@@ -2397,15 +2401,10 @@ fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
 }
 
 fn main() {
-    let a = args();
-    // `a[i]` on a `[str]` is not lowered by the `c` backend (`12 § 8.7` covers arrays of i64), so
-    // the first argument is taken by iteration rather than by index.
-    let mut path = "";
-    for x in a {
-        if len(path) == 0 {
-            path = x;
-        }
-    }
+    // `arg(0)` is the first argument a user typed, and `""` when there is none. `args()`
+    // returns a `[str]`, which the direct backend does not lower (`12 § 8.8`) — and this
+    // compiler needs exactly one argument, so asking for it by name is the whole interface.
+    let path = arg(0);
     if len(path) == 0 {
         println!("usage: karatc <file.krt>");
         return;

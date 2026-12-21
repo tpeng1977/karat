@@ -20,6 +20,7 @@
 # The images are produced one byte at a time through `write_byte`, so the comparison is on bytes
 # and not on lines: `print!` must not grow a newline, and `\t` must be 0x09.
 
+param([string]$Cc = 'cc')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $karat = Join-Path $root 'tools\karat\target\release\karat.exe'
@@ -217,6 +218,45 @@ $p = Start-Process $s1 -ArgumentList ('"' + $own + '"'), ('"' + $nowhere + '"') 
 if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'the writable-path check did not finish in 120 s' }
 $said = (Get-Content (Join-Path $work 'nowhere.err') -Raw).Trim()
 Say ($p.ExitCode -eq 73 -and $said -like 'karatn: wrote 0 of*') ("a path that cannot be created: exit 73, no image: `"$said`"")
+
+# 8. The full compiler. `bootstrap/karatc` is Karat's `c` backend written in Karat: a lexer, three
+#    passes, a Pratt expression parser, a type pass and an emitter — the thing that has been
+#    compiling this repository since v0.16. Until now only the C backend could build it, so "Karat
+#    compiles Karat" was true of a subset compiler (this one) and not of the real one. Stage 0 must
+#    compile it, and the compiler it produces must write exactly the C the C-built karatc writes:
+#    on a fixture, and on its own source. Then the C fixpoint is re-taken through that build, so
+#    the chain is Karat source -> Karat compiler -> C -> cc -> the same C again.
+function Emit($compiler, $src, $tag) {
+    $out = Join-Path $work "$tag.c"
+    $err = Join-Path $work "$tag.cerr"
+    $p = Start-Process $compiler -ArgumentList ('"' + $src + '"') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: the compiler did not finish in 120 s" }
+    return $out
+}
+
+$kcCrate = Join-Path $root 'bootstrap\karatc'
+$kcOwn = Join-Path $kcCrate 'src\main.krt'
+$ref = Join-Path $work 'karatc-ref.exe'
+& $karat build $kcCrate --out $ref | Out-Null
+Say ($LASTEXITCODE -eq 0 -and (Test-Path $ref)) ('the reference: karat build built karatc.exe (' + (Get-Item $ref).Length + ' B)')
+
+$kc = CompileByPath $stage0 $kcOwn 'karatc-by-karatn'
+Say ((Get-Item $kc).Length -gt 32768) ("stage 0 compiled karatc: $((Get-Item $kc).Length) B of image, no C and no cc in the build")
+
+$fixture = Join-Path $root 'tests\native\n10-primes\src\main.krt'
+$p = Emit $kc $fixture 'karatn-primes'
+$q = Emit $ref $fixture 'ref-primes'
+Say ((Get-Item $p).Length -gt 256 -and (SameBytes $p $q)) ("karatn-built karatc wrote the C the C-built karatc writes for n10-primes ($((Get-Item $p).Length) B)")
+
+$p = Emit $kc $kcOwn 'karatn-self'
+$q = Emit $ref $kcOwn 'ref-self'
+Say ((Get-Item $p).Length -gt 50000 -and (SameBytes $p $q)) ("and for its own source ($((Get-Item $p).Length) B)")
+
+$stage2 = Join-Path $work 'karatc-stage2.exe'
+& $Cc -std=c11 -O2 -I $kcCrate $p -o $stage2 2>&1 | Select-Object -First 6
+$ok = $LASTEXITCODE -eq 0
+if ($ok) { $r = Emit $stage2 $kcOwn 'karatn-fix'; $ok = SameBytes $p $r }
+Say $ok ("fixpoint through karatn: cc of the C karatn-built karatc wrote emits the same $((Get-Item $p).Length) B again")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

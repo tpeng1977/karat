@@ -1,0 +1,37 @@
+//! Six parameters, and ten: the fifth and later travel on the stack, as Win64 requires.
+//!
+//! `rcx`, `rdx`, `r8`, `r9` hold four arguments and nothing else does. A fifth is written by the
+//! caller at `[rsp+32+8(i-4)]` and read by the callee at `[rbp+48+8(i-4)]` — the 8-byte return
+//! address, the 32-byte shadow space, and the pushed `rbp`, in that order. Getting the `48` wrong
+//! is not a crash: it reads the shadow space back and prints a plausible wrong number, which is
+//! why the digits below are weighted. Written down before the tool ran: 654321, then 55, then
+//! 595, then 2100000.
+//!
+//! The same file through `karat run`, `karat native` and `karat build` must agree, and
+//! `karatn` — which compiles `karatc`, whose functions reach arity 7 — relies on the same rule.
+
+fn six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000
+}
+
+fn ten(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64) -> i64 {
+    a + b + c + d + e + f + g + h + i + j
+}
+
+// Seven parameters, the arity `karatc`'s own emitter uses: the stack half is exercised by a
+// function that reads it twice, so a clobbered slot shows up as a wrong sum and not as luck.
+fn seven(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 {
+    let first = e * 100 + f * 10 + g;
+    let second = e + f + g;
+    a + b + c + d + first + second
+}
+
+fn main() {
+    println!("{}", six(1, 2, 3, 4, 5, 6));
+    println!("{}", ten(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+    println!("{}", seven(1, 2, 3, 4, 5, 6, 7));
+    // A call whose later arguments are themselves calls: the caller's stack slots are written
+    // after the inner calls have returned, so a callee that scribbled on the caller's arguments
+    // would be caught here and nowhere above.
+    println!("{}", six(six(0, 0, 0, 0, 0, 1), six(0, 0, 0, 0, 0, 2), 0, 0, 0, 0));
+}

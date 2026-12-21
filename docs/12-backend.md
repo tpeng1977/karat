@@ -417,13 +417,16 @@ wrong. Stage 3 is the answer to that, and it is a compiler that emits C — not 
 
 ### 7.3 Stage 3: `karatc`, a Karat compiler written in Karat, and the fixpoint gate
 
-`bootstrap/karatc/src/main.krt` (2,416 lines, 89 functions, 44 `inventory` goals, 0 errors and 0
+`bootstrap/karatc/src/main.krt` (2,419 lines, 89 functions, 44 `inventory` goals, 0 errors and 0
 warnings under `--deny-warnings`) reads one `.krt` file and prints C on stdout. It is a whole
 front end and a whole emitter: lexer, three passes over the token stream (declarations, prototypes,
 bodies), a Pratt expression parser with the precedence table, a type inference pass over its own
 node kinds, lvalue emission, format-string lowering, and the C naming scheme (`fn_<name>`,
 `m_S_<Type>_<name>`, `struct S_<Type>`, `C_<const>`). It is written in the subset the `c`
-backend lowers (`§ 8.8`), so the Rust toolchain can compile it — and it can compile itself.
+backend lowers (`§ 8.8`), so the Rust toolchain can compile it — and it can compile itself. Since v0.26 the
+direct backend can compile it too: `karat native bootstrap/karatc` builds this compiler with no C
+compiler in the chain (140,288 bytes), and the `karatc` it produces with `karatn` writes byte for
+byte the C this section describes (`§ 8.11`).
 
 The state it keeps lives in four `[i64]` arrays created by `main` and passed by value to every
 function: tokens (4 words each), nodes (4 words each), a `S` state array of counters and five
@@ -433,7 +436,7 @@ visible to its caller, with every write bounds-checked by `§ 8.7`'s second obli
 kept, 56 assumed, 0 proved — a compiler's indices are not provable from its own text, and the
 counter says so rather than the prose).
 
-`bootstrap/karatc/krt_runtime.h` (799 lines) is not a copy of the runtime: it is what
+`bootstrap/karatc/krt_runtime.h` (937 lines) is not a copy of the runtime: it is what
 `karat build --emit-runtime FILE` prints, so the C that `karatc` emits and the C that `karat build`
 emits share one runtime text, and the gate below fails if the checked-in header has drifted.
 
@@ -441,7 +444,7 @@ emits share one runtime text, and the gate below fails if the checked-in header 
 
 1. `karat build --emit-runtime` and hash the result against the checked-in `krt_runtime.h`;
 2. `karat build bootstrap/karatc` → stage 1, a `karatc` binary produced by the Rust backend;
-3. stage 1 compiles `bootstrap/karatc/src/main.krt` → `stage1.c` (93,804 bytes, exit 0, empty
+3. stage 1 compiles `bootstrap/karatc/src/main.krt` → `stage1.c` (90,734 bytes, exit 0, empty
    stderr — the compiler has no diagnostics on its own source);
 4. `cc -std=c11 -O2` → stage 2, and stage 2 compiles the same source → `stage2.c`;
 5. **`stage2.c` must equal `stage1.c` byte for byte.** Then the compiler compiled by itself
@@ -857,11 +860,11 @@ the code generator, the image writer, and a runtime made of instructions rather 
 functions. No `cc`, no assembler, no linker, no object files, no libc. The image calls three
 kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
 
-**Measured** (this machine, `--release`, 20 fixtures in `tests/native`):
+**Measured** (this machine, `--release`, 22 fixtures in `tests/native`):
 
 | | |
 |---|---|
-| images | 3,584 B … 7,168 B; 93,184 B for all twenty |
+| images | 3,584 B … 7,168 B; 105,472 B for all twenty-two |
 | runtime | emitted per routine: a program pays only for `rt_str`/`rt_read_file`/`rt_zeros`/`rt_arg`/`rt_index` that it reaches, so `hello` carries one writer and a number printer and nothing else |
 | imports | 3 (`GetStdHandle`, `WriteFile`, `ExitProcess`) … 8, added on first use |
 | encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms |
@@ -879,10 +882,10 @@ no unwind tables, no debug sections — and, correspondingly, has none of them.
 | `let`, assignment, `+= -= *= /= %= &= \|= ^=` | yes | yes |
 | `if`/`else` (statement and value), `return` | yes | yes |
 | `while` (+ `invariant`/`decreases`), `loop`, `for` over `a..b` and `a..=b`, `break`, `continue` | yes | yes; the two proof clauses are parsed and ignored, exactly as `karat run` ignores them |
-| functions, recursion, up to 4 parameters | yes | yes; 5 or more is refused by name |
+| functions, recursion, any number of parameters | yes | yes; the fifth and later go on the stack — the caller writes `[rsp+32+8(i-4)]`, the callee reads `[rbp+48+8(i-4)]`: the 8-byte return address, the 32-byte shadow space, the pushed `rbp` |
 | `print!`/`println!`/`eprintln!` with `{}`, literal or `const` format string, `{{`/`}}` | yes | yes |
 | `str` values: literals, parameters, returns, `==`/`!=` by content, `{}` of any of them | yes | yes |
-| `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, as a parameter and a return type | yes | yes |
+| `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, `a[i] op= v` for all five operators, as a parameter and a return type | yes | yes; the compound form reads through the same bounds check as `a[i]`, applies `rt_add`/`rt_sub`/`rt_mul`/`rt_div`/`rt_rem`, and stores through `rt_store`, so an index off the end traps before anything is written |
 | `len` of a `str` or a `[i64]`, `byte_at` with its `0` outside the string | yes | yes |
 | `read_file(path)` | yes | yes, through `CreateFileA`/`ReadFile` on a `VirtualAlloc` buffer |
 | `read_stdin()` | yes | yes, `GetStdHandle(-10)` + `ReadFile`, one megabyte and a short read is the length |
@@ -1028,14 +1031,14 @@ A compiler that compiles a subset is a curiosity until it compiles itself. Measu
 2026-12-21, on the development laptop, with no C compiler in the chain:
 
 ```
-karat native bootstrap/karatn                    -> 186,368 B, 126 fn, 182,327 B of x86-64, 74 strings
-karatn        src/main.krt > s1.exe              -> 198,656 B, stderr empty, exit 0
-s1.exe        src/main.krt > s2.exe              -> 198,656 B, stderr empty, exit 0
-s1.exe        src/main.krt   s3.exe              -> 198,656 B, written by itself, no shell
-s1.exe == s2.exe == s3.exe == karat build karatn  -> byte for byte, all 198,656
+karat native bootstrap/karatn                    -> 205,824 B, 129 fn, 202,240 B of x86-64, 76 strings
+karatn        src/main.krt > s1.exe              -> 246,272 B, stderr empty, exit 0
+s1.exe        src/main.krt > s2.exe              -> 246,272 B, stderr empty, exit 0
+s1.exe        src/main.krt   s3.exe              -> 246,272 B, written by itself, no shell
+s1.exe == s2.exe == s3.exe == karat build karatn  -> byte for byte, all 246,272
 ```
 
-The source is 3,581 lines of Karat, written in the subset the compiler accepts, and the three
+The source is 3,902 lines of Karat, written in the subset the compiler accepts, and the three
 stage binaries are the same file — the third one written by `karatn` itself, through
 `write_bytes`, with no shell anywhere in the chain (`01 § 19`). `bootstrap/karatn.ps1` is the gate: it builds stage 0 with
 `karat native` **and again with `karat build`** (C, then `cc`), requires that both builds of the
@@ -1099,11 +1102,13 @@ to `WriteFile`; `str` is a `krt_str` the `c` engine measures with `strlen` and a
 three engines, and `M = zeros(2097152)` became `M = bytes(2097152)` in `karatn`'s `main`, with the
 fourteen `M[i] = v` in `wtext`/`wstr`/`h8`/`h16`/`h32`/`h64`/`build` becoming `set_byte(M, i, v)`.
 The image is then one `write_bytes(out, M, total)` and the shell is gone:
-`karatn src\main.krt out.exe` writes 198,656 bytes, and the compiler built from *that* file writes
-the same 198,656 bytes again. `bootstrap/karatn.ps1` checks both forms and compares them with the
-pipe: **30/30**. The image grew from 182,784 to 198,656 bytes because the six new routines are
-emitted unconditionally, not on first use — the same trade the descriptor makes, taken once
-because a compiler that writes its own output is the point of the stage.
+`karatn src\main.krt out.exe` writes 246,272 bytes, and the compiler built from *that* file writes
+the same 246,272 bytes again. `bootstrap/karatn.ps1` checks both forms and compares them with the
+pipe: **35/35**. The image was 182,784 bytes before that batch of lowerings and grew to 198,656
+because the six new routines are emitted unconditionally, not on first use — the same trade the
+descriptor makes, taken once because a compiler that writes its own output is the point of the
+stage — and to 246,272 in v0.26, for the reason `§ 8.11` gives below: a frame that can hold stack
+parameters is wider for every function, and this compiler has 129 of them.
 
 Three bugs came with those lowerings, and all three are worth naming because each one is a class:
 
@@ -1131,13 +1136,18 @@ print `error[E-0700]: index … is out of bounds for length …` and exit 70. Th
 same in all three; the stderr line is not, and a program that reads both would notice.
 
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
-message; no separate compilation; no `bootstrap/karatn`-written linker. And it is not the last
-stage: `bootstrap/karatc` (§ 7.3) is still the compiler that the C path uses, and `tools/karat` is
-still the compiler that builds `karatn`. The claim this section makes is narrow and measured:
+message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
+not the last stage: `tools/karat` is still written in Rust, and it is still what builds `karatn`
+in the first place. What changed in v0.26 is the middle of the chain: `bootstrap/karatc` — the
+compiler the C path uses — is now also built by `karatn`, and the C it writes is byte-identical to
+the C the `karat build`-built `karatc` writes, so the C fixpoint closes through a compiler no C
+compiler ever built (the subsection below has the measurement). The claim this section makes is
+narrow and measured:
 **the language can compile itself to machine code, directly, and the result is a fixed point
 after one stage — a fixpoint that two different backends reach from the same source, byte for
 byte, that the same driver reaches whether the source arrives on the pipe or is named by an
-argument, and that the compiler now writes to a file it opens itself.**
+argument, that the compiler now writes to a file it opens itself, and that the same compiler
+compiles the rest of the toolchain.**
 
 **Three imports, a table re-laid, and the compiler stopped being a filter.** The driver form
 cost exactly three `kernel32` imports — `CreateFileA`, `CloseHandle`, `GetCommandLineA` — and
@@ -1161,6 +1171,42 @@ every plain `=` from the shape of the right-hand side (`expr_is_str`: a literal,
 binding writes its own flag before anything can read it — the same reason a block's variables
 stay in the table after the block ends, which is what `sym_find` scanning newest-first already
 relies on.
+
+**The next stage: `karatn` compiles `karatc`.** A compiler that reproduces itself proves the
+language can describe *a* compiler. It does not prove the language can describe *this* compiler —
+`bootstrap/karatc` is 2,419 lines with three passes, a Pratt expression parser, a type pass and an
+emitter, and until v0.26 only the C backend could build it, which made "Karat compiles Karat" true
+of the subset compiler and not of the real one. Measured on 2026-12-21:
+
+```
+karat native bootstrap/karatc              -> 140,288 B, 89 fn, 132,122 B of x86-64, 273 strings
+karat native bootstrap/karatn              -> 205,824 B, 129 fn
+karatn karatc/src/main.krt kc.exe          -> 164,352 B, exit 0, no C and no cc in the build
+kc.exe n10-primes/src/main.krt             -> the C the C-built karatc writes, 2,044 B, identical
+kc.exe karatc/src/main.krt                 -> 90,734 B, identical to the C-built karatc's output
+cc -std=c11 -O2 (that C) | the program it makes on the same source -> the same 90,734 B again
+```
+
+So the chain is Karat source → a compiler written in Karat, built by a compiler written in Karat
+with no C compiler anywhere → C → `cc` → the same C, byte for byte. The gate is
+`bootstrap/karatn.ps1`, which grew from 30 checks to **35**.
+
+Six defects stood in the way, and they are worth naming because each is a class rather than an
+instance:
+
+| symptom | what it was | class |
+|---|---|---|
+| `cannot parse near byte N` at `const SYM: i64 = 16;` | `parse_const` only accepted `const NAME = v`, so a type annotation left the parser at `:` | the subset compiler had never met a **typed const**, because its own source only uses untyped ones |
+| `a == b` at the start of a statement was parsed as `a = b` | `compile_body` recognised an assignment by seeing `=` — and the first byte of `==` is `=` | a **parse-level** bug that no fixture could reach: `==` as the first thing in a statement only happens in code written by someone who does not use `if` for everything. `karatc` writes `if c1 == 61` — and, at the top of a loop body, `c == 32` |
+| `a[i] += v` — `check 98` | neither engine's lowering had it; the evaluator and the `c` backend did | an **agreement gap**: the two reference engines accepted what the direct path could not compile, which is exactly the row `§ 8.8` exists to keep visible |
+| a fifth parameter produced garbage (`1234000` for `1234567`) | `karatn` and `native.rs` both passed at most four arguments in registers. Win64 also passes the fifth and later on the stack: the caller writes `[rsp+32+8(i-4)]`, the callee reads `[rbp+48+8(i-4)]`. The first attempt used `+16` and read the shadow space back | a **calling-convention** gap, and the one that had been "worked around" by refusing the case by name |
+| the emitted `.c` was full of `fn_126222336` | `{}` printed a string-returning call's *pointer*: `karatn` decides string-vs-number from a flag (`S_SFLAG`) and had no way to know that a function returns a `str`. `S_FN` is four words per function now, the fourth being "returns a `str`", and `expr_is_str` asks it when a name it cannot find is followed by `(` | a **type-information** gap in a compiler that has no type pass |
+| `substr(s, from, to)` was unknown | `emit_ksubstr`: three arguments in `rcx`/`rdx`/`r8`, three clamps, one `VirtualAlloc(m + 16)`, a byte copy, a NUL | a **missing builtin** — the evaluator and `cgen.rs` had it since v0.13 (`11 § 4`) |
+
+The general lesson is the one `§ 8.11`'s first table already taught, one stage further out: a
+bootstrap finds the bugs a test suite written by the same author does not, and it finds them in
+order, one `cannot parse near byte N` at a time. Two of the six (the `==` statement and the
+string-returning call) are silent-data bugs in the *compiler*, not the compiled program.
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

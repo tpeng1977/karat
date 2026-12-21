@@ -5,7 +5,52 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.25 (this repository state) — `exit`, and a driver that says no
+## v0.26 (this repository state) — `karatn` compiles `karatc`, and the chain closes
+
+v0.25 left one sentence standing: the compiler written in Karat reproduced *itself*, which is a
+statement about a 3,902-line subset compiler and not about the compiler this repository ships. The
+real one, `bootstrap/karatc` (2,419 lines, three passes, a Pratt parser, a type pass and a C
+emitter), could only be built by the C backend — so self-hosting still began with a C compiler.
+This delivery removes that: `karatn` compiles `karatc`, and the C it writes is byte for byte the C
+`karat build` writes.
+
+- **`karat native bootstrap/karatc`** — 140,288 B, 89 functions, 132,122 B of x86-64, no `cc`.
+  **`karatn` on `karatc/src/main.krt`** — a 164,352-byte PE32+. That compiler's output on
+  `n10-primes` is 2,044 B and on its own source 90,734 B, both identical to the C-built `karatc`'s,
+  and `cc` on the second reproduces it byte for byte. `bootstrap/karatn.ps1`: 30/30 → **35/35**.
+- **Five parameters and beyond.** Both direct lowerings stopped at four because Win64 has four
+  argument registers. The rest go on the stack — the caller writes `[rsp+32+8(i-4)]`, the callee
+  reads `[rbp+48+8(i-4)]`: the return address, the 32-byte shadow space, the pushed `rbp`. The
+  first attempt read `[rbp+16+…]` and answered `1234000` for `1234567`; `karatc`'s emitter reaches
+  arity 7, which is what made the refusal a defect rather than a boundary. `tests/native/n21-args5`
+  is the fixture (six, seven and ten parameters, plus calls whose stack arguments are themselves
+  calls).
+- **`a[i] op= v`** for all five operators, in the evaluator's siblings: the direct backend reads
+  through the bounds check, applies the trap-checked arithmetic, and stores back, so an index off
+  the end traps before anything is written. `karatn` does the same in place, with its existing
+  unchecked index (a named deviation, `12 § 8.11`). `tests/native/n22-compound`.
+- **`substr(s, from, to)`** in `karatn`: three arguments, three clamps, one allocation, a byte copy,
+  a NUL. The evaluator and `cgen.rs` had it since v0.13; this compiler had never needed it until it
+  had to compile a compiler that slices its own source.
+- **A `str`-returning call is a `str`.** `karatn` decides string-vs-number from a flag written at
+  every `let` and every `=`, and it had no way to know what a function answers. When the karatn-built
+  `karatc` printed the token text it had just sliced out, the flag said "number" and the `.c` came
+  out full of `fn_126222336`. `S_FN` is four words per function now; the fourth says the return type
+  is `str`, and `expr_is_str` asks it when a name it cannot find is followed by `(`.
+- **A typed `const`** (`const SYM: i64 = 16;`) parsed, and **`==` at the start of a statement** is no
+  longer read as an assignment. The second is a real defect in `karatn` that its own source never
+  triggered: `assign` was "the next byte is `=`", and `==` begins with `=`.
+- **`bootstrap/karatc/src/main.krt`**: `args()` + `for` became `arg(0)` + a `len == 0` check (the
+  direct subset has neither a string array nor `for` over one), and `ty_of` stopped calling `arg` an
+  `i64` — it answers a `krt_str`, which `gcc` had been reporting as
+  `int64_t path = krt_arg(0)` in the C path since the builtin landed.
+- Counts: `tests/native` 20 → **22** fixtures (105,472 B of image); census **42 files / 70,473
+  tokens / 539 items / 412 functions / 6,080 statements**; `tools/karat` 13,303 lines
+  (`native.rs` 2,937); `karatc`'s `stage1.c` **90,734 B** (was 93,804), stage 2 313,308 B, the
+  fixpoint hash `7FB061912C14CCC3…`; the karatn fixpoint 246,272 B (was 198,656 — 129 frames are
+  now wide enough for stack parameters).
+
+## v0.25 — `exit`, and a driver that says no
 
 v0.24 ended with a compiler that could write its own image and still exit 0 after refusing a
 program. `make` would have read that as a success that produced no file, and the gate could only
@@ -32,7 +77,7 @@ check "wrote no image", not "said no".
   clamp here, because a status is a byte wherever a build system reads it, and inventing a range
   would be a third meaning.
 - `docs/01 § 19`, `docs/11 § 4`, `docs/12 § 3`, the parity table in `§ 8.8` and `§ 8.11` name the
-  builtin and the three statuses. `bootstrap/karatc/krt_runtime.h` regenerated (933 lines).
+  builtin and the three statuses. `bootstrap/karatc/krt_runtime.h` regenerated (937 lines).
 
 ## v0.24 — `bytes`, and the compiler writes the file it names
 
