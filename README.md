@@ -49,8 +49,8 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **42 files,
-75,448 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 590 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 425 functions, 6,560
+75,515 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 590 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 425 functions, 6,568
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,310 lines of Karat) is the compiler itself: it reads a `.krt` file and
@@ -270,8 +270,10 @@ are still checked slices with no bodies.
 - Karat compiles itself for the subset it is written in, and that is a smaller claim than "Karat
   compiles Karat". `bootstrap/karatc` reads a `.krt` file and prints C, and `stage1.c` equals
   `stage2.c` byte for byte; it also refuses `match`, closures, traits, generics, `enum` and the
-  `ui` module by name. `bootstrap/lexer` covers the front end up to statements. `12 § 7`–`§ 7.3`
-  are the honest scoreboard, and `§ 8.8` is the list of gaps.
+  `ui` module by name. Measured (`tests/agree.ps1`), it writes a unit for exactly two of the
+  fifteen sources in this repository — its own, and `examples/index` — and refuses the other ten
+  with a named error and exit 65. `bootstrap/lexer` covers the front end up to statements.
+  `12 § 7`–`§ 7.3` are the honest scoreboard, and `§ 8.8` is the list of gaps.
 
 Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, and
 `AGENTS.md` for the rules that keep the claims from drifting.

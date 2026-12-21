@@ -1,0 +1,106 @@
+# language: PowerShell
+# Gate 11: two builds of one compiler agree, including on what they refuse.
+#
+# `bootstrap/karatc` is one source file compiled two ways — by the Rust backend through C
+# (`karat build`) and by the Karat-written compiler straight to machine code (`karatn`). If the two
+# binaries differ on any input, one of the two compilers behind them is wrong, and the fixpoint
+# gates cannot see it: they only ever run the compiler on *its own* source, which is the one input
+# both builds are known to handle.
+#
+# So this gate runs both over every example crate and requires, byte for byte:
+#   * the same exit status (0 = a unit was written, 65 = refused, and the same one),
+#   * the same stdout (the C, or the same prefix of it),
+#   * the same stderr (the same named refusal, in the same place).
+#
+# A crate that takes longer than the budget is reported as slow and not compared — `karatc`'s
+# emitter is quadratic in nesting depth, so two crates here take minutes in either build and
+# comparing them says nothing that the other ten do not.
+#
+# Usage: pwsh tests/agree.ps1 [-TimeoutSec 90]
+
+param([int]$TimeoutSec = 90)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$karat = Join-Path $root 'tools/karat/target/release/karat.exe'
+if (-not (Test-Path $karat)) { Write-Host "agree: no karat at $karat"; exit 1 }
+
+$bad = 0
+$total = 0
+$accepted = 0
+$refused = 0
+$slow = 0
+
+function Say($ok, $msg) {
+    $script:total++
+    if ($ok) { Write-Host "  ok   $msg" } else { Write-Host "  FAIL $msg"; $script:bad++ }
+}
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ("karat-agree-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# The two builds under test.
+$c = Join-Path $work 'karatc-c.exe'
+$n = Join-Path $work 'karatc-n.exe'
+& $karat build (Join-Path $root 'bootstrap/karatc') *> (Join-Path $work 'build.log')
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $root 'bootstrap/karatc/target/c/karatc.exe'))) {
+    Write-Host "agree: karat build bootstrap/karatc failed"; exit 1
+}
+Copy-Item (Join-Path $root 'bootstrap/karatc/target/c/karatc.exe') $c -Force
+& $karat native (Join-Path $root 'bootstrap/karatn') *> (Join-Path $work 'native.log')
+if ($LASTEXITCODE -ne 0) { Write-Host "agree: karat native bootstrap/karatn failed"; exit 1 }
+& (Join-Path $root 'bootstrap/karatn/target/exe/karatn.exe') (Join-Path $root 'bootstrap/karatc/src/main.krt') $n
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $n)) { Write-Host "agree: karatn refused karatc"; exit 1 }
+Say ((Get-Item $c).Length -gt 0 -and (Get-Item $n).Length -gt 0) `
+    ("two builds of karatc: C route " + (Get-Item $c).Length + " B, direct route " + (Get-Item $n).Length + " B")
+
+# Run one compiler on one source, capturing all three results.
+function Run($exe, $src, $tag) {
+    $o = Join-Path $work "$tag.out"
+    $e = Join-Path $work "$tag.err"
+    $p = Start-Process -FilePath $exe -ArgumentList @($src) -RedirectStandardOutput $o `
+        -RedirectStandardError $e -NoNewWindow -PassThru
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        try { $p.Kill() } catch { }
+        return @{ slow = $true }
+    }
+    $p.WaitForExit()
+    return @{
+        slow = $false
+        code = $p.ExitCode
+        out  = [IO.File]::ReadAllBytes($o)
+        err  = ([IO.File]::ReadAllText($e)) -replace "`r`n", "`n"
+    }
+}
+
+$sources = @()
+$sources += Get-ChildItem -Path (Join-Path $root 'examples') -Directory |
+    ForEach-Object { Join-Path $_.FullName 'src/main.krt' } | Where-Object { Test-Path $_ }
+$sources += @(
+    (Join-Path $root 'bootstrap/karatc/src/main.krt'),
+    (Join-Path $root 'bootstrap/karatn/src/main.krt'),
+    (Join-Path $root 'bootstrap/lexer/src/main.krt')
+) | Where-Object { Test-Path $_ }
+
+foreach ($src in $sources) {
+    $name = Split-Path (Split-Path (Split-Path $src -Parent) -Parent) -Leaf
+    $a = Run $c $src "c-$name"
+    $b = Run $n $src "n-$name"
+    if ($a.slow -or $b.slow) {
+        $slow++
+        Write-Host "  slow $name (past $TimeoutSec s, not compared)"
+        continue
+    }
+    if ($a.code -eq 0) { $accepted++ } elseif ($a.code -eq 65) { $refused++ }
+    $sameBytes = [Linq.Enumerable]::SequenceEqual([byte[]]$a.out, [byte[]]$b.out)
+    $sameErr = ($a.err -eq $b.err)
+    $verdict = if ($a.code -eq 0) { "wrote " + $a.out.Length + " B" } else { "refused, exit " + $a.code }
+    $note = if ($sameErr) { "" } else { " (stderr differs)" }
+    Say ($a.code -eq $b.code -and $sameBytes -and $sameErr) `
+        ("$name : both say $verdict$note")
+}
+
+Remove-Item -Recurse -Force $work
+Write-Host ""
+Write-Host "agree: $total check(s), $bad failure(s) — $accepted crate(s) within karatc's subset, $refused refused with a named error, $slow too slow to compare"
+if ($bad -ne 0) { exit 1 }

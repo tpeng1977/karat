@@ -1687,6 +1687,15 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
          print!(")");
         return;
     }
+    // `exit(n)` is `exit(n)`: libc's, included by `krt_runtime.h`, not a function this compiler
+    // emits. Without this line it became `fn_exit` and the unit did not compile — which is how
+    // `karatc` refusing a source (R58-01) turned into `karatc` not building at all.
+    if eq_range(src, s, e, "exit") {
+         print!("exit(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
      print!("fn_");
      print!("{}", substr(src, s, e));
      print!("(");
@@ -2385,6 +2394,15 @@ fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     pass_protos(src, T, S);
     S[S_TOK] = 0;
     pass_bodies(src, T, S, N, A);
+    // A compiler that prints `3 error(s)` and exits 0 tells `make` it succeeded and hands it a
+    // `.c` with holes in it. The holes are real: `karatc` writes `(void)();` where it could not
+    // lower a statement, which compiles and does nothing (`00 § Open`). So a partial unit is not
+    // written at all: no `main`, a named refusal on stderr, and the status `karatn` uses for the
+    // same reason (65, "the input was read and is not a program this compiler can lower").
+    if S[S_NERR] > 0 {
+        eprintln!("karatc: {} error(s) — no C written", S[S_NERR]);
+        exit(65);
+    }
      print!("\n\nint main(int argc, char** argv) "); print_char(123);
      // The same line `cgen.rs` emits in `main`. It is not decoration: without it stage 2 runs in
      // text mode, so the `.c` it writes comes back with a CR before every LF and the fixpoint

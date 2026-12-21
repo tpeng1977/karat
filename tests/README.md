@@ -96,3 +96,22 @@ A ratio that crosses its ceiling (`docs/12 § 10.3`) is a failure, not a note. S
 whose answer changed, and so is a `native` column that improved while the `c` column moved by
 more than the tolerance — the second of those means the machine changed, not the compiler.
 
+
+## The agreement gate
+
+`pwsh tests/agree.ps1` is the eleventh gate and the only one that compares the two compilers on
+inputs that are not their own source. `bootstrap/karatc` is one source file compiled two ways — by
+`karat build` through C, and by `karatn` straight to machine code — and both binaries are run over
+every crate in `examples/` and every compiler in `bootstrap/`. Three things must match byte for
+byte: the exit status, stdout (the C, or the same prefix), and stderr (the same named refusal in the
+same place).
+
+The fixpoint gates cannot see this class of defect by construction: they run the compiler on the one
+input both builds are known to handle. This gate found the size of `karatc`'s subset — two crates
+written, ten refused by name, two too slow to compare — and it is one line away from the only
+`str`-parameter bug the project has had (`karatc: line 2: 5368879664` instead of the sentence in its
+own source).
+
+`-TimeoutSec` bounds each run (default 90 s). A crate past the bound is reported as slow and not
+compared rather than failing: `karatc`'s emitter is quadratic in nesting depth, so `gpu-kernel` and
+`net-service` take minutes in either build, and a comparison that never finishes proves nothing.

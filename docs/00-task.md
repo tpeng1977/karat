@@ -64,9 +64,9 @@ measurement wins.
 | the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter, 2,310 lines — into a 168,448-byte PE32+ (`karat native bootstrap/karatc` is 141,824 B, 89 fn); the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B) and on its own source (90,734 B); `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built | measured: `pwsh bootstrap/karatn.ps1` (46/46); `12 § 8.11` |
 | documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 4,703 lines (`Get-Content docs/*.md | Measure-Object -Line`) |
 | Karat-written compiler code | 8,420 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,310 lines, 89 fn, 44 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 4,611 lines, 142 fn, 48 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11` |
-| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 75,448 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 75,515 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
 | Karat-written front end, item census | matches `karat shape` on 42 `.krt` files, 590 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
-| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 425 functions, 6,560 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
+| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 425 functions, 6,568 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
 
 ## Why a fourth language
 
@@ -413,3 +413,34 @@ through every expression; (b) leave it and say so in `01 § 19`, since a program
 numbers and prints the answer is the only case that sees the difference.
 
 Blocked by. A decision about whether `{}` is specified to print a boolean as a word.
+### Open — `karatc` cannot read `karatn`, and its subset is much smaller than its README implied
+
+Facts, all measured by `tests/agree.ps1` and by hand. With the refusal of R58-01 in place, over the
+twelve example crates and the three bootstrap sources, `bootstrap/karatc` writes a unit for exactly
+two inputs — `examples/index` (2,311 B) and its own source (90,985 B) — and refuses ten with a named
+error: `accel`, `cli-demo`, `compute`, `gui-app`, `gui-demo`, `hello-os`, `http-demo`, `physics`,
+`raytracer`, `bootstrap/lexer`. The names are specific and repeatable: `` `::` is not in the subset
+karatc compiles``, `` `&` `` in a parameter position gives `expected a type`, `push` and the other
+builtin methods give `a method karatc does not lower`, and a `let` whose initializer has no known
+type gives `cannot type this let`.
+
+The exceptions are worse than the refusals. `karatc bootstrap/karatn/src/main.krt` — the other
+bootstrap compiler, 4,624 lines — exits **70** with `error[E-0700]: index N is out of bounds for
+length M`: an index past the end of one of `karatc`'s own tables, not a refusal. Both builds of
+`karatc` do it identically, so it is a defect in the source rather than in either backend. A
+compiler that cannot read its sibling is a compiler whose tables are one size too small, and the
+`E-0700` line is how this one says so.
+
+Why this was invisible until v0.36. `karatc` counted its errors and exited 0, so every consumer —
+`make`, a shell `&&`, this repository's own gates — saw success. The `.c` it wrote for `physics` had
+`(void)();` where each `push` had been and `int64_t d = ;` where an expression had been; that is not
+C, so nothing could have compiled it, and nothing ever did: the examples run through `karat build`
+and `karat native`, which are the Rust emitters. The Karat-written compiler that reproduces itself
+byte for byte is a *subset* compiler, and until v0.36 it did not say so.
+
+What closing it means. In order of cost: (1) the `E-0700` on `karatn`'s source — a table size, and the
+cheapest of the three; (2) `&T` and `&mut T` in parameter and argument position, which most of the
+examples use; (3) `Enum::Variant` paths and struct/enum construction, which `gui-demo` uses 250 times;
+(4) `push` and the other builtin methods, which need a growth helper in `krt_runtime.h` and a
+lowering for `xs.push(v)` as a statement. Until then the honest claim is the table above, and the
+gate keeps it honest by refusing to let the two builds disagree about it.

@@ -5,7 +5,56 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.35 (this repository state) — a `str` parameter is a string, and that was the bug
+## v0.36 (this repository state) — a compiler that refuses, and two builds that agree on what
+
+**`karatc` reported errors and exited 0.** `karatc: 52 error(s)` on the way out, status 0, a `.c`
+on stdout with `(void)();` where a statement it could not lower had been, and `int64_t d = ;` where
+an expression had been. `make` reads that as success. It now prints `karatc: N error(s) — no C
+written`, writes no `main`, and exits 65 — the status `karatn` already used for the same reason.
+
+**What that revealed is the size of the subset.** Those errors were always there; they were just
+invisible. With the refusal in place, over the twelve example crates and the three bootstrap
+sources:
+
+| crate | before | after |
+|---|---|---|
+| `index`, `bootstrap/karatc` | C written, exit 0 | C written, exit 0 (2,311 B; 91,164 B) |
+| accel, cli-demo, compute, gui-app, gui-demo, hello-os, http-demo, physics, raytracer | C written with holes, exit 0 | refused, exit 65, every construct named |
+| `bootstrap/lexer` | C written with holes, exit 0 | refused, exit 65 |
+| `bootstrap/karatn` | C written with holes, exit 0 | **traps, exit 70** — an out-of-bounds read inside `karatc`, filed as `00 § Open` |
+| gpu-kernel, net-service | minutes | minutes (the emitter is quadratic in nesting depth) |
+
+So the honest statement about `bootstrap/karatc` is narrower than "it compiles the examples": it
+compiles *itself* and `index`, and it refuses everything else by name. The examples run through
+`karat build` and `karat native`, which are the Rust emitters and a different, larger subset. What
+changed here is that the compiler no longer claims what it does not do.
+
+**A new gate holds the agreement, because the fixpoint cannot.** `tests/agree.ps1` compiles one
+source two ways — `karat build bootstrap/karatc` (through C) and `karatn` (straight to machine code)
+— and runs both binaries over every example crate and every bootstrap compiler, requiring the same
+exit status, the same stdout bytes and the same stderr text. Fourteen checks, zero failures: two
+crates written, ten refused with the same named errors, two too slow to compare. That gate would
+have caught the `str`-parameter bug of v0.35 in one line (`karatc: line 2: 5368879664` is not
+`karatc: line 2: a method karatc does not lower`), and it is the only gate here that compares the
+two compilers on inputs that are *not* their own source.
+
+**The correction to v0.35's table.** The nine crates it called byte-identical were byte-identical
+*and* invalid: both builds agreed because both emitted the same `(void)();`. Agreement on wrong
+output is not a property worth claiming, and the claim is now made only where a unit was actually
+written — which is what the table above says.
+
+**A refusal has to be lowerable itself.** `exit(65)` came out as `fn_exit(65)` — `karatc`'s own C
+emitter did not know `exit`, so `stage1.c` did not compile and the compiler that refuses a source
+could not be built. `emit_call` now emits `exit(...)`, which is libc's and is included by
+`krt_runtime.h`. Five lines, and the gate that found it was `selfhost.ps1` rather than
+`agree.ps1` — which is the useful part: the refusal path is exercised by the fixpoint too, because
+the compiler that reproduces itself contains the refusal.
+
+**Numbers.** `karatc`'s own C is 91,164 B (was 90,734 B; the refusal costs 430 bytes) and the
+selfhost fixpoint still holds 4/4; `karatn` 252,416 B and its fixpoint 303,104 B byte-identical from
+stage 1 and stage 2 are unmoved; the C-route `karatc` is 343,530 B and the direct one 169,472 B.
+
+## v0.35 — a `str` parameter is a string, and that was the bug
 
 **Six lines, two answers.** `fn show(x: str) { println!("{}", x); } fn main() { show("hello"); }`
 printed `hello` from the interpreter and from `karat build`, and printed `5368717368` from the
@@ -35,6 +84,11 @@ now unconditional, and the crashes are gone:
 The nine crates in that table are byte-identical on stdout *and* stderr, from two builds of one
 compiler. `gui-demo` (4,360 B then `0xC0000005`), `physics` (2,441 B then `0xC0000005`) and
 `raytracer` (2,417 B then `0xC0000005`) now finish.
+
+**v0.36 corrects what that agreement means.** Most of those bytes were C with `(void)();` holes in
+it, which both builds emitted identically and neither should have emitted at all: agreement on wrong
+output is not a property worth claiming. The table is a statement about the two compilers, not about
+the examples; v0.36's table says which crates are actually written.
 
 **What the message said instead of the message.** With the parameter unmarked, `karatc`'s own
 `fail(src, T, S, msg)` — which prints `karatc: line N: <msg>` — printed the *address* of `msg`:

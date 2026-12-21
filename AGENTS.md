@@ -184,8 +184,11 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All ten gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All eleven gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/` and `bootstrap/`; `tests/run.ps1` must report every fixture failing exactly as specified;
+`tests/agree.ps1` must report 0 failures, because it is the only check that runs the *two builds of
+the same compiler* over inputs that are not that compiler's own source — same exit status, same
+stdout bytes, same stderr text, including on the crates both refuse;
 `bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
 front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` and
 `bootstrap/census.ps1` must report 0 mismatches for the same reason one level up — items, then
@@ -503,15 +506,15 @@ Two changes share this baseline. `karat native` no longer emits `call rt_add`-st
 `+ - *`, `a[i]`, `byte_at` or `set_byte` (R55-01..03), and `karatn` images no longer take one
 `VirtualAlloc` per string: one 256 MiB arena, chained when full, with a 64-byte carve and a
 four-byte tail word per object (R56-01..04). `check examples vendor bootstrap --deny-warnings`
-exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files / 75,448 tokens / 590
-items / 425 functions / 6,560 statements / 0 mismatches**;
-`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `tests/native.ps1` **23/23**
+exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files / 75,515 tokens / 590
+items / 425 functions / 6,568 statements / 0 mismatches**;
+`bootstrap/selfhost.ps1` the C fixpoint at **91,164 B** and 4/4; `tests/native.ps1` **23/23**
 over 309,760 B of image; `tests/bench.ps1` four kernels inside their ceilings;
 `bootstrap/karatn.ps1` **46/46** — the parameter probe prints `9 4`, `param`, `hi! x` from
 three engines — with stage 0 at **252,416 B** (native, 142 fn, 248,795 B of x86-64), the
 fixpoint at **303,104 B** — identical from the pipe, from an argument, from the compiler's
 own file write and from the C route — and `karatn` on `karatc/src/main.krt` at
-**168,448 B**, whose own C is 90,734 B and identical to the C route's on six consecutive runs.
+**168,448 B**, whose own C is 91,164 B and identical to the C route's on six consecutive runs.
 A third change came after this baseline and is gated with the same numbers: `params` writes
 `KIND_STR`, because with it unwritten a `str` parameter printed its address (`5368717368`) where the
 interpreter printed `hello`, and `karatc`'s own `fail` said `karatc: line 2: 5368879664` instead of
