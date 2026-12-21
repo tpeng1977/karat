@@ -2548,6 +2548,7 @@ impl Cg {
             "zeros" => format!("krt_zeros({})", a0),
             "sleep_ms" => format!("krt_sleep_ms({})", a0),
             "read_file" => format!("krt_read_file({})", a0),
+            "write_file" => format!("krt_write_file({}, {})", a0, a1),
             "read_stdin" => "krt_read_stdin()".to_string(),
             "byte_at" => format!("krt_byte_at({}, {})", a0, a1),
             "write_byte" => format!("krt_write_byte({})", a0),
@@ -2879,6 +2880,7 @@ impl Cg {
                         "rand" => Ty::I64,
                         "sleep_ms" => Ty::Unit,
                         "read_file" => Ty::Str,
+                        "write_file" => Ty::I64,
                         "read_stdin" => Ty::Str,
                         "byte_at" => Ty::I64,
                         "substr" => Ty::Str,
@@ -3634,6 +3636,18 @@ static krt_str krt_read_file(krt_str path) {
     fclose(f);
     p[got] = 0;
     return p;
+}
+
+/* The other half of `read_file`, and what a compiler needs before its output stops being stdout:
+   `write_file(path, text)` answers the byte count, or 0 when the path cannot be written — a
+   compiler that cannot write a file reports it as a number, not as a trap (`12 § 8.11`). */
+static int64_t krt_write_file(krt_str path, krt_str text) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return 0;
+    size_t n = strlen(text);
+    size_t put = n ? fwrite(text, 1, n, f) : 0;
+    if (fclose(f) != 0) return 0;
+    return (int64_t)put;
 }
 
 /* The same bytes from the pipe instead of a path: what a compiler that is handed its source on

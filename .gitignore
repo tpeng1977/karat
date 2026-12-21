@@ -20,3 +20,6 @@ Thumbs.db
 bootstrap/karatc/tests/*.c
 bootstrap/karatc/tests/*.exe
 bootstrap/karatc/tests/*.err
+
+# A fixture that writes a file, and the file it wrote (see tests/native/n18-file).
+tests/native/*/written.txt

@@ -578,6 +578,18 @@ static krt_str krt_read_file(krt_str path) {
     return p;
 }
 
+/* The other half of `read_file`, and what a compiler needs before its output stops being stdout:
+   `write_file(path, text)` answers the byte count, or 0 when the path cannot be written — a
+   compiler that cannot write a file reports it as a number, not as a trap (`12 § 8.11`). */
+static int64_t krt_write_file(krt_str path, krt_str text) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return 0;
+    size_t n = strlen(text);
+    size_t put = n ? fwrite(text, 1, n, f) : 0;
+    if (fclose(f) != 0) return 0;
+    return (int64_t)put;
+}
+
 /* The same bytes from the pipe instead of a path: what a compiler that is handed its source on
    stdin reads (`12 § 8.11`). One megabyte, the same bound the direct backend allocates, so the
    two engines truncate at the same place rather than one of them growing without end. */

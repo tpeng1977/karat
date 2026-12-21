@@ -268,7 +268,7 @@ body as two closers: five items
 of `karatn/src/main.krt` had been invisible, `12 § 8.11`); `bootstrap/selfhost.ps1` reports the C
 fixpoint and 4/4; `bootstrap/karatn.ps1` reports **27/27** with stage 0 at 171,520 B (native) and
 353,039 B (C), stages 1 and 2 and the argument-form build all at 182,784 B and identical byte for
-byte; `tests/native.ps1` reports **17/17** agreeing three ways;
+byte; `tests/native.ps1` reports **18/18** agreeing three ways;
 `tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures; `tests/run.ps1` 6/6. `read_stdin`
 is a builtin in all
 three engines now (`12 § 8.11`), and the `c` backend's version switches `stdin` to binary mode:

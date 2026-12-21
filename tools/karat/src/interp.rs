@@ -483,6 +483,20 @@ impl Interp {
                     Err(e) => err(format!("cannot read `{path}`: {e}")),
                 }
             }
+            // The other half of `read_file`, and the last thing a compiler needs before it can put
+            // its own output where it wants it instead of on stdout: `write_file(path, text)`
+            // answers with the byte count, and 0 when the path cannot be written — the same
+            // "failure is a value, not a trap" stance `kreadfile` takes in `12 § 8.11`.
+            "write_file" => {
+                let Value::Str(path) = &a0 else {
+                    return err(format!("`write_file` needs a path, found {}", a0.type_name()));
+                };
+                let text = args.get(1).cloned().unwrap_or(Value::Unit).render();
+                match std::fs::write(&**path, text.as_bytes()) {
+                    Ok(_) => Ok(Value::Int(text.len() as i64)),
+                    Err(_) => Ok(Value::Int(0)),
+                }
+            }
             // The same bytes `read_file` would give, from the pipe: what a compiler that is handed
             // its source on stdin needs, and the one builtin `bootstrap/karatn` could not be
             // written without (`12 § 8.11`).

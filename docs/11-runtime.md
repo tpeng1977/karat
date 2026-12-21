@@ -95,7 +95,9 @@ A tiny evaluator that pretended to implement `01` would be a lie. What it actual
 ## 4. Builtins
 
 Functions: `len abs sqrt sin cos tan atan2 floor ceil round pow min max now_ms sleep_ms rand`,
-plus the five a front end needs: `read_file(path) -> str`, `read_stdin() -> str` (every byte on
+plus the six a front end needs: `read_file(path) -> str`, `write_file(path, s) -> i64` (the byte
+count, or `0` when the path cannot be written — failure is a number, because the caller is a
+driver that has to decide what to do about it, `12 § 8.11`), `read_stdin() -> str` (every byte on
 the pipe, and the bytes are **not** newline-translated: the `c` backend switches `stdin` to binary
 mode for it, because a 524-byte source that arrives as 523 makes two engines disagree about
 `len`, `12 § 8.11`), `byte_at(s, i) -> i64` (`0` out of

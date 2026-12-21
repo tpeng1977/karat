@@ -1,0 +1,15 @@
+// The two halves of what a compiler driver does with its output: `write_file` puts a string at a
+// path and answers how many bytes it wrote, `read_file` gives them back. Both are "failure is a
+// value" — a path that cannot be written is 0, not a trap — which is what lets a driver say
+// "cannot write out.exe" and carry on deciding what to do about it (docs/12 § 8.8, § 8.11).
+//
+// The path is in this crate's own directory — the gate runs each fixture with the crate as the
+// working directory (`tests/native.ps1`), so the three engines agree about where it went without
+// an environment variable, and `.gitignore` keeps the artefact out of the repository.
+fn main() {
+    let n = write_file("written.txt", "karatn\n");
+    println!("wrote {}", n);
+    let back = read_file("written.txt");
+    println!("back {} first {}", len(back), byte_at(back, 0));
+    println!("none {}", write_file("no-such-dir/x.txt", "x"));
+}

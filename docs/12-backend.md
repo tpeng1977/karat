@@ -87,10 +87,14 @@ a value, `match` as a value, casts (`as u8` truncates like the interpreter), una
 Methods the backend knows: `str` → `len to_string to_upper to_lower trim repeat contains
 starts_with ends_with parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
 floor`; `bool` → `to_string`; arrays → `join len`. Builtins: `len abs min max sqrt sin cos tan
-atan2 floor ceil round pow now_ms sleep_ms read_file byte_at substr args arg cores par_run
-gpu_run gpu_device zeros`.
+atan2 floor ceil round pow now_ms sleep_ms read_file write_file byte_at substr args arg cores
+par_run gpu_run gpu_device zeros`.
 
-`read_file(path) -> str` reads a whole file and dies with a diagnostic if it cannot; `byte_at(s,
+`read_file(path) -> str` reads a whole file and dies with a diagnostic if it cannot;
+`write_file(path, s) -> i64` puts `s` at `path` and answers the byte count, or `0` when the path
+cannot be written — the two halves of what a driver does with its output, and the reason a
+failure here is a number rather than a trap: a compiler that cannot write `out.exe` has to say so
+and decide, not die in a place with no handler (`§ 8.11`); `byte_at(s,
 i) -> i64` is the byte at `i`, and `0` on a negative or past-the-end index; `substr(s, from, to)
 -> str` is the bytes `[from, to)`, clamped to the string, added because a front end written in
 Karat has to print the name it just found (`§ 7.1`); `args() -> [str]` is
@@ -867,6 +871,9 @@ no unwind tables, no debug sections — and, correspondingly, has none of them.
 | `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, as a parameter and a return type | yes | yes |
 | `len` of a `str` or a `[i64]`, `byte_at` with its `0` outside the string | yes | yes |
 | `read_file(path)` | yes | yes, through `CreateFileA`/`ReadFile` on a `VirtualAlloc` buffer |
+| `read_stdin()` | yes | yes, `GetStdHandle(-10)` + `ReadFile`, one megabyte and a short read is the length |
+| `write_file(path, s)`, the byte count or `0` | yes | yes, `CreateFileA`/`WriteFile`/`CloseHandle`; a path that will not open is `0`, not a trap |
+| `arg(i)` | yes | yes, a quote-aware split of `GetCommandLineA`; `arg(0)` is the first argument a user typed, not the program's path |
 | `substr(s, a, b)`, both ends clamped, a copy | yes | yes |
 | `write_byte(b)`, the low eight bits, one raw byte to stdout | yes | yes; `rt_write` with a length of one. It is the only way a program can produce bytes that are not UTF-8, and it is what a code generator writes an image with (`07` Pass 36) |
 | integer overflow, division by zero, `MIN / -1` | trap, exit 1 | same text, same status |
@@ -928,11 +935,14 @@ than choices:
    `karatn src > out.exe` is the whole interface.
 
 The image it emits is fixed in shape: header `0x400`, `.text` at RVA `0x1000`, `.rdata` at
-`0x1000 + align(code, 0x1000)`, one import descriptor for `kernel32.dll` with `GetStdHandle`,
-`WriteFile` and `ExitProcess`, string objects `[u64 len][bytes][NUL][pad]`, and RIP displacements
-patched as `target − (0x1000 + site + 4)`. `bootstrap/karatn.ps1` is the gate: build, compile two
-examples, check each image is PE32+ with `.text` at `0x1000` and the console subsystem, run them,
-compare bytes, and refuse source it cannot parse. **5/5.**
+`0x1000 + align(code, 0x1000)`, one import descriptor for `kernel32.dll`, string objects
+`[u64 len][bytes][NUL][pad]`, and RIP displacements
+patched as `target − (0x1000 + site + 4)`. The descriptor's thunks are added on first use, in a
+fixed order: `GetStdHandle`, `WriteFile` and `ExitProcess` for a program that prints, then
+`VirtualAlloc`, `ReadFile`, `CreateFileA`, `CloseHandle` and `GetCommandLineA` as the program
+asks for memory, for the pipe, for a file or for its own arguments. `bootstrap/karatn.ps1` is the
+gate: build, compile the fixtures, check each image is PE32+ with `.text` at `0x1000` and the
+console subsystem, run them, compare bytes, and refuse source it cannot parse. **27/27.**
 
 Four more PE facts, from `07` Pass 36, that cost a day the same way the earlier four did — each
 of them produced one of two symptoms, and neither symptom names the field:

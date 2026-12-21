@@ -5,7 +5,28 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.22 (this repository state) — the compiler opens the file it was told to compile
+## v0.23 (this repository state) — a program can write a file, and the third engine has to agree
+
+`read_file` existed in all three engines; `write_file` did not exist at all, which meant a Karat
+program could read a source file and not write a result. A compiler's output is the result.
+
+- `write_file(path, s) -> i64` — the byte count, or `0` when the path cannot be written. Failure
+  is a number because the caller is a driver: `cannot write out.exe` is something a driver reports
+  and decides about, not something that unwinds through a compiler with no handler.
+- The evaluator writes with `std::fs::write`, the `c` backend with `fopen("wb")`/`fwrite`, the
+  direct backend with `CreateFileA(GENERIC_WRITE, CREATE_ALWAYS)`/`WriteFile`/`CloseHandle` on a
+  112-byte frame whose stack arguments do not collide with its locals.
+- `tests/native/n18-file` is the fixture: it writes seven bytes, reads them back and prints the
+  first one, then asks for a path in a directory that does not exist and must print `0`. The
+  expectation was written down before the tool ran. `tests/native.ps1` is **18/18** over 82,432 B
+  of image, and the same program through `karat build` prints the same three lines.
+- `docs/11 § 4`, `docs/12 § 3` and the parity table in `docs/12 § 8.8` name the builtin and what
+  each engine does with it.
+- Not done, and now the shape of the next step rather than a guess: `karatn` still writes its
+  image to stdout, because an image lives in its `[i64]` buffer one byte per word and the language
+  has no mutable byte string to hand `write_file` — that is a language decision (`01`), not a
+  lowering detail.
+## v0.22 — the compiler opens the file it was told to compile
 
 `karatn` could reproduce itself only because a shell handed it its own source on stdin. That
 makes the fixpoint interesting but the compiler unusable: every real compiler is told *which
@@ -818,5 +839,6 @@ compiler needs to read its own source**
 Not recorded. The review log (`docs/07`) is the record of how the documents got here, and it
 is deliberately more detailed than a changelog: a changelog says what shipped, the log says
 what was wrong and why.
+
 
 

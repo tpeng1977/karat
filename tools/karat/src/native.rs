@@ -476,6 +476,7 @@ fn builtin_ty(name: &str) -> Option<Ty> {
     match name {
         "len" | "byte_at" => Some(Ty::Int),
         "read_file" => Some(Ty::Str),
+        "write_file" => Some(Ty::Int),
         "read_stdin" => Some(Ty::Str),
         "arg" => Some(Ty::Str),
         "substr" => Some(Ty::Str),
@@ -573,6 +574,7 @@ struct Usage {
     str: bool,
     read: bool,
     read_stdin: bool,
+    write_file: bool,
     zeros: bool,
     arg: bool,
     index: bool,
@@ -869,6 +871,22 @@ impl<'a> Gen<'a> {
                 self.used.str = true;
                 self.call_rt("rt_read_file");
                 Ok(Ty::Str)
+            }
+            "write_file" => {
+                let (Some(p), Some(t)) = (args.first(), args.get(1)) else {
+                    return Err(Refused::new("`write_file` needs a path and a string"));
+                };
+                self.expr(p)?;
+                let slot = self.st.temp();
+                self.em.store(RAX, disp(slot));
+                self.expr(t)?;
+                self.em.mov_rr(RDX, RAX);
+                self.em.load(RCX, disp(slot));
+                self.st.drop_temp(slot);
+                self.used.write_file = true;
+                self.used.str = true;
+                self.call_rt("rt_write_file");
+                Ok(Ty::Int)
             }
             "read_stdin" => {
                 self.used.read_stdin = true;
@@ -1758,6 +1776,66 @@ impl<'a> Gen<'a> {
         self.em.call("rt_str");
         self.em.mov_ri32(RCX, 1);
         self.em.call_import("ExitProcess");
+        self.em.ret();
+        }
+
+        if self.used.write_file {
+        // `rt_write_file(rcx = path object, rdx = text object)` → the byte count, or 0 when the
+        // path cannot be written. A program that cannot create a file reports it as a number: the
+        // same stance `rt_read_file` takes on a failed open, and what a compiler needs so that
+        // "cannot write out.exe" is not a crash (`12 § 8.11`).
+        self.em.label("rt_write_file");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&112i32.to_le_bytes());
+        self.em.store(RCX, -8); // the two objects, parked
+        self.em.store(RDX, -16);
+        // CreateFileA(path + 8, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, NORMAL, NULL)
+        self.em.load(RCX, -8);
+        self.em.add_imm8(RCX, 8);
+        self.em.mov_ri64(RDX, 0x4000_0000);
+        self.em.xor_rr(R8, R8);
+        self.em.xor_rr(R9, R9);
+        self.em.store_rsp_imm(32, 2);
+        self.em.store_rsp_imm(40, 0x80);
+        self.em.store_rsp_imm(48, 0);
+        self.em.call_import("CreateFileA");
+        self.em.cmp_imm8(RAX, -1);
+        let zero = self.next("wf_zero");
+        let have = self.next("wf_have");
+        self.em.jcc(CC_NE, &have);
+        self.em.jmp(&zero);
+        self.em.label(&have);
+        self.em.store(RAX, -24); // handle
+        // WriteFile(handle, text + 8, [text], &written, NULL)
+        self.em.mov_rr(RCX, RAX);
+        self.em.load(RDX, -16);
+        self.em.add_imm8(RDX, 8);
+        self.em.load(R8, -16);
+        self.em.mov_r_indirect(R8, R8); // [text] — the length word
+        self.em.lea_rbp(R9, -32);
+        self.em.store_rsp_imm(32, 0);
+        self.em.call_import("WriteFile");
+        self.em.test(RAX);
+        let wrote = self.next("wf_wrote");
+        self.em.jcc(CC_NE, &wrote);
+        self.em.jmp(&zero);
+        self.em.label(&wrote);
+        self.em.load(RCX, -24);
+        self.em.call_import("CloseHandle");
+        self.em.load(RAX, -32); // the byte count WriteFile reported
+        self.em.leave();
+        self.em.ret();
+        // Nothing to write to, or nothing written: 0 is the answer, and a caller that cares
+        // compares it with the length it asked for.
+        self.em.label(&zero);
+        self.em.load(RCX, -24);
+        self.em.call_import("CloseHandle");
+        self.em.xor_rr(RAX, RAX);
+        self.em.leave();
         self.em.ret();
         }
 
