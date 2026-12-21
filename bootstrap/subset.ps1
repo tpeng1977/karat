@@ -46,12 +46,19 @@ $cases = @(
     @{ name = 'cli-demo'; files = @('examples/cli-demo/src/main.krt');                              args = @() }
 )
 
+# Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
+# still measures them, on the engine that does accept them: `karat build` must produce a binary
+# whose stdout is `karat run`'s, line for line. A crate on this list is a promise with a date on
+# it, and its reason says what `karatc` would have to learn (`12 § 8.8`).
+$built = @(
+    @{ name = 'physics';   why = 'karatc has no element type for `[Body]`, so `bodies[i].m` would be read as an `i64` (`12 § 8.21`)' }
+    @{ name = 'http-demo'; why = 'karatc does not lower `str.split` yet (`12 § 8.22`)' }
+)
+
 # Crates this compiler refuses, and the reason a reader can check. Each reason names the construct
 # and the section of `docs/12` that explains why it is where it is.
 $refused = @(
-    @{ name = 'physics';     why = '`out.push(..)`: a growable array is refused by name because the proofs assume an array length is written once (`12 § 8.7`)' }
     @{ name = 'raytracer';   why = '`Color` and `App` come from `vendor/ui`, which declares names and has no bodies (`09 § 10`)' }
-    @{ name = 'http-demo';   why = '`str.split(sep)`: the evaluator has it and neither C backend lowers it yet (`12 § 8.8`)' }
     @{ name = 'gui-demo';    why = '`Canvas::circle(..)`: the window host is the evaluator (`12 § 4`)' }
     @{ name = 'accel';       why = '`par_run`/`gpu_run`: the device path emits unchecked arithmetic and has no interpreter to agree with (`12 § 9`)' }
     @{ name = 'compute';     why = '`par_run`/`gpu_run`: same device path (`12 § 9`)' }
@@ -115,6 +122,49 @@ foreach ($case in $cases) {
 }
 
 Write-Host ""
+Write-Host "== the crates the `c` backend builds and karatc does not, yet"
+$builtOk = 0
+foreach ($b in $built) {
+    $name = $b.name
+    $crate = Join-Path $root "examples/$name"
+    $log = Join-Path $work "$name.build.log"
+    & $karat build $crate *> $log
+    $ok = $LASTEXITCODE -eq 0
+    Say $ok "karat build $name$(if (-not $ok) { ' — ' + (((Get-Content $log) | Select-String 'error' | Select-Object -First 1)) })"
+    if (-not $ok) { continue }
+
+    $exe = Join-Path $crate "target/c/$name.exe"
+    $mineOut = Join-Path $work "$name.cbuild.txt"
+    $ranOut = Join-Path $work "$name.run2.txt"
+    $p = Start-Process -FilePath $exe -RedirectStandardOutput $mineOut `
+        -RedirectStandardError (Join-Path $work "$name.cbuild.err") -NoNewWindow -PassThru
+    $p.WaitForExit()
+    $codeMine = $p.ExitCode
+    $p = Start-Process -FilePath $karat -ArgumentList @('run', $crate) `
+        -RedirectStandardOutput $ranOut -RedirectStandardError (Join-Path $work "$name.run2.err") -NoNewWindow -PassThru
+    $p.WaitForExit()
+    $codeRun = $p.ExitCode
+
+    $mine = [regex]::Replace([IO.File]::ReadAllText($mineOut), '\d+(\.\d+)? ms', '<ms>')
+    $ran = [regex]::Replace([IO.File]::ReadAllText($ranOut), '\d+(\.\d+)? ms', '<ms>')
+    Say ($codeMine -eq $codeRun) "${name}: same exit status ($codeMine)"
+    Say ($mine -ceq $ran) "${name}: same stdout, $(($ran -split "`n").Count) lines"
+    if ($mine -cne $ran) {
+        $a = $mine -split "`r?`n"; $b2 = $ran -split "`r?`n"
+        $shown = 0
+        for ($i = 0; $i -lt [Math]::Max($a.Count, $b2.Count) -and $shown -lt 3; $i++) {
+            if ($a[$i] -cne $b2[$i]) {
+                Write-Host "       line $($i + 1)"
+                Write-Host "         c    : $($a[$i])"
+                Write-Host "         run  : $($b2[$i])"
+                $shown++
+            }
+        }
+    }
+    if ($mine -ceq $ran -and $codeMine -eq $codeRun) { $builtOk++ }
+}
+
+Write-Host ""
 Write-Host "== the crates this compiler refuses, and why"
 foreach ($r in $refused) {
     $f = Join-Path $root "examples/$($r.name)/src/main.krt"
@@ -128,6 +178,7 @@ foreach ($r in $refused) {
 Write-Host ""
 if ($bad -eq 0) {
     Write-Host "subset: $passed/$(($cases).Count) crates compiled by karatc and identical to karat run," `
+        "$builtOk/$(($built).Count) built by the c backend and identical to karat run," `
         "and $(($refused).Count) refused by name"
     exit 0
 }

@@ -1410,3 +1410,37 @@ asks whether the compiler reproduces itself cannot see what the compiler prints*
 wrong for as long as it existed, through every fixpoint gate, because the emitted C was identical
 either way — the compiler's own output was correct C that printed nothing. What found it was
 compiling a program whose *output* someone had already written down.
+## Pass 65 — two words the backend could not read
+
+Pass 64 ended with "can it compile my program" and answered with two crates. This pass asked the
+same question of the other ten and let the *first refusal line* order the work. Ten crates, four
+distinct sentences, and the shortest one — ``the `c` backend has no layout for type `&Vec3` `` —
+stood in front of `physics` and `http-demo`, the two crates that are the reason the language exists
+at all (a three-body orbit and an HTTP request). A borrow is a `*` in the emitted C; that it was
+missing is not interesting. What follows is.
+
+| id | file | finding | disposition |
+|---|---|---|---|
+| R65-01 | `tools/karat/src/cgen.rs` (`Ty::Ref`, `Expr::Unary`, `Expr::Field`, `lvalue`, `ty`, `method`) | `&T` had no layout, no `->`, and no call-site rule. `Ty::Ref(Box<Ty>)` renders as `inner*` and zeros to `0`; `&x` on an lvalue is `&(lvalue)`, on a place already of type `&T` it is the value itself (no second `&`), and on a non-place parameter it opens a temporary. A field of a reference base is read with `->`, and a method on `&Struct` passes the address it already holds instead of `&(&v)`. | fixed |
+| R65-02 | `tools/karat/src/cgen.rs` (`ptys`, `arg_for`, `call`, `method`) | The two ends of a call had never been introduced: a parameter declared `&T` receiving a value, and a parameter declared `T` receiving an address. `cc` said so — `expected 'struct S_Vec3 *', but argument 1 has type 'struct S_Vec3'` — on the first `physics` call site that passed `&b`. `arg_for` is the one place that bridges the two, and it needed a parameter type table (`ptys`, keyed `name` for a free function and `T::name` inside an `impl`), which the backend did not have because until now every parameter was a word. | fixed |
+| R65-03 | `tools/karat/src/cgen.rs` (`elem_of`, `elems`, `index`, `store_index`, `for_loop`, `push`) | `[T]` meant `[i64]`: `bodies[i].m` was loaded as an eight-byte integer out of a 24-byte element. `elem_of` asks the `elems` table (what `push` taught the binding) and falls back to the declaration; a non-`i64` element reads through `krt_at` and writes through `krt_at_mut`, which carry the element size *and* the same `E-0700` sentence `krt_at`'s sibling emits. A proved index is still `((const T*)b.p)[i]` — the proof was never about the element width, and `12 § 8.7` says so. | fixed |
+| R65-04 | `tools/karat/src/cgen.rs` (`push` as a statement, `arrlen`, `env`) | `push` had to be a statement, not an expression, because it invalidates a proof: the length the range analysis proved is not the length after the call. The lowering emits ``{ T tmp = v; krt_arr_push(&lv, &tmp, sizeof T); }`` and, in the same breath, removes the binding from `arrlen` and sets its range to TOP — **`push` revokes the length proof it invalidates**, which is why `physics` reports `index: 0 proved, 29 kept, 1 assumed` where it reported `5 proved` before. Deleting a check needs a proof; adding an element deletes one. | fixed |
+| R65-05 | `tools/karat/src/cgen.rs` (`call`, `method`) | `abs` emitted `krt_abs`, the integer absolute value, on a `double`. `physics` prints `max |dE/E|` and printed `0`, because `abs(dE)/abs(e0)` was `(int64_t)0 / (int64_t)e0`. The builtin lowering sees rendered *strings* and no types, so nothing could have caught it there; `call` now asks the argument's type and emits `fabs` for `f64`. An interpreter that prints `1.46e-13` and a binary that prints `0` is the one failure mode `tests/agree.ps1` exists for and could not see, because both engines agreed the program was legal. | fixed |
+| R65-06 | `tools/karat/src/cgen.rs` (`macro_call_slots`) | `println!()` with no arguments was refused with ``the first argument of a print macro must be a string literal``. A print with nothing to print is an empty line, and `physics` ends on one. | fixed |
+| R65-07 | `tools/karat/src/cgen.rs` (`krt_str_split`, `Ty::Str` method table) | `str.split` had no lowering, which is the only thing standing between `http-demo` and a binary. `krt_str_split` matches Rust's `str::split` on both edges that a hand-written splitter gets wrong: a trailing separator yields a final empty segment, and an empty separator yields `len + 2` segments. `ty()` types it `Ty::Arr(Str)` so the result can be looped over and pushed. | fixed |
+| R65-08 | `bootstrap/subset.ps1` | One table became three: 2 crates `karatc` compiles (unchanged), 2 the *Rust* backend now compiles and whose binaries print what `karat run` prints (`physics`, `http-demo`), and 8 refused by name with the reason. A gate that only lists refusals cannot report progress, and the closing line says `2/2 … 2/2 … 8 refused`. | fixed |
+| R65-09 | `docs/07-review-log.md` (R64-10), `AGENTS.md`, `README.md`, `00 § Canonical numbers` | R64-10 recorded `stage1.c` as 325,281 B. It is not: with `karatc`'s source byte-identical at v0.40 and v0.41, `bootstrap/selfhost.ps1` reports **118,097 B** on both trees, which a deliberate revert-and-rebuild of `cgen.rs` confirmed. The number was carried forward without being re-measured, which is the failure this log exists to catch, so it is corrected here rather than quietly. v0.41's measurements: `tools/karat` 13,925 lines (`cgen.rs` 4,387); `stage1.c` 118,097 B (`9B04E316039B9192`), stage 2 327,390 B, 4/4; `karatn` 52/52; ladder 6/6 with `karatc` as machine code at 217,600 B writing the same 163,148 B; diff 82,476 tokens, shape 633 items, census 450 functions / 7,238 statements; proofs 8 crates / 110 comparisons; `physics` prints 20 lines from its binary and `http-demo` 33. | fixed |
+| R65-10 | `tools/karat/src/cgen.rs`, `bootstrap/karatc/krt_runtime.h` | The runtime is generated (`build --emit-runtime`) and a gate fails if it drifts. `krt_arr` gained a third word and `krt_arr_push` and `krt_str_split` appeared, so the header grew to 41,549 B and every C-route binary grew with it (stage 2 327,390 B against 315,356 B). A generated file that a gate compares is the reason this was a one-command change and not a hunt. | fixed |
+
+The lesson is R65-09, and it is about this log rather than about the compiler. **A number in a
+delivery note that nobody re-ran is a rumour with a decimal point in it.** R64-10's `325,281` was
+plausible — it was the size of *a* file in *a* fixpoint — and it survived one review because a
+reviewer reads a table for consistency, not for truth. The same pass produced R65-05, where a
+backend and an interpreter both said "legal" about a program that computed `0` instead of `1.46e-13`;
+the number that was wrong there was printed on the terminal, and the number that was wrong here was
+printed in a document, and only one of them was being compared against anything.
+
+One method note, because it cost an hour: restoring `cgen.rs` with `Copy-Item` after a revert gives
+the file an *older* timestamp, `cargo` decides the tree is fresh, and `cargo build --release -j4`
+prints `Finished in 0.06s` and rebuilds nothing. Touch the file (`(Get-Item src\cgen.rs).LastWriteTime
+= Get-Date`) before believing any measurement taken after a copy.

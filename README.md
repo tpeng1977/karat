@@ -39,12 +39,12 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.40 is self-hosted — one C compile, no Rust after it, the compiler reproduces itself byte for byte — and it now compiles a demo: `examples/cli-demo`, table and all, prints what `karat run` prints.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
+Status: **v0.41 is self-hosted — one C compile, no Rust after it, the compiler reproduces itself byte for byte — and it compiles demos: `examples/cli-demo`, `examples/physics` and `examples/http-demo` print, from a compiled binary, what `karat run` prints.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
 read as well as on a store. `karatc` reads `karatn`'s source and prints 163,148 bytes
-of C for it; `karatn` compiles `karatc` into 216,576
+of C for it; `karatn` compiles `karatc` into 217,600
 bytes of machine code. **That C, compiled once by `cc`, is a `karatn` that produces the same
 316,416-byte image as the native one** — so one C compile is
 enough to get from a Karat-written compiler to a self-reproducing Karat compiler, and the Rust
@@ -65,13 +65,13 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **44 files,
-77,965 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **44 files, 633 items, 0
+82,476 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **44 files, 633 items, 0
 mismatches**) and the statement grammar (`bootstrap/census.ps1`, **44 files, 450 functions, 7,238
 statements, 0 mismatches**).
 
-`bootstrap/karatc` (2,310 lines of Karat) is the compiler itself: it reads a `.krt` file and
+`bootstrap/karatc` (3,316 lines of Karat) is the compiler itself: it reads a `.krt` file and
 prints C. `karat native` builds it (140,288 bytes, 89 functions) and `karatn` compiles it
-(216,576 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
+(217,600 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
 compiles the compiler into `stage1.c`, `cc` builds that into stage 2, stage 2 compiles the same
 source into `stage2.c`, and **the two are byte-identical**. Four test programs must print exactly
 what was written down for them before the tool ran. A compiler that reproduces itself and gets
@@ -114,15 +114,15 @@ clears the kind it hands out, the table records `KIND_STR`, `KIND_ARR` or unknow
 that compiles the compiler compiles `karatc` again — 168,448 B, and the same 2,044 B of C
 (`12 § 8.11`).
 
-With that table honest, the type in a declaration became readable, and this delivery reads it: a
-parameter declared `[i64]` or `bytes` is a buffer whose elements are eight bytes with the trap for
-an index off the end, and a parameter declared `str` is *known* to be a string. Acting on that last
-word is not shipped: with `str` parameters marked, the `karatn`-built `karatc` crashes on two of the
-twelve example crates and hangs on a third, while the `karat build`-built `karatc` compiles the same
-sources — so the marking is written, tested and off, and `00 § Open` carries the reproducer instead
-of a sentence that says it works. What did come out of measuring it is the arena below: marking the
-parameters made `karatn` compile the compiler in twenty minutes instead of one second, because every
-string it built was its own `VirtualAlloc`.
+With that table honest, the type in a declaration became readable, and the deliveries after it read
+it: a parameter declared `[i64]` or `bytes` is a buffer whose elements are eight bytes with the trap
+for an index off the end, and a parameter declared `str` is *known* to be a string — `params` records
+`KIND_STR`, `a[i]` on a string is one byte as a string of length 1, and a `str` parameter concatenates
+with `+`, so `f("hi")` and `f("hi" + "!")` print the same thing in an image as in the evaluator
+(`12 § 8.11`, `bootstrap/karatn.ps1` 52/52). The bug that paragraph used to describe — slot 1 of one
+function reading the kind of slot 1 of the function above it, so an array parameter was read one byte
+at a time as text — is closed by `sym_add` clearing the kind it hands out, and the compiler that
+compiles the compiler compiles `karatc` again: 217,600 B, and the same 2,044 B of C (`12 § 8.11`).
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
 three kernel32 imports, a runtime made of instructions. `hello` is 3,584 bytes and takes 0.1 ms;

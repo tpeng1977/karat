@@ -73,7 +73,7 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,310 lines)
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (3,316 lines)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (937 lines)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
@@ -81,7 +81,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,611 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,860 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -653,3 +653,32 @@ table), 10 refused by name.
 sources are inside `karatc`'s subset — `examples/index`, `examples/cli-demo`, and the two compilers
 themselves — and the eleven other crates under `examples/` are refused by name, each with the
 construct that refuses it and the section that explains it.
+## Baseline, re-measured 2026-12-21, after a borrow, a growable array and `split`
+
+The `c` backend stops refusing the two crates the language exists for. `examples/physics` and
+`examples/http-demo` now build, run, and print — from their binaries, once wall-clock numbers are
+masked — exactly what `karat run` prints: 20 lines of three-body orbit and 33 lines of HTTP request.
+Four features bought that, all of them in `tools/karat/src/cgen.rs`, and none of them a new
+obligation: `&T` as a type with `->` on a reference base and one call-site rule (`arg_for`) that
+bridges a declared `&T` parameter and a value argument in either direction; a growable array whose
+element type is remembered (`elem_of`, `elems`), indexed through `krt_at`/`krt_at_mut` for any
+element width, with `push` as a *statement* that revokes the length proof it invalidates
+(`physics` reports `index: 0 proved, 29 kept, 1 assumed` where `index` reports `5 proved`); `abs` on
+an `f64` lowered to `fabs`, because `krt_abs` on a double printed `max |dE/E| 0` where the
+interpreter printed `1.46e-13`; and `krt_str_split` matching Rust's `str::split` on both edges.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff`/`shape`/`census` **44 files / 82,476 tokens / 633 items / 450 functions / 7,238 statements /
+0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1`
+23/23 over 309,760 B; `tests/proofs.ps1 -Fuzz 30` **8 crates / 110 comparisons / 0 failures**;
+`tests/bench.ps1` four kernels inside their ceilings; `bootstrap/selfhost.ps1` the C fixpoint at
+**118,097 B** (`stage2.c == stage1.c`, FNV-1a `9B04E316039B9192`), stage 2 327,390 B, 4/4;
+`bootstrap/karatn.ps1` **52/52**; `bootstrap/ladder.ps1` **6/6** — to `karatc` as machine code at
+**217,600 B**, writing the same 163,148 B of C as the C-route compiler. `bootstrap/subset.ps1` now
+reports three tables: **2/2 crates compiled by `karatc` and identical to `karat run`, 2/2 built by
+the `c` backend and identical to `karat run` (`physics`, `http-demo`), and 8 refused by name.**
+
+`tools/karat` is 13,925 lines in 11 files with no dependency (`cgen.rs` 4,387); `bootstrap/karatc`
+is 3,316 lines and 104 functions; `bootstrap/karatn` is 4,860 lines and 148 functions. The runtime
+header a C route compiles against is generated (`build --emit-runtime`) and is now 41,549 B; a gate
+fails if it drifts.

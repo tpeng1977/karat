@@ -503,8 +503,10 @@ static char* krt_alloc(size_t n) {
     return p;
 }
 
-/* A fixed array: `(ptr, len)`. The element type is static, so nothing is boxed. */
-typedef struct { const void* p; int64_t n; } krt_arr;
+/* An array: `(ptr, len, capacity)`. The element type is static, so nothing is boxed; the third
+   word is what `push` grows against, and an array that has never been pushed to is exact (`c == n`).
+   A `push` may reallocate, which is why an array is a place rather than a value: `12 § 4.3`. */
+typedef struct { const void* p; int64_t n; int64_t c; } krt_arr;
 
 /* An array literal is a *fresh* buffer per evaluation. The compound literal the values are
    written in has automatic storage, so returning its address — `fn mk() -> [i64] { [1, 2, 3] }`
@@ -518,6 +520,7 @@ typedef struct { const void* p; int64_t n; } krt_arr;
 static krt_arr krt_zeros(int64_t n) {
     krt_arr a;
     a.n = n;
+    a.c = n;
     a.p = calloc((size_t)(n > 0 ? n : 1), sizeof(int64_t));
     if (!a.p) krt_fatal("out of memory in `zeros`");
     return a;
@@ -530,7 +533,25 @@ static krt_arr krt_arr_lit(const void* src, int64_t n, int64_t esz) {
     if (n > 0) memcpy(p, src, (size_t)n * (size_t)esz);
     a.p = p;
     a.n = n;
+    a.c = n > 0 ? n : 0;
     return a;
+}
+
+/* `v.push(x)`: one element at the end, doubling the buffer when it is full. The doubling is why
+   the capacity is in the struct rather than inferred: `n` pushes cost `n` copies, not `n²`, and a
+   physics demo pushes tens of thousands of vectors into a trajectory (`12 § 8.17`). */
+static void krt_arr_push(krt_arr* a, const void* src, int64_t esz) {
+    if (a->n >= a->c) {
+        int64_t cap = a->c > 0 ? a->c * 2 : 4;
+        void* p = malloc((size_t)cap * (size_t)esz);
+        if (!p) krt_fatal("out of memory in `push`");
+        if (a->n > 0) memcpy(p, a->p, (size_t)a->n * (size_t)esz);
+        free((void*)(uintptr_t)a->p);
+        a->p = p;
+        a->c = cap;
+    }
+    memcpy((char*)(uintptr_t)a->p + a->n * (int64_t)esz, src, (size_t)esz);
+    a->n += 1;
 }
 
 /* A proof the C compiler cannot see is a proof that buys nothing. `krt_assume` hands one fact
@@ -619,6 +640,27 @@ static int64_t krt_get_i64(krt_arr a, int64_t i) {
         exit(70);
     }
     return ((const int64_t*)a.p)[i];
+}
+
+/* The checked form of `a[i]` for an element type that is not `i64`: same branch, same sentence,
+   same status, and a stride the caller passes because the element knows its own size and the
+   runtime does not (`12 § 8.7`). */
+static const void* krt_at(krt_arr a, int64_t i, int64_t esz) {
+    if (i < 0 || i >= a.n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)a.n);
+        exit(70);
+    }
+    return (const char*)a.p + i * esz;
+}
+
+static void* krt_at_mut(krt_arr a, int64_t i, int64_t esz) {
+    if (i < 0 || i >= a.n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)a.n);
+        exit(70);
+    }
+    return (char*)(uintptr_t)a.p + i * esz;
 }
 
 /* The checked form of `a[i] = v`. Same branch, same code, same status as the read: a store is
@@ -735,9 +777,63 @@ static char* krt_substr(krt_str s, int64_t from, int64_t to) {
     return p;
 }
 
+/* `s.split(sep)`: the parts, in order, with the separator's text dropped — the shape an HTTP
+   parser needs and the shape `run` has. It follows Rust's `str::split` to the letter, including
+   the two cases nothing else would agree on: a string that ends with the separator has an empty
+   last part, and an empty separator yields an empty part, one part per byte, and an empty part —
+   `len + 2` of them. Two engines that disagree about how many words a header has disagree about
+   the header (`12 § 8.17`). */
+static krt_arr krt_str_split(krt_str s, krt_str sep) {
+    int64_t sl = s ? (int64_t)strlen(s) : 0;
+    int64_t pl = sep ? (int64_t)strlen(sep) : 0;
+    int64_t cap = 8, n = 0;
+    const char** v = (const char**)malloc((size_t)cap * sizeof(char*));
+    if (!v) krt_fatal("out of memory in `split`");
+    if (pl == 0) {
+        int64_t k;
+        cap = sl + 2;
+        v = (const char**)realloc((void*)(uintptr_t)v, (size_t)cap * sizeof(char*));
+        if (!v) krt_fatal("out of memory in `split`");
+        v[n++] = krt_substr(s, 0, 0);
+        for (k = 0; k < sl; k += 1) v[n++] = krt_substr(s, k, k + 1);
+        v[n++] = krt_substr(s, sl, sl);
+    } else {
+        int64_t start = 0, i = 0;
+        for (;;) {
+            int hit = i + pl <= sl && memcmp(s + i, sep, (size_t)pl) == 0;
+            if (hit) {
+                if (n == cap) {
+                    cap *= 2;
+                    v = (const char**)realloc((void*)(uintptr_t)v, (size_t)cap * sizeof(char*));
+                    if (!v) krt_fatal("out of memory in `split`");
+                }
+                v[n++] = krt_substr(s, start, i);
+                i += pl;
+                start = i;
+            } else if (i + pl > sl) {
+                if (n == cap) {
+                    cap *= 2;
+                    v = (const char**)realloc((void*)(uintptr_t)v, (size_t)cap * sizeof(char*));
+                    if (!v) krt_fatal("out of memory in `split`");
+                }
+                v[n++] = krt_substr(s, start, sl);
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    {
+        krt_arr a;
+        a.p = v;
+        a.n = n;
+        a.c = cap;
+        return a;
+    }
+}
+
 static krt_arr krt_args_v;
-static krt_arr krt_args(void) { return krt_args_v; }
-static krt_str krt_arg(int64_t i) {
+static krt_arr krt_args(void) { return krt_args_v; }static krt_str krt_arg(int64_t i) {
     if (i < 0 || i >= krt_args_v.n || !krt_args_v.p) return "";
     return ((const char* const*)krt_args_v.p)[i];
 }

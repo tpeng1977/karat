@@ -1,3 +1,62 @@
+## v0.41 — a borrow, a growable array, and the two crates those unlocked
+
+`karat build` refused three of the twelve crates in `examples/`, and refused them with the same two
+words: `&Vec3`. A physics demo takes a 24-byte vector by address, and a provision that can only pass
+values by copy could not compile one. This release lowers the borrow, the growable array and
+`str.split` — and two more crates now print, from the compiled binary, what `karat run` prints, line
+for line.
+
+**`&T` is a level the backend adds, not a level the program writes** (`12 § 8.20`). `ty_text` strips
+`&`, then `mut`, then a lifetime, and `Ty::Ref(inner)` prints `inner*`. A call site that passes a
+value to a parameter declared `&T` gets the `&` it did not write — `arg_for`, driven by a new `ptys`
+table of every function's declared parameter types — and a call site that passes an address where a
+value is wanted gets `(*x)`. A field read through a borrow is `v->x`; a method on a borrow is the
+borrowed type's method with the address it already has, rather than `&(&v)`.
+
+**A growable array, and the proof withdrawn when its length changes** (`12 § 8.21`). `krt_arr` gained
+a third word — the capacity — and `krt_arr_push` doubles it, so `n` pushes cost `n` copies. `let mut
+out = [];` records its element type at the first `push`, because an empty literal has no element to
+inspect and `[i64]` would be a guess. And the rule that keeps `12 § 8.7` true: **`push` removes the
+binding from `arrlen` and sets its range to `TOP` in the statement it emits**, so every later `v[i]`
+is checked and every earlier one was proved against a length that was still true. `physics` reports
+`index: 0 proved, 29 kept, 1 assumed` — that count is the price, paid in branches.
+
+Elements that are not `i64` are the same obligation with a stride: `krt_at(a, i, sizeof(T))` and
+`krt_at_mut` answer a pointer after the same `E-0700` check, and a proved index is still a plain load.
+
+**`str.split`** (`12 § 8.22`), following Rust's `str::split` to the letter — including the empty last
+part for a trailing separator and `len + 2` parts for an empty separator, the two cases a second
+implementation gets wrong.
+
+Two smaller things that were silently wrong: `abs(x)` on an `f64` emitted `krt_abs`, an *integer*
+absolute value, which made `physics` report `max |dE/E| 0` where the interpreter reported `1.46e-13`
+— physics's drift is computed as `abs(dE) / abs(e0)`, and two integer zeros divide to zero. And
+`println!()` with no arguments — a blank line — demanded a string literal it could not find.
+
+Measured, all thirteen gates green:
+
+  check examples vendor bootstrap --deny-warnings   20 crates / 22 files, 446 functions, 253 goals
+  tests/run.ps1                                     6/6
+  tests/agree.ps1                                   19 checks, 0 failures
+  bootstrap/diff.ps1                                44 files / 82,476 tokens / 0
+  bootstrap/shape.ps1                               44 files / 633 items / 0
+  bootstrap/census.ps1                              44 files / 450 fn / 7,238 st / 0
+  bootstrap/selfhost.ps1                            fixpoint 118,097 B,
+                                                    FNV 9B04E316039B9192, 4/4
+  bootstrap/karatn.ps1                              52/52
+  tests/native.ps1                                  23/23, 309,760 B of image
+  tests/proofs.ps1 -Fuzz 30                         8 crates / 110 comparisons / 0 failures
+  tests/bench.ps1                                   every kernel inside its ceiling
+  bootstrap/ladder.ps1                              6/6
+  bootstrap/subset.ps1                              2/2 by karatc, 2/2 by `karat build`,
+                                                    8 refused by name
+
+`physics` prints its 20 lines and `http-demo` its 33 from both engines, identical once the wall-clock
+numbers are masked — and `subset.ps1` now measures that for the crates `karatc` cannot compile yet,
+so the gap between the two engines is a table in a gate instead of a sentence in a document.
+
+Docs: `12 § 8.20`–`8.22`, `12 § 4` and `12 § 8.8`'s refusal rows, `00 § Canonical numbers`,
+`README`, `AGENTS`, and review log Pass 65.
 ## v0.40 — the compiler can compile a demo, and the demo prints the same table
 
 `bootstrap/karatc` read one file and lowered one file's worth of the language. Three of the

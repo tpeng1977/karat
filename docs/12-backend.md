@@ -161,7 +161,7 @@ backend fails loudly instead of emitting something that compiles and means somet
 | the `ui` module (`use ui::{…}`) | needs the Win32 host in `ui.rs`; `karat run` has it, a `c` build does not |
 | `asm!(…)` and unknown macros | there is no lowering, and guessing one is how a compiler lies |
 | an expression whose type cannot be inferred | the emitted C must be types-first; guessing silently changes results |
-| `.push`/`.pop` and other mutating array methods | the emitted `krt_arr` is a fixed `(ptr, len)`; a length that can change is a length no bounds proof may rely on (§ 8.7) |
+| `.pop`/`.clear` and the other mutating array methods | `push` *is* lowered (§ 8.21): it grows the buffer and withdraws the length proofs after it. `pop` and `clear` shrink, and a shrink changes the same premise in the other direction with no caller to re-check against (§ 8.7) |
 | `?`, `try`, `resume` | effect handlers are `02 § 5`; not lowered |
 | a recursive `gpu_run` kernel | OpenCL has no recursion, and a device program that recurses does not build (§ 9) |
 | a chunk function that touches the runtime — `println!`, any other macro, a method such as `to_string`, `parse`, `len`, `now_ms`, allocation | the device has no stdio, clock or heap. The device keeps `abs`/`min`/`max` and the operators, and nothing else (§ 9). A method or macro that slipped through would emit a call the device compiler rejects, and a rejected device program is a *silent* CPU fallback — so it is refused at the call site instead |
@@ -827,12 +827,14 @@ Three items, all refused **by name with a file and a line**, none of them silent
 | `karat run` accepts | `karat build` says | what it would take |
 |---|---|---|
 | closures (`\|x: i64\| { … }` as a value) | `closures are not implemented by the `c` backend` | a capture list, an environment struct, and one specialised C function per closure. The evaluator captures *by reference* (`Rc<RefCell<…>>`), so the environment has to be a pointer to the outer frame's cells, not a copy — the argument is about aliasing, and it is the same argument § 8.7 defers |
-| `.push`/`.pop`/`.clear` | `push` is not a method the `c` backend implements` | a growable representation, after which `n` is no longer written once, and *every* index proof needs a borrow fact to survive a growth (§ 8.7) |
+| `.pop`/`.clear` | `` `pop` is not a method the `c` backend implements`` | a shrink rather than a growth: `push` proves the model by withdrawing the length proofs it invalidates (§ 8.21), and there is no equivalent move for a length that shrinks under a proof already made |
 | the `ui` module, `asm!`, effect handlers | one line each (`§ 4`) | a Win32 host in the binary, an assembler, a runtime for effects — none of them is a compiler question |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
-`i64` (read, written, allocated with `zeros`, in a field, in a parameter, in a return type),
-structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
+any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
+written, allocated with `zeros`, grown with `push`, in a field, in a parameter, in a return type,
+`&T`/`&mut T` parameters with the borrow the emitter adds at each call site (§ 8.20), `str.split`
+(§ 8.22), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
 `continue`, `return`, recursion, methods on structs, `req`/`ens`/`invariant`, and every builtin in
 `11 § 4` — including `rand`, which was missing until the audit that produced this section (it now
 shares the evaluator's xorshift64\* and constant seed, so the same program prints the same four
@@ -1512,6 +1514,71 @@ Two if-expressions in `karatc` were rewritten as statements for the same reason,
 the rule: `karatn`'s subset has no `if` used as a value, so a file that must be inside that subset
 may not use one. That is a *deviation*, named here rather than hidden — `if` is a value in the
 language (`01`), in `karat run`, in `karat build` and in `karatc`; it is not a value in `karatn`.
+
+### 8.20 A borrow is a level the backend adds, not a level the program writes
+
+`&T`, `&mut T` and `&'a T` are one layout — `T*` — and the section that follows is what makes the
+other two `examples/` crates (`physics`, `http-demo`) compile: a 24-byte `Vec3` passed by address,
+not copied into every frame that touches it.
+
+Three things had to be true at once, and each one is a place where the naive lowering is wrong.
+
+**The type.** `ty_text` strips `&`, then `mut`, then a lifetime, and what is left is the inner type;
+`Ty::Ref(inner)` prints `inner*`. A lifetime is dropped because the machine never sees one, and
+because a type that carries a lifetime it cannot check is a promise this backend would be making
+for someone else.
+
+**The borrow at the call site.** `fn sub(&self, o: &Vec3) -> Vec3` is called as `a.sub(b)` — the
+language auto-borrows, `01 § 12` — so the emitter has to add the `&` the source did not write. That
+needs the *declared* parameter types, which is why `collect` fills a `ptys` table for every free
+function and every method, and why `arg_for` exists: given a declared `&T` and an argument that is a
+value, it emits `&(lvalue)`, or a temporary for an argument that is not a place. Given a declared
+`T` and an argument that is already an address, it emits `(*x)`. Nothing else changes an argument.
+
+**The read through it.** `v.x` where `v: &Vec3` is `v->x`, and `v.len()` where `v` is `&Vec3` is
+`Vec3`'s method with `v` as its receiver — already an address, so it is not borrowed twice, which is
+what `&(&v)` would be. `Expr::Field` and `method()` each ask the type before choosing `.` or `->`.
+
+What this is not: a borrow checker. `12 § 8.7` says the array proofs rest on the *structure* of the
+emitted C, and the same sentence covers a reference: a `&T` parameter is a pointer the callee may
+read, and `&mut T` is a pointer it may write, and which one it is is enforced by the reader, not by
+this backend. The reason the language can get away with that is the same reason it can get away with
+the array premise — the subset has no aliasing feature that would make it a lie.
+
+### 8.21 A growable array, and the proof that is withdrawn when the length changes
+
+`let mut out = []; … out.push(v);` is how a physics demo collects a trajectory and how a raytracer
+collects pixels, and it was refused by name for eleven releases because `8.7`'s premise is "the
+length of an array is written once". The premise is not abandoned; it is *localised*.
+
+The runtime's array is `krt_arr { const void* p; int64_t n; int64_t c; }` — the third word is the
+capacity, `push` doubles it, and `n` pushes therefore cost `n` copies rather than `n²`. A binding
+whose initialiser is `[]` records its element type at the moment the program says what it holds: the
+first `push` into it. That is why `elems` exists next to `arrlen` — `[]` has no element to inspect,
+so `Ty::Arr(I64)` would be a guess, and a guess here is a struct read as an integer.
+
+The proof rule, stated as a sentence a reader can check against the code: **`push` removes the
+binding from `arrlen` and sets its range to `TOP` in the same statement it is emitted.** Every later
+`v[i]` in that function is therefore checked, and every earlier one was proved against a length that
+was still true when it was used. A proof is not deleted when the thing it assumed changes; it stops
+being available, which is what `12 § 8.7` means by "a length is written once".
+
+Element types other than `i64` are the same obligation with a stride: `krt_at(a, i, sizeof(T))`
+answers a pointer after the same `E-0700` check, and a proved index is a plain `((const T*)a.p)[i]`.
+`physics` reports `index: 0 proved, 29 kept, 1 assumed` — the 29 are the reads after a `push`, and
+that number is the price of the feature, paid in branches, not in a claim.
+
+### 8.22 `str.split`, and the two cases nothing else would agree on
+
+`http-demo`'s first line is `buf.split("\r\n\r\n")` — a request head, a header block, a body — and
+the evaluator has had `split` since v0.1 while neither C backend lowered it. `krt_str_split` now
+does, following Rust's `str::split` to the letter: a string that ends with the separator has an empty
+last part, and an empty separator yields `len + 2` parts (an empty head, one part per byte, an empty
+tail). Those two cases are not decoration. They are the two a second implementation gets wrong, and
+two engines that disagree about how many words a header has disagree about the header.
+
+`http-demo` compiles now, and prints 33 lines that are `karat run`'s 33 lines — the request, the
+route, the status line, the header block, all of it.
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

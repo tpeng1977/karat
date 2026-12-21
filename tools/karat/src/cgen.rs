@@ -25,6 +25,11 @@ pub enum Ty {
     Struct(String),
     /// A fixed array literal: `(ptr, len)` at run time, element type known statically.
     Arr(Box<Ty>),
+    /// `&T` / `&mut T`: a borrowed place, which C spells `T*`. This is a *layout*, not a borrow
+    /// checker — `12 § 8.7` says so in as many words — and what it buys is the thing a 24-byte
+    /// vector needs: a parameter that is an address, a field read through it (`v->x`), and a
+    /// method whose receiver is not copied on the way in.
+    Ref(Box<Ty>),
 }
 
 impl Ty {
@@ -38,6 +43,7 @@ impl Ty {
             Ty::Unit => "void".into(),
             Ty::Struct(n) => format!("struct S_{n}"),
             Ty::Arr(_) => "krt_arr".into(),
+            Ty::Ref(t) => format!("{}*", t.c()),
         }
     }
 
@@ -47,6 +53,7 @@ impl Ty {
             Ty::F64 => Some("0.0"),
             Ty::Bool => Some("false"),
             Ty::Str => Some("\"\""),
+            Ty::Ref(_) => Some("0"),
             Ty::Unit | Ty::Struct(_) | Ty::Arr(_) | Ty::Bytes => None,
         }
     }
@@ -396,6 +403,16 @@ pub struct Cg {
     /// (`12 § 8.7`). Length itself never changes: the arrays this backend emits are fixed, and
     /// the growing operations are refused by name.
     arrlen: HashMap<String, i64>,
+    /// What a `push` said the element type of a binding is, keyed like `arrlen` by the *declared
+    /// C name*. `let mut v = [];` has no element to inspect, so the first `push` into `v` is where
+    /// the program says what `v` holds — and the element type decides the stride of every later
+    /// `v[i]` (`12 § 8.17`).
+    elems: HashMap<String, Ty>,
+    /// The declared parameter types of every function the crate defines, keyed `name` for a free
+    /// function and `T::name` for one in an `impl`. A parameter typed `&T` is an address in C, and
+    /// a call site that wrote a value has to be given one — that is what `12 § 8.13` means by
+    /// "a borrow is a level the emitter adds, not a level the program writes".
+    ptys: HashMap<String, Vec<Ty>>,
 }
 
 impl Cg {
@@ -420,6 +437,8 @@ impl Cg {
             dev: false,
             dev_calls: Vec::new(),
             arrlen: HashMap::new(),
+            elems: HashMap::new(),
+            ptys: HashMap::new(),
         }
     }
 }
@@ -620,6 +639,28 @@ impl Cg {
         }
     }
 
+    /// The element type of an array expression, counting what `push` taught the emitter about a
+    /// binding whose initialiser was `[]` — an empty literal says `[i64]` because it has no
+    /// element to inspect, and the first `push` is where the program says what it meant.
+    fn elem_of(&self, base: &Expr) -> R<Ty> {
+        if let Expr::Path(p) = base {
+            if p.len() == 1 {
+                if let Some((_, c)) = self.lookup(&p[0]) {
+                    if let Some(t) = self.elems.get(&c) {
+                        return Ok(t.clone());
+                    }
+                }
+            }
+        }
+        match self.ty(base)? {
+            Ty::Arr(t) => Ok(*t),
+            other => err(format!(
+                "cannot index a value of type `{}`: only arrays are indexable (`12 § 8.7`)",
+                other.c()
+            )),
+        }
+    }
+
     /// `a[i]`, with the bounds check emitted only when the intervals cannot prove it safe.
     ///
     /// `int_op`'s rule applied to a different obligation (`12 § 8.7`): the proof is
@@ -629,17 +670,30 @@ impl Cg {
     fn index(&mut self, base: &Expr, idx: &Expr) -> R<String> {
         let b = self.ex(base)?;
         let i = self.ex(idx)?;
-        let elem = match self.ty(base)? {
-            Ty::Arr(t) => *t,
-            other => {
-                return err(format!(
-                    "cannot index a value of type `{}`: only arrays are indexable (`12 § 8.7`)",
-                    other.c()
-                ))
-            }
-        };
+        let elem = self.elem_of(base)?;
         if elem != Ty::I64 {
-            return err("only arrays of `i64` are indexable by the `c` backend (`12 § 8.7`)");
+            // Every other element type: the same obligation, one load through a pointer whose
+            // stride is the element's size. `str` and `[T]` elements are two words, a struct is
+            // its own size, and the runtime check does not care which — it is the same branch and
+            // the same `E-0700` sentence as `[i64]` (`12 § 8.7`).
+            let c = elem.c();
+            let ir = self.range_of(idx);
+            if let Some(n) = self.static_len(base) {
+                if ir.lo >= 0 && ir.hi < n as i128 {
+                    self.stats.idx_proved += 1;
+                    return Ok(format!("((const {c}*){b}.p)[{i}]"));
+                }
+            }
+            if self.dev {
+                return err(
+                    "an index inside a `gpu_run` kernel needs a length the compiler knows: the \
+                     device has no bounds check to fall back on (`12 § 9`)",
+                );
+            }
+            self.stats.idx_kept += 1;
+            return Ok(format!(
+                "(*((const {c}*)krt_at({b}, {i}, (int64_t)sizeof({c}))))"
+            ));
         }
         let len = self.static_len(base);
         let ir = self.range_of(idx);
@@ -685,17 +739,30 @@ impl Cg {
         let b = self.ex(base)?;
         let i = self.ex(idx)?;
         let v = self.ex(value)?;
-        let elem = match self.ty(base)? {
-            Ty::Arr(t) => *t,
-            other => {
-                return err(format!(
-                    "cannot assign into a value of type `{}`: only arrays are indexable (`12 § 8.7`)",
-                    other.c()
-                ))
-            }
-        };
+        let elem = self.elem_of(base)?;
         if elem != Ty::I64 {
-            return err("only arrays of `i64` are writable by the `c` backend (`12 § 8.7`)");
+            let c = elem.c();
+            let ir = self.range_of(idx);
+            if let Some(n) = self.static_len(base) {
+                if ir.lo >= 0 && ir.hi < n as i128 {
+                    self.stats.idx_proved += 1;
+                    self.flush_pre();
+                    self.line(&format!("(({c}*)(uintptr_t){b}.p)[{i}] = {v};"));
+                    return Ok(());
+                }
+            }
+            if self.dev {
+                return err(
+                    "a store inside a `gpu_run` kernel needs a length the compiler knows: the \
+                     device has no bounds check to fall back on (`12 § 9`)",
+                );
+            }
+            self.stats.idx_kept += 1;
+            self.flush_pre();
+            self.line(&format!(
+                "(*(({c}*)krt_at_mut({b}, {i}, (int64_t)sizeof({c})))) = {v};"
+            ));
+            return Ok(());
         }
         let len = self.static_len(base);
         let ir = self.range_of(idx);
@@ -1494,6 +1561,24 @@ impl Cg {
 
     fn ty_text(&self, t: &str) -> R<Ty> {
         let t = t.trim();
+        // `&T`, `&mut T`, `&'a T`: three spellings of one layout. A lifetime is not part of what
+        // the machine sees, so it is dropped here rather than carried and ignored later.
+        if let Some(rest) = t.strip_prefix('&') {
+            let mut rest = rest.trim();
+            if let Some(r) = rest.strip_prefix("mut") {
+                if r.starts_with(char::is_whitespace) {
+                    rest = r.trim();
+                }
+            }
+            if rest.starts_with('\'') {
+                rest = rest.split_whitespace().nth(1).unwrap_or("").trim();
+            }
+            let inner = self.ty_text(rest)?;
+            if inner == Ty::Unit {
+                return err("`&()` is not a type: a reference points at a sized value");
+            }
+            return Ok(Ty::Ref(Box::new(inner)));
+        }
         match t {
             "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" => Ok(Ty::I64),
             "f32" | "f64" => Ok(Ty::F64),
@@ -1562,16 +1647,27 @@ impl Cg {
         }
         for f in &prog.fns {
             let r = self.fn_ret(f)?;
+            let mut ps = Vec::new();
+            for t in &f.param_types {
+                ps.push(self.ty_text(t)?);
+            }
+            self.ptys.insert(f.name.clone(), ps);
             self.fns.insert(f.name.clone(), r);
             self.decl_of.insert(f.name.clone(), f.clone());
         }
         for i in &prog.impls {
             for f in &i.fns {
                 let r = self.fn_ret(f)?;
+                let key = format!("{}::{}", i.ty, f.name);
+                let mut ps = Vec::new();
+                for t in &f.param_types {
+                    ps.push(self.ty_text(t)?);
+                }
+                self.ptys.insert(key.clone(), ps);
                 if f.self_param {
-                    self.methods.insert(format!("{}::{}", i.ty, f.name), r);
+                    self.methods.insert(key, r);
                 } else {
-                    self.assoc.insert(format!("{}::{}", i.ty, f.name), r);
+                    self.assoc.insert(key, r);
                 }
             }
         }
@@ -1910,6 +2006,29 @@ impl Cg {
                     }
                 }
             }
+            // `v.push(x)` is a *statement*: it grows the array's buffer and writes one element at
+            // the end, and the length it changes is exactly the premise an index proof rests on.
+            // So the emitter forgets what it knew about that binding's length, and every later
+            // `v[i]` in the same function pays for a check again — the proof is not deleted, it is
+            // withdrawn the moment something writes what it assumed (`12 § 8.7`).
+            Stmt::Expr(Expr::Method(recv, name, args), _) if name == "push" && args.len() == 1 => {
+                let et = self.ty(&args[0])?;
+                let lv = self.lvalue(recv)?;
+                let v = self.ex(&args[0])?;
+                self.flush_pre();
+                let tmp = self.fresh("pushv");
+                let c = et.c();
+                self.line(&format!(
+                    "{{ {c} {tmp} = {v}; krt_arr_push(&{lv}, &{tmp}, (int64_t)sizeof({c})); }}"
+                ));
+                if let Expr::Path(p) = &**recv {
+                    if p.len() == 1 {
+                        self.elems.insert(lv.clone(), et);
+                        self.arrlen.remove(&lv);
+                        self.env.insert(p[0].clone(), Rg::TOP);
+                    }
+                }
+            }
             Stmt::Expr(e, _) => {
                 let v = self.ex(e)?;
                 self.flush_pre();
@@ -2146,13 +2265,7 @@ impl Cg {
                 self.line("}");
             }
             other => {
-                let t = self.ty(other)?;
-                let Ty::Arr(elem) = t else {
-                    return err(format!(
-                        "`for` over `{}` is not implemented by the `c` backend",
-                        describe(other)
-                    ));
-                };
+                let elem = self.elem_of(other)?;
                 let av = self.ex(iter)?;
                 self.flush_pre();
                 let arr = self.fresh("arr");
@@ -2160,7 +2273,7 @@ impl Cg {
                 self.line(&format!("krt_arr {arr} = {av};"));
                 self.line(&format!("for (int64_t {k} = 0; {k} < {arr}.n; {k} += 1) {{"));
                 self.ind += 1;
-                let c = self.declare(name, (*elem).clone());
+                let c = self.declare(name, elem.clone());
                 self.line(&format!(
                     "{} {} = ((const {}*){}.p)[{}];",
                     elem.c(),
@@ -2197,8 +2310,13 @@ impl Cg {
             Expr::Field(b, f) => match &**b {
                 Expr::Path(p) if p.len() == 1 && p[0] == "self" => Ok(format!("self->{f}")),
                 other => {
+                    let by_ref = matches!(self.ty(other), Ok(Ty::Ref(_)));
                     let r = self.ex(other)?;
-                    Ok(format!("({}).{}", r, f))
+                    if by_ref {
+                        Ok(format!("({})->{}", r, f))
+                    } else {
+                        Ok(format!("({}).{}", r, f))
+                    }
                 }
             },
             // A store through an index is a store into a buffer, not a change to the array's
@@ -2239,8 +2357,14 @@ impl Cg {
             Expr::Field(b, f) => match &**b {
                 Expr::Path(p) if p.len() == 1 && p[0] == "self" => format!("self->{f}"),
                 other => {
+                    // `v.x` where `v` is `&Vec3` is a field of the place `v` borrows, i.e. `v->x`.
+                    let by_ref = matches!(self.ty(other), Ok(Ty::Ref(_)));
                     let r = self.ex(other)?;
-                    format!("({}).{}", r, f)
+                    if by_ref {
+                        format!("({})->{}", r, f)
+                    } else {
+                        format!("({}).{}", r, f)
+                    }
                 }
             },
             Expr::Index(base, idx) => self.index(base, idx)?,
@@ -2258,6 +2382,24 @@ impl Cg {
                         }
                     }
                     "!" => format!("(!{})", v),
+                    // `&x` is the address of the place, and `&v` where `v` is already `&T` is `v`:
+                    // taking the address of a borrow is what a method body does when it forwards
+                    // its receiver, and C must not end up with a `T**` there.
+                    "&" => {
+                        if matches!(self.ty(x), Ok(Ty::Ref(_))) {
+                            v
+                        } else {
+                            match &**x {
+                                Expr::Path(_) | Expr::Field(..) => format!("&({})", self.lvalue(x)?),
+                                other => {
+                                    let ty = self.ty(other)?;
+                                    let tmp = self.fresh("ref");
+                                    self.pre.push(format!("{} {} = {};", ty.c(), tmp, v));
+                                    format!("&{tmp}")
+                                }
+                            }
+                        }
+                    }
                     _ => v,
                 }
             }
@@ -2379,15 +2521,59 @@ impl Cg {
         err(format!("`{joined}` is not a value the `c` backend knows"))
     }
 
+    /// One call argument, borrowed or dereferenced so that it matches the parameter the callee
+    /// declared. `v.dot(w)` is written in Karat and `dot` takes `&Vec3`, so C needs `&(w)`; the
+    /// program never writes the `&`, which is what makes a 24-byte vector a value at the source
+    /// and an address in the frame (`12 § 8.13`).
+    fn arg_for(&mut self, want: Option<&Ty>, a: &Expr) -> R<String> {
+        let have = self.ty(a);
+        match (want, &have) {
+            (Some(Ty::Ref(_)), Ok(have)) if !matches!(have, Ty::Ref(_)) => match a {
+                Expr::Path(_) | Expr::Field(..) => Ok(format!("&({})", self.lvalue(a)?)),
+                other => {
+                    let t = self.ty(other)?;
+                    let v = self.ex(other)?;
+                    let tmp = self.fresh("arg");
+                    self.pre.push(format!("{} {} = {};", t.c(), tmp, v));
+                    Ok(format!("&{tmp}"))
+                }
+            },
+            (Some(Ty::Ref(_)), Ok(Ty::Ref(_))) => self.ex(a),
+            (Some(_), Ok(Ty::Ref(_))) => {
+                let v = self.ex(a)?;
+                Ok(format!("(*({}))", v))
+            }
+            _ => self.ex(a),
+        }
+    }
+
     fn call(&mut self, callee: &Expr, args: &[Expr]) -> R<String> {
         if let Expr::Path(p) = callee {
             if p.len() == 1 && (p[0] == "par_run" || p[0] == "gpu_run") {
                 return self.accel_call(&p[0], args);
             }
         }
+        let key = match callee {
+            Expr::Path(p) if p.len() == 1 => Some(p[0].clone()),
+            Expr::Path(p) if p.len() == 2 => Some(format!("{}::{}", p[0], p[1])),
+            _ => None,
+        };
+        let pty = key.as_ref().and_then(|k| self.ptys.get(k)).cloned();
+        // `abs` is two functions wearing one name: `krt_abs` on an `i64` and `fabs` on an `f64`.
+        // The choice needs the argument's type, which is still known here and is not known to
+        // `builtin` — which is why this one is answered before the arguments are rendered.
+        if let Some(k) = &key {
+            if k == "abs" && args.len() == 1 && !self.fns.contains_key("abs") {
+                if self.ty(&args[0])? == Ty::F64 {
+                    let a = self.ex(&args[0])?;
+                    return Ok(format!("fabs({})", a));
+                }
+            }
+        }
         let mut vals = Vec::new();
-        for a in args {
-            vals.push(self.ex(a)?);
+        for (i, a) in args.iter().enumerate() {
+            let w = pty.as_ref().and_then(|v| v.get(i));
+            vals.push(self.arg_for(w, a)?);
         }
         let join = vals.join(", ");
         // `len(x)` means "number of elements" for an array and "number of bytes" for a `str`,
@@ -2708,9 +2894,21 @@ impl Cg {
 
     fn method(&mut self, recv: &Expr, name: &str, args: &[Expr]) -> R<String> {
         let rt = self.ty(recv)?;
+        // The method's declared parameter types drive the argument form: `sub(&self, o: &Vec3)`
+        // called as `a.sub(b)` needs `&(b)`, and the source never says so (`12 § 8.13`).
+        let mkey = match &rt {
+            Ty::Struct(t) => Some(format!("{}::{}", t, name)),
+            Ty::Ref(i) => match &**i {
+                Ty::Struct(t) => Some(format!("{}::{}", t, name)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let pty = mkey.as_ref().and_then(|k| self.ptys.get(k)).cloned();
         let mut vals = Vec::new();
-        for a in args {
-            vals.push(self.ex(a)?);
+        for (i, a) in args.iter().enumerate() {
+            let w = pty.as_ref().and_then(|v| v.get(i));
+            vals.push(self.arg_for(w, a)?);
         }
         if let Ty::Struct(t) = &rt {
             let key = format!("{}::{}", t, name);
@@ -2730,6 +2928,23 @@ impl Cg {
             let mut all = vec![self_arg];
             all.extend(vals);
             return Ok(format!("m_{}_{}({})", t, name, all.join(", ")));
+        }
+        // A method on `&T` is the same method: the receiver already *is* the address the callee
+        // wants, so it is passed as it stands rather than borrowed a second time.
+        if let Ty::Ref(inner) = &rt {
+            if let Ty::Struct(t) = &**inner {
+                let key = format!("{}::{}", t, name);
+                if !self.methods.contains_key(&key) {
+                    return err(format!("`{t}` has no method `{name}` the `c` backend knows"));
+                }
+                let self_arg = match recv {
+                    Expr::Path(p) if p.len() == 1 && p[0] == "self" => "self".to_string(),
+                    _ => self.ex(recv)?,
+                };
+                let mut all = vec![self_arg];
+                all.extend(vals);
+                return Ok(format!("m_{}_{}({})", t, name, all.join(", ")));
+            }
         }
         let a0 = vals.first().cloned().unwrap_or_default();
         let r = self.ex(recv)?;
@@ -2756,6 +2971,7 @@ impl Cg {
             (Ty::Str, "contains") => format!("(strstr({}, {}) != NULL)", r, a0),
             (Ty::Str, "starts_with") => format!("(strncmp({}, {}, strlen({})) == 0)", r, a0, a0),
             (Ty::Str, "parse") => format!("krt_parse_i64({})", r),
+            (Ty::Str, "split") => format!("krt_str_split({}, {})", r, a0),
             (Ty::I64, "to_string") => format!("krt_i64_str({})", r),
             (Ty::I64, "abs") => format!("krt_abs({})", r),
             (Ty::F64, "to_string") => format!("krt_f64_str({})", r),
@@ -2774,6 +2990,12 @@ impl Cg {
     fn macro_call_slots(&mut self, args: &[Expr], to_buf: Option<&str>, to_err: bool) -> R<Vec<String>> {
         let mut lines = Vec::new();
         let stream = if to_err { "stderr" } else { "stdout" };
+        // `println!()` — no format string at all — is an empty line, and it is how a demo puts a
+        // blank between two blocks. There is no argument to read a string literal from, so this
+        // has to be answered before the literal is demanded.
+        if args.is_empty() {
+            return Ok(lines);
+        }
         let Some(Expr::Str(fmt)) = args.first() else {
             return err("the first argument of a print macro must be a string literal");
         };
@@ -2944,16 +3166,32 @@ impl Cg {
                         Some(x) => x.clone(),
                         None => return err(format!("cannot infer the type of `{t}::{name}`")),
                     },
+                    // A method on a borrow is the method of the borrowed type: `&Vec3` has
+                    // `Vec3`'s methods, which is what makes `12 § 8.13`'s `->` usable at all.
+                    Ty::Ref(inner) => match &**inner {
+                        Ty::Struct(t) => match self.methods.get(&format!("{}::{}", t, name)) {
+                            Some(x) => x.clone(),
+                            None => return err(format!("cannot infer the type of `{t}::{name}`")),
+                        },
+                        other => {
+                            return err(format!(
+                                "cannot infer the type of `{}::{name}`",
+                                other.c()
+                            ))
+                        }
+                    },
                     Ty::Str => match name.as_str() {
                         "len" => Ty::I64,
                         "to_string" | "to_upper" | "to_lower" | "trim" | "repeat" => Ty::Str,
                         "contains" | "starts_with" | "ends_with" => Ty::Bool,
                         "parse" => Ty::I64,
+                        "split" => Ty::Arr(Box::new(Ty::Str)),
                         _ => return err(format!("cannot infer the type of `str::{name}`")),
                     },
                     Ty::Arr(_) => match name.as_str() {
                         "join" => Ty::Str,
                         "len" => Ty::I64,
+                        "push" => Ty::Unit,
                         _ => return err(format!("cannot infer the type of `[..]::{name}`")),
                     },
                     Ty::I64 => match name.as_str() {
@@ -2977,16 +3215,31 @@ impl Cg {
                     },
                 }
             }
-            Expr::Field(b, f) => match self.ty(b)? {
-                Ty::Struct(t) => match self.fields.get(&(t.clone(), f.clone())) {
-                    Some(x) => x.clone(),
-                    None => return err(format!("`{t}` has no field `{f}`")),
-                },
-                other => return err(format!("cannot take field `{f}` of `{}`", other.c())),
-            },
+            Expr::Field(b, f) => {
+                // A field of a borrow is a field of the borrowed place: `&Req` has `Req`'s fields.
+                let base = match self.ty(b)? {
+                    Ty::Ref(inner) => *inner,
+                    t => t,
+                };
+                match base {
+                    Ty::Struct(t) => match self.fields.get(&(t.clone(), f.clone())) {
+                        Some(x) => x.clone(),
+                        None => return err(format!("`{t}` has no field `{f}`")),
+                    },
+                    other => return err(format!("cannot take field `{f}` of `{}`", other.c())),
+                }
+            }
             Expr::Unary(op, x) => {
                 if op == "!" {
                     Ty::Bool
+                } else if op == "&" {
+                    // `&mut v` on a `&T` is that same `&T`: the emitter does not add a level, and
+                    // the type must not either, or `12 § 8.7`'s `a[i]` proof would be made about a
+                    // pointer to a pointer.
+                    match self.ty(x)? {
+                        r @ Ty::Ref(_) => r,
+                        t => Ty::Ref(Box::new(t)),
+                    }
                 } else {
                     self.ty(x)?
                 }
@@ -3605,8 +3858,10 @@ static char* krt_alloc(size_t n) {
     return p;
 }
 
-/* A fixed array: `(ptr, len)`. The element type is static, so nothing is boxed. */
-typedef struct { const void* p; int64_t n; } krt_arr;
+/* An array: `(ptr, len, capacity)`. The element type is static, so nothing is boxed; the third
+   word is what `push` grows against, and an array that has never been pushed to is exact (`c == n`).
+   A `push` may reallocate, which is why an array is a place rather than a value: `12 § 4.3`. */
+typedef struct { const void* p; int64_t n; int64_t c; } krt_arr;
 
 /* An array literal is a *fresh* buffer per evaluation. The compound literal the values are
    written in has automatic storage, so returning its address — `fn mk() -> [i64] { [1, 2, 3] }`
@@ -3620,6 +3875,7 @@ typedef struct { const void* p; int64_t n; } krt_arr;
 static krt_arr krt_zeros(int64_t n) {
     krt_arr a;
     a.n = n;
+    a.c = n;
     a.p = calloc((size_t)(n > 0 ? n : 1), sizeof(int64_t));
     if (!a.p) krt_fatal("out of memory in `zeros`");
     return a;
@@ -3632,7 +3888,25 @@ static krt_arr krt_arr_lit(const void* src, int64_t n, int64_t esz) {
     if (n > 0) memcpy(p, src, (size_t)n * (size_t)esz);
     a.p = p;
     a.n = n;
+    a.c = n > 0 ? n : 0;
     return a;
+}
+
+/* `v.push(x)`: one element at the end, doubling the buffer when it is full. The doubling is why
+   the capacity is in the struct rather than inferred: `n` pushes cost `n` copies, not `n²`, and a
+   physics demo pushes tens of thousands of vectors into a trajectory (`12 § 8.17`). */
+static void krt_arr_push(krt_arr* a, const void* src, int64_t esz) {
+    if (a->n >= a->c) {
+        int64_t cap = a->c > 0 ? a->c * 2 : 4;
+        void* p = malloc((size_t)cap * (size_t)esz);
+        if (!p) krt_fatal("out of memory in `push`");
+        if (a->n > 0) memcpy(p, a->p, (size_t)a->n * (size_t)esz);
+        free((void*)(uintptr_t)a->p);
+        a->p = p;
+        a->c = cap;
+    }
+    memcpy((char*)(uintptr_t)a->p + a->n * (int64_t)esz, src, (size_t)esz);
+    a->n += 1;
 }
 
 /* A proof the C compiler cannot see is a proof that buys nothing. `krt_assume` hands one fact
@@ -3721,6 +3995,27 @@ static int64_t krt_get_i64(krt_arr a, int64_t i) {
         exit(70);
     }
     return ((const int64_t*)a.p)[i];
+}
+
+/* The checked form of `a[i]` for an element type that is not `i64`: same branch, same sentence,
+   same status, and a stride the caller passes because the element knows its own size and the
+   runtime does not (`12 § 8.7`). */
+static const void* krt_at(krt_arr a, int64_t i, int64_t esz) {
+    if (i < 0 || i >= a.n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)a.n);
+        exit(70);
+    }
+    return (const char*)a.p + i * esz;
+}
+
+static void* krt_at_mut(krt_arr a, int64_t i, int64_t esz) {
+    if (i < 0 || i >= a.n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)a.n);
+        exit(70);
+    }
+    return (char*)(uintptr_t)a.p + i * esz;
 }
 
 /* The checked form of `a[i] = v`. Same branch, same code, same status as the read: a store is
@@ -3837,9 +4132,63 @@ static char* krt_substr(krt_str s, int64_t from, int64_t to) {
     return p;
 }
 
+/* `s.split(sep)`: the parts, in order, with the separator's text dropped — the shape an HTTP
+   parser needs and the shape `run` has. It follows Rust's `str::split` to the letter, including
+   the two cases nothing else would agree on: a string that ends with the separator has an empty
+   last part, and an empty separator yields an empty part, one part per byte, and an empty part —
+   `len + 2` of them. Two engines that disagree about how many words a header has disagree about
+   the header (`12 § 8.17`). */
+static krt_arr krt_str_split(krt_str s, krt_str sep) {
+    int64_t sl = s ? (int64_t)strlen(s) : 0;
+    int64_t pl = sep ? (int64_t)strlen(sep) : 0;
+    int64_t cap = 8, n = 0;
+    const char** v = (const char**)malloc((size_t)cap * sizeof(char*));
+    if (!v) krt_fatal("out of memory in `split`");
+    if (pl == 0) {
+        int64_t k;
+        cap = sl + 2;
+        v = (const char**)realloc((void*)(uintptr_t)v, (size_t)cap * sizeof(char*));
+        if (!v) krt_fatal("out of memory in `split`");
+        v[n++] = krt_substr(s, 0, 0);
+        for (k = 0; k < sl; k += 1) v[n++] = krt_substr(s, k, k + 1);
+        v[n++] = krt_substr(s, sl, sl);
+    } else {
+        int64_t start = 0, i = 0;
+        for (;;) {
+            int hit = i + pl <= sl && memcmp(s + i, sep, (size_t)pl) == 0;
+            if (hit) {
+                if (n == cap) {
+                    cap *= 2;
+                    v = (const char**)realloc((void*)(uintptr_t)v, (size_t)cap * sizeof(char*));
+                    if (!v) krt_fatal("out of memory in `split`");
+                }
+                v[n++] = krt_substr(s, start, i);
+                i += pl;
+                start = i;
+            } else if (i + pl > sl) {
+                if (n == cap) {
+                    cap *= 2;
+                    v = (const char**)realloc((void*)(uintptr_t)v, (size_t)cap * sizeof(char*));
+                    if (!v) krt_fatal("out of memory in `split`");
+                }
+                v[n++] = krt_substr(s, start, sl);
+                break;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    {
+        krt_arr a;
+        a.p = v;
+        a.n = n;
+        a.c = cap;
+        return a;
+    }
+}
+
 static krt_arr krt_args_v;
-static krt_arr krt_args(void) { return krt_args_v; }
-static krt_str krt_arg(int64_t i) {
+static krt_arr krt_args(void) { return krt_args_v; }static krt_str krt_arg(int64_t i) {
     if (i < 0 || i >= krt_args_v.n || !krt_args_v.p) return "";
     return ((const char* const*)krt_args_v.p)[i];
 }
