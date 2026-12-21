@@ -11,12 +11,25 @@
 A systems language and toolchain that tries to keep three things that have never been kept
 together: Rust's ownership, Rattle's machine-checked contracts, and C++'s reach.
 
+**Where this is going.** The workload that decides whether any of this was worth doing is AI
+compute: the machine is a CPU with a GPU, an NPU and a TPU beside it, and today each of those is
+programmed in a different language, through a different framework, with its own runtime in the way.
+Karat's bet is that one language, one AST and one set of contracts, compiling straight to each
+processor, is not merely tidier but *faster* — the layers between a program and the silicon are
+where the time goes. `docs/00-task.md § AI compute` states that as five claims a gate can measure
+and says which of them exist; `docs/03-targets.md § 5.1` says what each rung — CPU, GPU, NPU, TPU —
+asks of the compiler. **Only the first rung, and half of the second, are real**: `par_run` across
+every core, and one OpenCL path (`gpu_run`) that falls back to the CPU when there is no usable
+device. NPU and TPU are a plan with a rule attached — a rung is claimed only when a gate runs it on
+hardware that exists here, and this box exposes no accelerator tier at all, which the loader reports
+rather than hides.
+
 **The name.** A karat is the number an assay reports: 24 of 24 is fine gold, 14 is not, and the
 number is what a buyer acts on. That is what `karat trust` prints — how much of a crate is
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.30 has a front end, an executable core, two backends, and a compiler written in
+Status: **v0.31 has a front end, an executable core, two backends, and a compiler written in
 Karat that compiles itself twice — through C, and straight to machine code — takes the source it
 compiles from a filename as well as from a pipe, writes the image it produced to a file it opens
 itself, compiles the other bootstrap compiler with no `cc` anywhere in the chain, and refuses an
@@ -31,8 +44,8 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **42 files,
-73,250 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 568 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 422 functions, 6,335
+73,637 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 573 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 424 functions, 6,373
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,419 lines of Karat) is the compiler itself: it reads a `.krt` file and
@@ -48,8 +61,8 @@ what it refuses.
 subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src out.exe`, one file in, one executable
 out, with no `cc` and no linker in the path — and no shell either: the compiler builds the image in
 a `bytes` buffer and writes it to the path it was given, because v0.24 gave the language a mutable
-byte buffer (`01 § 19`). `karat native` builds it (226,816 bytes); it compiles its own 4,281-line
-source into a 281,088-byte image; that image compiles the same source into the same 281,088 bytes,
+byte buffer (`01 § 19`). `karat native` builds it (229,888 bytes); it compiles its own 4,351-line
+source into a 284,672-byte image; that image compiles the same source into the same 284,672 bytes,
 **byte for byte** — and so does the compiler built by `karat build` (C, then `cc`), which is how we
 know the fixpoint is a property of the language and not of one backend — and comparing the two is
 also how a text-mode `stdout` that wrote `0x0D` before every `0x0A` (and silently corrupted every
@@ -64,11 +77,20 @@ and answers 0 for a `byte_at` outside its buffer, which is the one read the lang
 and — the last five checks —
 compiles `bootstrap/karatc` and requires the C it writes to be byte-identical to the C the
 C-built `karatc` writes, on a fixture and on its own source, with `cc` reproducing that C through
-the build: **43/43** (`12 § 8.11`).
+the build: **45/45** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.
 
+`s[i]` on a `str` is one byte, as a string of length 1, and an index off either end is `E-0700` and
+status 70 — in the interpreter, in the C route, and now in an image. Shipping that exposed a bug in
+the compiler's own symbol table rather than in the lowering: a function's symbols start at slot 0,
+but the words that say what kind each slot holds were never cleared, so slot 1 of one function read
+the kind of slot 1 of the function above it. `fn out_line(S: [i64], s: str)` left "string" on slot 1,
+and the next function's *array* parameter was read one byte at a time as if it were text. `sym_add`
+clears the kind it hands out, the table records `KIND_STR`, `KIND_ARR` or unknown, and the compiler
+that compiles the compiler compiles `karatc` again — 167,936 B, and the same 2,044 B of C
+(`12 § 8.11`).
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
 three kernel32 imports, a runtime made of instructions. `hello` is 3,584 bytes and takes 0.1 ms;

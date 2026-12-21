@@ -1,7 +1,10 @@
 # AGENTS.md — Karat
 
 You are working on **Karat**: a systems language and toolchain that fuses Rust's ownership
-model, Rattle's machine-checked contracts, and C++'s reach (OS, GUI, GPU, every target).
+model, Rattle's machine-checked contracts, and C++'s reach (OS, GUI, GPU, every target), aimed at
+the workload that decides whether any of it matters — **AI compute on the CPU, GPU, NPU and TPU of
+one machine, from one source, with no framework between the program and the silicon**
+(`docs/00-task.md § AI compute`).
 The full design is in `docs/`. This file is the operating contract: how to build, what
 you may change, and what "done" means.
 
@@ -78,7 +81,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,281 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,351 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -195,7 +198,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `43/43` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `45/45` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
 named as an argument produces the same image as the same source on the pipe, the compiler *writes
 that image to a path it opens itself* and the compiler built from that image writes the same one
@@ -303,7 +306,7 @@ grew: a typed `const`, `arg(0)`, and the `ty_of` fix); `bootstrap/selfhost.ps1` 
 fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` reports **35/35** with stage 0 at
 205,824 B (native, 129 fn, 202,240 B of x86-64) and 356 KB (C), stages 1–3 and the argument-form
 build all at **246,272 B**, and the five new checks: `karat native bootstrap/karatc` → 140,288 B,
-89 fn; `karatn` on `karatc/src/main.krt` → 164,352 B; that compiler's C for `n10-primes` 2,044 B
+89 fn; `karatn` on `karatc/src/main.krt` → 164,351 B; that compiler's C for `n10-primes` 2,044 B
 and for its own source 90,734 B, both byte-identical to the C-built `karatc`'s; `cc` on the second
 reproduces it. `tests/native.ps1` reports **22/22** over 105,472 B of image — `n21-args5` (six,
 seven and ten parameters: the fifth and later on the stack at `[rsp+32]`/`[rbp+48]`) and
@@ -495,9 +498,9 @@ The same probe that found `+` was widened to the other operators, and the worse 
 bytes; `expr_is_str` split into the operand question (operators) and the whole-expression question
 (`{}`), because `println!("{}", a == b)` needed the second. `check examples vendor bootstrap
 --deny-warnings` exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files /
-73,250 tokens / 568 items / 422 functions / 6,335 statements / 0 mismatches**;
-`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` **43/43**
-with stage 0 at **226,816 B** (native, 139 fn, 223,099 B of x86-64), the fixpoint at **281,088 B** —
+73,637 tokens / 573 items / 424 functions / 6,373 statements / 0 mismatches**;
+`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` **45/45**
+with stage 0 at **229,888 B** (native, 141 fn, 225,850 B of x86-64), the fixpoint at **284,672 B** —
 identical from the pipe, from an argument, from the compiler's own file write and from the C route
 (**378,637 B** of exe) — and `karatn` on `karatc/src/main.krt` at **167,936 B**; the two new checks
 fold four comparisons into `1101` and read it back from stage 0, stage 1 and the interpreter, which

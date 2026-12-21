@@ -479,6 +479,68 @@ $c13 = RunSay $karat @('run', ('"' + $eqCrate + '"')) $e13 'streq-i'
 $said13 = (Get-Content (Join-Path $work 'streq-i.out') -Raw).Trim()
 Say ($c13 -eq 0 -and $said13 -eq $wantEq) "and the interpreter answers the same numbers"
 
+# 12. `s[i]` on a string is one byte, as a string of length 1 (`01 § 19`), and an index off either
+#     end is `E-0700` with status 70 rather than a clamp. The check folds the string comparison into
+#     a number for the same reason section 10 does: `{}` prints `true` in the interpreter and `1` in
+#     an image (`00 § Open`).
+$idxSrc = Join-Path $work 'stridx.krt'
+Set-Content -Path $idxSrc -Value @'
+fn main() {
+    let s = "abcdef";
+    println!("{} {} {}", s[0], s[3], len(s[0]));
+    let mut i = 0;
+    let mut out = "";
+    loop invariant { i >= 0 } {
+        if i >= len(s) { break; }
+        out = out + s[i];
+        i += 1;
+    }
+    if out == s { println!("same {}", len(out)); } else { println!("different {}", len(out)); }
+}
+'@
+$wantIdx = 'a d 1
+same 6'
+$idx0 = CompileByPath $stage0 $idxSrc 'stridx-s0'
+$e14 = Join-Path $work 'stridx-s0.err'
+$c14 = RunSay $idx0 @() $e14 'stridx-s0'
+$said14 = (Get-Content (Join-Path $work 'stridx-s0.out') -Raw).Trim()
+$idx1 = CompileByPath $s1 $idxSrc 'stridx-s1'
+$e15 = Join-Path $work 'stridx-s1.err'
+$c15 = RunSay $idx1 @() $e15 'stridx-s1'
+$said15 = (Get-Content (Join-Path $work 'stridx-s1.out') -Raw).Trim()
+$idxCrate = Join-Path $work 'stridx-crate'
+New-Item -ItemType Directory -Force -Path (Join-Path $idxCrate 'src') | Out-Null
+Set-Content -Path (Join-Path $idxCrate 'Karat.toml') -Value @'
+[package]
+name = "stridx"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+'@
+Copy-Item $idxSrc (Join-Path $idxCrate 'src\main.krt')
+$e16 = Join-Path $work 'stridx-i.err'
+$c16 = RunSay $karat @('run', ('"' + $idxCrate + '"')) $e16 'stridx-i'
+$said16 = (Get-Content (Join-Path $work 'stridx-i.out') -Raw).Trim()
+Say ($c14 -eq 0 -and $c15 -eq 0 -and $c16 -eq 0 -and $said14 -eq $wantIdx -and $said15 -eq $wantIdx -and $said16 -eq $wantIdx) `
+    ("`"s[i]`" is one byte as a string: stage 0, stage 1 and the interpreter print the same two lines, and a loop that rebuilds the string gets it back")
+
+$oobIdx = Join-Path $work 'stridx-oob.krt'
+Set-Content -Path $oobIdx -Value @'
+fn main() {
+    let s = "abc";
+    println!("{}", s[3]);
+}
+'@
+$wantIdxOob = 'error[E-0700]: index 3 is out of bounds for length 3'
+$oobIdxExe = CompileByPath $s1 $oobIdx 'stridx-oob'
+$e17 = Join-Path $work 'stridx-oob.err'
+$c17 = RunSay $oobIdxExe @() $e17 'stridx-oob'
+$said17 = (Get-Content $e17 -Raw).Trim()
+Say ($c17 -eq 70 -and $said17 -eq $wantIdxOob) ("a byte past the end of a string is the same trap: `"$wantIdxOob`" and exit 70")
+
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

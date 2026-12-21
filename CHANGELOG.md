@@ -5,7 +5,98 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.30 (this repository state) — `==` on two strings compares the bytes, and two holes the same probe found
+## v0.32 (this repository state) — the AI-compute goal, stated as five claims a gate can refute
+
+No new engine in this delivery, and no new byte in any image: what changes is what the repository
+says it is *for*, and the honesty rules that go with saying it. Karat is for AI compute — one
+source running on the CPU cores and on the GPU, NPU and TPU beside them, with no framework between
+the program and the silicon — and that goal is now written down where it can be checked rather
+than admired.
+
+- **`docs/00-task.md § AI compute`** states the goal as five claims (one language and one AST for
+  host and device code; no interpreted layer; the launch contract as a proof obligation; memory
+  spaces as types; every processor used by default), each with what it buys and where it stands —
+  *partly real*, *design only*, or *nothing*, per claim.
+
+- **A table by device class, with the missing column filled in.** CPU: `par_run`, `cores()`,
+  `now_ms()`, two example crates, the shapes fuzzed by `tests/proofs.ps1` — and no SIMD, no
+  work-stealing pool, no atomics, no NUMA placement. GPU: one measured path, `gpu_run` → one
+  OpenCL 1.2 program, the loader taking a GPU then a `CL_DEVICE_TYPE_ACCELERATOR`, then falling
+  back to `par_run`. NPU: nothing but that second tier, which is empty on this box. TPU: nothing,
+  and a reason worth writing down — a systolic array is programmed by handing a graph to a
+  compiler that owns the schedule, so that rung is a bridge to a vendor graph compiler, not an
+  emitter we could write.
+
+- **The rule, written beside the numbers:** a device class is claimed only when a gate measures it
+  on hardware that exists here. An absent accelerator is reported as absent, and a rung that has
+  never run is a design however detailed — `docs/03-targets.md § 5.1` says so for each of the four.
+
+- **Milestone M10** is the exit criterion: one source → a CPU binary and a device program with
+  identical results; `#[kernel]` → SPIR-V 1.6 that `spirv-val` accepts, with `grid` coverage and
+  host/device separation as obligations; one `accel_run` call that picks the fastest available rung,
+  prints which and why, and names every rung it skipped; self-reported throughput, so "faster"
+  is a number the user reproduces; and a receipt that says `proved launch contract, unproved
+  numerics` per kernel. `docs/00 § Milestones` sums to 116 weeks for that reason.
+
+- **What did not change:** every number in `§ Canonical numbers` about the compiler, the fixpoint,
+  the census and the gates — except the token and item counts, which moved by five and one because
+  the constant block above grew three names and a comment.
+
+## v0.31 — `s[i]` on a string is one byte, and the kind table that had been lying across function boundaries
+
+`"abcdef"[0]` is `a` — one byte, as a string of length 1 — and `s[9]` traps with `E-0700` and status
+70, in both full engines. The direct backend read *eight* bytes there: right for an element of a
+`[i64]`, wrong for a byte of a string, so the value it loaded was the text itself and
+`println!("{}", s[0])` printed a pointer or faulted. That is what this delivery fixes, and the way it
+had to be fixed is the interesting part.
+
+- **The branch.** Twenty-four bytes: park the index in `r9`, load the object, `call LBL_ICHK` with
+  the index where a store puts it (out of range is `E-0700` and 70, the same words a store prints),
+  then `call LBL_SUBSTR` on `[rdx, rdx+1)`. `"abcdef"` rebuilt one byte at a time comes back equal to
+  itself and `s[3]` on `"abc"` stops the program — from stage 0, from stage 1 and from the
+  interpreter, the same three lines each time.
+
+- **It broke the compiler that compiles the compiler.** With the branch in place, stage 0 compiled
+  `bootstrap/karatc` to 168,448 B (from 167,936) and the product then trapped at run time:
+  `error[E-0700]: index 5776 is out of bounds for length 5776`, its C output stopping after 273 B.
+
+- **The diagnosis came from refusing the read by name.** `S[S_ERR] = 45` instead of a lowering made
+  the compiler report the position: `cannot parse near byte 13779 (check 45)`, which is
+  `bootstrap/karatc/src/main.krt:490` —
+
+  ```
+  fn struct_index(src: str, S: [i64], name: str) -> i64 {
+      let n = S[S_NSTRUCT];      // the object is the array S; the kind word said "str"
+  ```
+
+  A trace at the same place named it: `str index [S] … (slot 1)`, with the table holding exactly
+  three symbols — `src`, `S`, `name` — and the kind words reading `0 1`.
+
+- **The cause is the symbol table, not the branch.** A function's symbols begin at slot 0 —
+  `S[S_NSYM] = 0` at the top of each definition — but the kind words were never cleared, so slot 1 of
+  this function read the kind slot 1 of the *previous* one, `fn out_line(S: [i64], s: str)`, where
+  slot 1 is the string `s`. Every array read whose slot had been a string in the function above it was
+  therefore lowered as a string read. `sym_add` now clears the kind of the slot it hands out, and a
+  declaration starts unknown instead of inheriting.
+
+- **The kind table itself is now a kind.** One word per variable: `KIND_STR`, `KIND_ARR` for a
+  `zeros(n)` or `bytes(n)` buffer (new `let_is_arr`), `0` for a number. It was a single "is it a
+  `str`" bit, and a bit cannot answer the question `s[i]` asks — *element or byte?*
+
+- **The vocabulary had to be declared above its first use.** The compiler reads its own source in
+  one pass, so `S[S_SFLAG + n] = KIND_UNKNOWN` inside `sym_add` — which sits near the top of the
+  file — names a constant the scanner has not reached yet, and stage 0 refused its own source at
+  byte 14075: `cannot parse near byte 14075 (check 21)`. The three `KIND_*` names now stand with
+  the other constants, above every function that uses them. A forward reference is not a feature of
+  this subset, and the compiler is written in this subset; the fix is the ordering, not a workaround.
+
+Numbers after this delivery: `karatn` 229,888 B (225,850 B of x86-64, 141 functions, 76 strings),
+fixpoint through `karatn` 284,672 B byte for byte from stage 1, stage 2 and the C route
+(379,655 B), `karatc` 167,936 B and `stage1.c` 90,734 B unchanged, `main.krt` 4,351 lines, 42 files /
+73,637 tokens / 573 items / 424 functions / 6,373 statements in the census, `karatn` gate **45/45**
+(the two new checks are the string index and its trap), all nine gates green.
+
+## v0.30 — `==` on two strings compares the bytes, and two holes the same probe found
 
 The probe that found v0.29's `+` was widened to the rest of the operators on strings, which turned
 up the worse half: `a == b` compared the two *pointers*, so the same text spelled twice answered
@@ -133,7 +224,7 @@ the same status.
   is written down in `12 § 8.11` rather than claimed as done.
 - Counts: `bootstrap/karatn/src/main.krt` 3,902 → **4,032 lines**, 129 → **135 functions**, 47 → 48
   goals; the karatn fixpoint 246,272 → **258,048 B**; stage 0 (direct) 211,968 B with 207,910 B of
-  x86-64, stage 0 (C route) 370,774 B; `karatn` on `karatc` 164,352 → **166,400 B**;
+  x86-64, stage 0 (C route) 370,774 B; `karatn` on `karatc` 164,351 → **166,400 B**;
   `karat native karatc` unchanged at 140,288 B and `stage1.c` unchanged at 90,734 B; census
   **42 files / 71,315 tokens / 553 items / 418 functions / 6,151 statements**, 0 mismatches; the
   eight other gates unmoved (`check` 20/22, `run.ps1` 6/6, `selfhost` fixpoint + 4/4, `native`
@@ -149,7 +240,7 @@ This delivery removes that: `karatn` compiles `karatc`, and the C it writes is b
 `karat build` writes.
 
 - **`karat native bootstrap/karatc`** — 140,288 B, 89 functions, 132,122 B of x86-64, no `cc`.
-  **`karatn` on `karatc/src/main.krt`** — a 164,352-byte PE32+. That compiler's output on
+  **`karatn` on `karatc/src/main.krt`** — a 164,351-byte PE32+. That compiler's output on
   `n10-primes` is 2,044 B and on its own source 90,734 B, both identical to the C-built `karatc`'s,
   and `cc` on the second reproduces it byte for byte. `bootstrap/karatn.ps1`: 30/30 → **35/35**.
 - **Five parameters and beyond.** Both direct lowerings stopped at four because Win64 has four

@@ -1198,6 +1198,33 @@ first. The two are now two functions: the operators ask the operand question, `{
 whole-expression one, and that one also looks at the operator that follows the identifier. Gate:
 four comparisons folded into the number `1101` print from stage 0, stage 1 and the interpreter.
 
+**A kind, not a yes/no — and a table that had been lying across function boundaries.** `s[i]` on a
+`str` is one byte as a string of length 1, and an index off either end is `E-0700` and status 70. The
+direct backend used to read eight bytes there, which is right for an element of a `[i64]` and wrong
+for a byte of a string. The branch that fixes it is 24 bytes — park the index in `r9`, `call
+LBL_ICHK` with the index where a store puts it, `call LBL_SUBSTR` on `[rdx, rdx+1)` — but it has to
+ask *first* whether the object is a `[i64]` or a `str`, and that question has one word per variable to
+answer it. Shipping the branch exposed the answer as wrong: stage 0 compiled `bootstrap/karatc` to
+168,448 B and the product trapped at run time with `index 5776 is out of bounds for length 5776`.
+
+The compiler says which read it was, if the read is refused instead of lowered. With `S[S_ERR] = 45`
+it answered `cannot parse near byte 13779`, `bootstrap/karatc/src/main.krt:490`, where the object is
+the *array* parameter `S`:
+
+```
+fn struct_index(src: str, S: [i64], name: str) -> i64 {
+    let n = S[S_NSTRUCT];          // kind word for slot 1 says "str"
+```
+
+A function's symbols start at slot 0 (`S[S_NSYM] = 0` at the top of each definition), but the kind
+words were never cleared, so slot 1 of this function read the kind of slot 1 of the function above it
+— `fn out_line(S: [i64], s: str)`, whose slot 1 is the string `s`. `sym_add` now writes `KIND_UNKNOWN`
+into the slot it hands out, so a declaration cannot inherit a kind from the function before it. The
+table is a *kind* rather than a bit: `KIND_STR`, `KIND_ARR` for a `zeros(n)` or `bytes(n)` buffer
+(`let_is_arr`), `0` for a number. Gate: `"abcdef"` read at 0 and 3 and `len(s[0])` print `a d 1`, a
+loop that rebuilds the string prints `same 6`, and `s[3]` on `"abc"` prints the interpreter's own
+`error[E-0700]: index 3 is out of bounds for length 3` and exits 70 — from stage 0, stage 1 and the
+interpreter. 45/45.
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
 not the last stage: `tools/karat` is still written in Rust, and it is still what builds `karatn`

@@ -201,6 +201,52 @@ developed on, that tier is empty: the box has a discrete GPU and an integrated o
 A language that claims NPU support without a device to measure it on is writing a brochure, and
 the first thing a reader should ask for is the measurement.
 
+### 5.1 The AI ladder — CPU, GPU, NPU, TPU as rungs of one call
+
+`00 § AI compute` is where the goal lives; this is what it asks of the targets. The rule is that
+the four processor classes are **rungs of one call**, not four programming models:
+
+```karat
+let out = accel_run(n, |i| a[i] * b[i] + c[i])?;   // the design; `gpu_run` is today's shape
+```
+
+- **Every rung must accept the same function.** A rung that needs a different source — a
+  different dialect, a different build, a hand-written shader kept in sync by hope — is not a
+  rung, it is a second program, and it will drift.
+- **Every rung must be chosen by measurement, and every refused rung reported.** The choice is
+  the loader's, printed with its reason: no device, no driver, wrong type, unsupported operator.
+  Silence about a rung that was skipped is how a benchmark becomes a lie.
+- **The compiler, not the runtime, is where the work goes.** Fusion, tiling, bounds, the memory
+  plan and the proof that the grid covers the domain are compile-time obligations here; a
+  framework does the same work at run time, on every call, through a dispatcher, and that is the
+  cost the design is trying to remove.
+
+What each rung requires of a target, and where it stands:
+
+| rung | the compiler owes it | today |
+|---|---|---|
+| CPU | SIMD of the host's width, a thread pool that steals work rather than a fixed fan-out, cache blocking chosen by the same range analysis that proves indices | `par_run` fan-out, `cores()`, no SIMD, no pool (M10) |
+| GPU | SPIR-V 1.6 for the portable rung and PTX for the vendor-specific one, `Device<T>` separation, `f16`/`bf16`/`i8` | one OpenCL 1.2 path via `gpu_run`, `i64` chunks only |
+| NPU | an operator-level lowering — convolutions, matmuls, activations as *named* operations the vendor graph compiler can map to its fixed-function units; a scalar kernel on an NPU is a slow CPU with extra steps | nothing. The loader's second tier takes a `CL_DEVICE_TYPE_ACCELERATOR` device and runs the generic kernel path on it; this box exposes none |
+| TPU | a bridge to a graph compiler's C API (the XLA/PJRT-shaped rung), an operator set with quantised types, and a device to measure it on | nothing, and no claim |
+
+Three consequences worth writing down before the work starts, because each one is a place this
+design can honestly fail:
+
+1. **The TPU rung is a bridge, not an emitter.** A systolic array is not programmed in machine
+   code; it is programmed by handing a graph to a compiler that owns the schedule. Karat's
+   contribution there is the front half — one language, checked contracts, a graph the vendor
+   compiler will accept — and the trust report must mark the back half as trusted-by-vendor.
+   Writing a PTX-style emitter for a TPU would be a category error, and this document will not
+   propose one.
+2. **Numerics are where the advantage evaporates.** A framework's kernels are hand-tuned per
+   device by the vendor; a compiler that emits portable code and proves its bounds will lose on
+   a matrix multiply until it learns the same tricks. The honest goal is "no dispatcher, no
+   interpreter, and within reach of the vendor library on the shapes users actually run" — and
+   the receipt says which shapes were measured.
+3. **One device is not a portability claim.** Every number this repository publishes is from
+   one machine with one GPU. A rung that has run on one device is evidence about one device.
+
 ## 6. The C++ parity matrix
 
 "Can do all things C++ can do" is meaningless without a list. Every row has a decision:

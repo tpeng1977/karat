@@ -131,6 +131,13 @@ const LBL_FIRST = 100; // the first label user code may take
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
 
+// What a variable holds, one word per slot beside the name (`12 § 8.11`). Declared here, with the
+// other constants, because `sym_add` — which starts every declaration — names `KIND_UNKNOWN`, and
+// a constant used above its own `const` line is a name the scanner has not seen yet.
+const KIND_UNKNOWN = 0;  // a number, or not known yet
+const KIND_STR = 1;      // a `str`: `{}` writes it, `x[i]` is one byte of it
+const KIND_ARR = 2;      // a `[i64]` or a `bytes`: `x[i]` is an element
+
 // ---- the smallest output layer --------------------------------------------------
 
 /// One byte to stdout. An image is not text, so it goes out through the byte channel rather
@@ -418,6 +425,7 @@ fn sym_add(S: [i64], a: i64, b: i64) -> i64 {
     S[S_SYM + n * 3] = a;
     S[S_SYM + n * 3 + 1] = b;
     S[S_SYM + n * 3 + 2] = n;
+    S[S_SFLAG + n] = KIND_UNKNOWN;   // a new declaration starts unknown, whatever held this slot before
     S[S_NSYM] = n + 1;
     n
 }
@@ -590,6 +598,35 @@ fn name_is(src: str, a: i64, b: i64, w: str) -> bool {
 /// checked branch is in when it decides: `rcx` is the scratch, and the index comes back from it
 /// so the load sees it in `rdx`. `jb` is unsigned, so a negative index fails the same test.
 fn index_read(S: [i64], C: [i64], d: i64, chk: i64) {
+    if chk == 2 {
+        // `s[i]` on a string is one byte, as a new string of length 1 (`01 § 19`): the interpreter
+        // answers `a` for `"abcdef"[0]` and traps with `E-0700` for an index off either end, so the
+        // direct backend calls the same bounds test a store uses and then slices. Emitting an
+        // eight-byte load here read past a one-byte object and crashed on the first `{}`.
+        tb(S, C, 73);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov r9, rax — the index, parked where the slice cannot lose it
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        tb(S, C, 76);
+        tb(S, C, 137);
+        tb(S, C, 201);               // mov rcx, r9 — the index, where the test wants it
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 16);                // mov rdx, [rax] — the length word
+        call_l(S, C, LBL_ICHK);      // out of range is `E-0700` and status 70, as on a store
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax — the object
+        tb(S, C, 76);
+        tb(S, C, 137);
+        tb(S, C, 202);               // mov rdx, r9 — from
+        tb(S, C, 76);
+        tb(S, C, 141);
+        tb(S, C, 66);
+        tb(S, C, 1);                 // lea r8, [rdx+1] — to
+        call_l(S, C, LBL_SUBSTR);    // the one byte, as a string
+        return;
+    }
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 194);                   // mov rdx, rax — the index
@@ -2218,15 +2255,40 @@ fn slot_of(S: [i64], i: i64) -> i64 {
     LOC + 8 * i
 }
 
-/// Is the value in this symbol a `str`? One word per variable, beside the name and the slot: a
-/// compiler with no type pass still has to know whether `{}` prints a number or a string, and
-/// this is the whole of that knowledge (`12 § 8.11`).
+/// What kind of thing does this variable hold? One word per variable, beside the name and the
+/// slot: `KIND_STR` for a string, `KIND_ARR` for a `[i64]` or a `bytes`, `0` for a number or for
+/// "not known". A compiler with no type pass still has to know whether `{}` prints a number or a
+/// string, and whether `x[i]` is an element or a byte of a string (`12 § 8.11`).
+///
+/// It used to be one bit — "is a `str`" — and one bit is not enough to answer the second
+/// question: an array read that is told it is a string read slices the array's header word into a
+/// one-byte string and then traps on the length it just read. Which is how a `[len][elem…]`
+/// object of length 5776 came to be sliced at 5776 while compiling `bootstrap/karatc`.
 fn sym_str(S: [i64], slot: i64) -> bool {
-    S[S_SFLAG + slot] == 1
+    S[S_SFLAG + slot] == KIND_STR
+}
+
+fn sym_arr(S: [i64], slot: i64) -> bool {
+    S[S_SFLAG + slot] == KIND_ARR
 }
 
 fn sym_set_str(S: [i64], slot: i64, v: i64) {
     S[S_SFLAG + slot] = v;
+}
+
+/// Is the expression starting at `p` a fresh buffer — `zeros(n)` or `bytes(n)`? Both answer with a
+/// `[len][elem…]` object, so both are indexed as elements: an eight-byte word for `zeros`, one
+/// byte for `bytes`, and neither one is a string, no matter what the name of the call looks like.
+fn let_is_arr(src: str, p: i64) -> bool {
+    let q = skipws(src, p);
+    let e = ident_end(src, q);
+    if e == q {
+        return false;
+    }
+    if !name_is(src, q, e, "zeros") && !name_is(src, q, e, "bytes") {
+        return false;
+    }
+    byte_at(src, skipws(src, e)) == 40
 }
 
 /// Does the value of the expression starting at `p` come out a `str`? A literal, one of the four
@@ -2931,7 +2993,15 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
             if !expect(src, S, "]") {
                 return false;
             }
-            index_read(S, C, d, 1);
+            // `s[i]` on a `str` is one byte as a string of length 1 in the two full engines
+            // (`01 § 19`): the index is tested the way a store tests it, then the byte is sliced.
+            // Reading eight bytes here was right for an element of a `[i64]` and wrong for a byte
+            // of a string — the value loaded was the text itself, so `{}` printed a pointer.
+            if sym_str(S, slot) {
+                index_read(S, C, d, 2);
+            } else {
+                index_read(S, C, d, 1);
+            }
             return true;
         }
         mov_load(S, C, slot_of(S, slot));
@@ -3006,16 +3076,19 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     }
     let vp = skipws(src, S[S_POS]);
     let istr = expr_is_str(src, S, vp);
+    let mut kind = 0;
+    if istr {
+        kind = KIND_STR;
+    }
+    if let_is_arr(src, vp) {
+        kind = KIND_ARR;            // `zeros(n)` and `bytes(n)` are buffers, whatever else they look like
+    }
     if !expr(src, S, C) {
         return false;
     }
     let slot = sym_add(S, a, b);
     mov_store(S, C, slot_of(S, slot));
-    let mut fl = 0;
-    if istr {
-        fl = 1;
-    }
-    sym_set_str(S, slot, fl);
+    sym_set_str(S, slot, kind);
     if !expect(src, S, ";") {
         S[S_ERR] = 32;
         return false;
