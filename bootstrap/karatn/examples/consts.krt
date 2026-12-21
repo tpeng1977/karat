@@ -1,0 +1,16 @@
+// A `const` is an item, so a body may name one that is written below it (`01 § 3`). Until v0.39
+// this compiler skipped every `const` in its first pass and registered them only as it walked the
+// file, so a function above a `const` could not use it and the error came out as a parser error
+// (`cannot parse near byte N (check 21)`) instead of a name that was not there yet.
+fn main() {
+    println!("{} {}", WIDE, 192 + WIDE);
+    println!("{}", also_late());
+}
+
+fn also_late() -> i64 {
+    DEEP * 2
+}
+
+const WIDE = 1;
+
+const DEEP: i64 = 21;

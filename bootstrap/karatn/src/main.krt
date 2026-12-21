@@ -674,7 +674,7 @@ fn index_read(S: [i64], C: [i64], d: i64, chk: i64) {
         call_l(S, C, LBL_ICHK);      // out of range is `E-0700` and status 70, as on a store
         tb(S, C, 72);
         tb(S, C, 137);
-        tb(S, C, 193);               // mov rcx, rax — the object
+        tb(S, C, 192 + R_CX);        // mov rcx, rax — the object
         tb(S, C, 76);
         tb(S, C, 137);
         tb(S, C, 202);               // mov rdx, r9 — from
@@ -4522,15 +4522,15 @@ fn scan_fns(src: str, S: [i64]) -> bool {
             break;
         }
         if kw(src, S, "const") {
-            let mut i = S[S_POS];
-            loop invariant { i >= 0 } {
-                let c = byte_at(src, i);
-                if c == 0 || c == 59 {
-                    break;
-                }
-                i += 1;
+            // A constant is registered here, in the first pass, and not where it is written: a
+            // function body may name one that is declared further down the file, which is what
+            // `01 § 3` says an item is. Until v0.39 this branch skipped the line, so `index_read`
+            // could not write `tb(S, C, 192 + R_CX)` — `const R_CX = 1;` is 200 lines below it —
+            // and the error came out as `cannot parse near byte N (check 21)`, a parser error
+            // for what was an unknown name (`00 § Open`, closed in v0.39).
+            if !parse_const(src, S) {
+                return false;
             }
-            S[S_POS] = i + 1;
             continue;
         }
         if kw(src, S, "fn") {
@@ -4727,10 +4727,14 @@ fn parse_const(src: str, S: [i64]) -> bool {
         return false;
     }
     S[S_POS] = i;
-    let n = S[S_NCONST];
-    S[S_CONST + n * 2] = pack(a, b);
-    S[S_CONST + n * 2 + 1] = v;
-    S[S_NCONST] = n + 1;
+    // The first pass has already registered every constant, including this one; registering it
+    // twice would be a second copy of the same name and value, and a table is not a set.
+    if const_find(src, S, a, b) < 0 {
+        let n = S[S_NCONST];
+        S[S_CONST + n * 2] = pack(a, b);
+        S[S_CONST + n * 2 + 1] = v;
+        S[S_NCONST] = n + 1;
+    }
     expect(src, S, ";")
 }
 

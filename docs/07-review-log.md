@@ -1367,3 +1367,21 @@ The lesson is R62-04, not R62-01. Adding a kind was mechanical; the part that wa
 minutes was a loop that read source text and decided when to stop, and it stopped where the author's
 first test stopped rather than where the grammar stops. Any scan over source is a parser: it needs
 the terminators of the construct it is scanning, or it will read the next statement and answer for it.
+
+## Pass 63 — the item that was an item everywhere except in the first pass
+
+The last Open item had a misleading name for twelve releases. Its evidence was correct and its
+diagnosis was not, which is the most expensive kind of entry in a task file.
+
+| id | file | finding | disposition |
+|---|---|---|---|
+| R63-01 | `bootstrap/karatn/src/main.krt` (`scan_fns`, `parse_const`) | `const R_CX = 1;` is declared 200 lines below `index_read`, and the first pass skipped every `const` line by jumping to its `;`. A constant was therefore usable only *after* its declaration, while every other item in this language is order-independent (`01 § 3`), and the failure surfaced as `cannot parse near byte N (check 21)` — `expr_prim`'s "no primary here" — because an unknown name in an argument list has nowhere else to go. `scan_fns` calls `parse_const` now, and `parse_const` refuses to append a name the first pass already entered. | fixed |
+| R63-02 | `bootstrap/karatn/src/main.krt` (`index_read`) | The workaround that shipped in v0.27 — `tb(S, C, 72); tb(S, C, 137); tb(S, C, 193)` — is `tb(S, C, 192 + R_CX)` again: the constant by name, not its value. The emitted bytes are unchanged and the image is 512 B smaller, because the skip loop is gone. | fixed |
+| R63-03 | `bootstrap/karatn/examples/consts.krt`, `bootstrap/karatn.ps1` | New fixture and three checks: `main` names `WIDE` before it is declared, uses `192 + WIDE` in an argument, and calls a function that names a third constant declared below everything — one image from three stages, `1 193` / `42`, taken from `karat run` first. 49/49 → **52/52**. | fixed |
+| R63-04 | `12 § 8.11`, `00 § Open`, `CHANGELOG`, `README`, `AGENTS` | Same-change measurements: 44 files / 77,965 tokens / 610 items / 437 functions / 6,802 statements, stage 0 262,656 B (native, 148 fn, 258,993 B of x86-64, 77 strings), the fixpoint 315,904 B, `karatc`'s C for `karatn` 162,788 B, `cc -O2` 345,856 B, `karatc` as machine code 179,200 B unmoved, `main.krt` 4,847 lines, 52/52. | fixed |
+
+The lesson is about the *entry*, not the code: "a constant in an argument list desynchronizes the
+parser" was written by someone who had already found the workaround and described the symptom. The
+half hour it took to close started with reproducing it — and the reproduction immediately named the
+declaration order, because the offending name was declared 200 lines below its use and the file is
+read once.

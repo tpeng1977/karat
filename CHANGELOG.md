@@ -1,3 +1,30 @@
+## v0.39.1 — a `const` is an item, wherever it is written
+
+The last Open item in `docs/00-task.md` was written down as "a constant in an argument list, in one
+place, desynchronizes the parser": with `tb(S, C, R_CX);` inside `index_read`, `karatn` printed
+`cannot parse near byte N (check 21)` and the workaround that shipped was three raw byte numbers
+(`tb(S, C, 72); tb(S, C, 137); tb(S, C, 193)`).
+
+Nothing was desynchronized. `const R_CX = 1;` is written 200 lines *below* `index_read`, and this
+compiler's first pass — `scan_fns`, which registers every function so a call may name one written
+further down — skipped every `const` line by jumping to the `;`. So a name that the language says is
+an item, and therefore order-independent (`01 § 3`), was unknown at the point of use, and an unknown
+name in an argument list reports the parser error `expr_prim` gives.
+
+`scan_fns` registers constants now: it calls `parse_const` instead of skipping the line, and
+`parse_const` no longer re-appends a name the first pass already entered (a table is not a set).
+`index_read` writes `tb(S, C, 192 + R_CX)` again — the constant, not its value.
+
+`bootstrap/karatn/examples/consts.krt` is the fixture: `main` names `WIDE` before it is declared,
+uses `192 + WIDE` in an argument, and calls a function that names a third constant declared below
+everything. Stage 0, stage 1 and stage 2 must write the same 5,120 B image and print `1 193` and
+`42`, taken from `karat run` first: `bootstrap/karatn.ps1` is **52/52**.
+
+Numbers this state: `karatn` 262,656 B (148 fn, 258,993 B of x86-64, 77 strings); the fixpoint
+315,904 B; `karatc`'s C for `karatn` 162,788 B; `cc -O2` 345,856 B; `karatc` as machine code
+179,200 B. `diff` 44 files / 77,965 tokens, `shape` 610 items, `census` 437 functions / 6,802
+statements, 0 mismatches. Ladder 6/6, agree 19 checks / 0 failures, native 23/23, selfhost fixpoint
++ 4/4, check 20 crates / 0 errors, run 6/6.
 ## v0.39 — `true` is a word in an image, and `0x` is a literal
 
 The last open item of the "the interpreter and the compiler disagree" class: `println!("{}", a == b)`

@@ -1036,21 +1036,21 @@ A compiler that compiles a subset is a curiosity until it compiles itself. Measu
 2026-12-21, on the development laptop, with no C compiler in the chain:
 
 ```
-karat native bootstrap/karatn                    -> 263,168 B, 148 fn, 259,202 B of x86-64, 77 strings
+karat native bootstrap/karatn                    -> 262,656 B, 148 fn, 258,993 B of x86-64, 77 strings
 karatn        src/main.krt s1.exe                -> 315,904 B, stderr empty, exit 0
 s1.exe        src/main.krt s2.exe                -> 315,904 B, stderr empty, exit 0
 s1.exe        src/main.krt s3.exe                -> 315,904 B, written by itself, no shell
 s1.exe == s2.exe == s3.exe == karat build karatn -> byte for byte, all 315,904
 ```
 
-The source is 4,843 lines of Karat, written in the subset the compiler accepts, and the three
+The source is 4,847 lines of Karat, written in the subset the compiler accepts, and the three
 stage binaries are the same file — the third one written by `karatn` itself, through
 `write_bytes`, with no shell anywhere in the chain (`01 § 19`). `bootstrap/karatn.ps1` is the gate: it builds stage 0 with
 `karat native` **and again with `karat build`** (C, then `cc`), requires that both builds of the
-compiler write the *same* image for the same source, takes the fixpoint, then compiles **seven**
+compiler write the *same* image for the same source, takes the fixpoint, then compiles **eight**
 fixtures and requires that stage 0, stage 1 and stage 2 produce the *same image* for each —
 `empty` 3,072 B, `strings` 3,584 B, `expr` 3,584 B, `control` 4,608 B, `memory` 4,096 B,
-`shapes` 5,120 B, `bool` 6,144 B — that every image is PE32+ with `.text` at `0x1000`, that each runs and prints
+`shapes` 5,120 B, `bool` 6,144 B, `consts` 5,120 B — that every image is PE32+ with `.text` at `0x1000`, that each runs and prints
 exactly the bytes written down in the script, and that two pieces of bad source are refused at
 both stages. A further fixture, `stdin-echo`, is then compiled and run with five bytes on the
 pipe (`a\nbc\n`) and must print `len 5` and `newlines 2` — the fixpoint rests on `karatn` reading
@@ -1058,7 +1058,7 @@ its own source from stdin, and that is the same mechanism seen from the generate
 one, `args-file`, is run with two arguments (`data.txt`, `two words`) and must print
 `a0 data.txt` / `a1 two words` / `len 14` / `missing 0`: the driver path, seen from the generated
 side, including the quote-aware split and the empty answer for a path that names nothing.
-**49/49.** The expectations were taken from `karat run` first, so the gate is "the
+**52/52.** The expectations were taken from `karat run` first, so the gate is "the
 three engines agree" rather than "the bytes are whatever we emitted".
 
 **The two-backend check is not ceremony.** Before it existed, `karat build bootstrap/karatn`
@@ -1366,7 +1366,7 @@ start: this compiler was the one that did not. `expr_term` now reads `0x`/`0X` a
 is a five-line loop and the difference between a compiler that can read the language and one that
 can read the language minus a literal form. `bootstrap/karatn/examples/bool.krt` is the fixture:
 four ways to reach a boolean, printed from stage 0, stage 1 and stage 2, byte for byte, and the
-gate is `49/49`.
+gate is `52/52`.
 
 ### 8.12 Two compilers, each compiling the other, and one `cc` between them and self-reproduction
 
@@ -1377,12 +1377,12 @@ one direction worked: `karatn` read `karatc`'s source and printed 95,478 bytes o
 directions are open now, and the number that matters is not either compiler's size:
 
 ```
-karatc karatn/src/main.krt            -> 162,960 B of C, exit 0
-cc -O2 (that C)                       -> a working karatn, 345,801 B
+karatc karatn/src/main.krt            -> 162,788 B of C, exit 0
+cc -O2 (that C)                       -> a working karatn, 345,856 B
 that karatn karatn/src/main.krt out   -> 315,904 B, equal to the native karatn's image
 out out/src/main.krt out2             -> 315,904 B again, equal to the first
 that karatn karatc/src/main.krt k     -> 179,200 B of machine-code karatc
-k karatn/src/main.krt                 -> the same 162,960 B of C as the first line
+k karatn/src/main.krt                 -> the same 162,788 B of C as the first line
 ```
 
 So one C compile is enough to get from a compiler written in Karat to a compiler written in Karat
@@ -1391,7 +1391,7 @@ to build anything after it. `tests/agree.ps1` runs the middle two lines as its "
 the claim is a gate and not a paragraph.
 
 The sixth line above is the one that took until v0.38. `karatn` compiles `karatc` to 179,200 B of
-machine code, and that binary writes C for `karatn` — the same 162,960 B the C route writes. Until
+machine code, and that binary writes C for `karatn` — the same 162,788 B the C route writes. Until
 R61-01 it wrote the right bytes and then died, because the arena's magic word was emitted as
 `mov dword [rax]` (`C7 00`) where the comment said `[rcx]`; the one-byte finding and the
 thirteen-line Python debugger that produced it are in `07` Pass 61.

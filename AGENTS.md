@@ -570,4 +570,28 @@ compiler's own file write and from the C route.
 `bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → **162,960 B** of C → one `cc -O2` → 345,801 B
 → a 315,904 B image → the same 315,904 B from the compiler that image is → 179,200 B `karatc` as
 machine code → the same 162,960 B of C from it. `00 § Open` no longer holds a boolean item.
+## Baseline, re-measured 2026-12-21, after a `const` became an item wherever it is written
 
+The last Open item read "a constant in an argument list, in one place, desynchronizes the parser".
+Its evidence was right and its diagnosis was not: `const R_CX = 1;` is declared 200 lines *below*
+`index_read`, and the first pass (`scan_fns`, the pass that lets a call name a function written
+further down) skipped every `const` line by jumping to its `;`. A constant was therefore usable only
+after its declaration, while `01 § 3` makes every item order-independent, and the failure came out
+as `cannot parse near byte N (check 21)` — `expr_prim`'s "no primary here" — because an unknown name
+in an argument list has nowhere else to go. `scan_fns` calls `parse_const` now and `parse_const`
+refuses to re-enter a name the first pass already has; `index_read` writes `192 + R_CX` again
+instead of the three raw bytes the workaround shipped.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff`/`shape`/`census` **44 files / 77,965 tokens / 610 items / 437 functions / 6,802 statements /
+0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` **23/23** over 309,760 B of image;
+`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `tests/bench.ps1` four kernels inside
+their ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **95,478 B** and 4/4; `tests/agree.ps1`
+**19 checks / 0 failures**.
+
+`bootstrap/karatn.ps1` **52/52** — `examples/consts.krt` is the new fixture — with stage 0 at
+**262,656 B** (native, 148 fn, 258,993 B of x86-64, 77 strings) and the fixpoint at **315,904 B**,
+identical from the pipe, from an argument, from the compiler's own file write and from the C route.
+`bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → **162,788 B** of C → one `cc -O2` → 345,856 B
+→ a 315,904 B image → the same 315,904 B from the compiler that image is → 179,200 B `karatc` as
+machine code → the same 162,788 B of C from it.

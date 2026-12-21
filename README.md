@@ -43,7 +43,7 @@ Status: **v0.39 is self-hosted: one C compile, no Rust after it, and the compile
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
-read as well as on a store. `karatc` reads `karatn`'s source and prints 162,960 bytes
+read as well as on a store. `karatc` reads `karatn`'s source and prints 162,788 bytes
 of C for it; `karatn` compiles `karatc` into 95,478 bytes of C, and compiles `karatc` into 179,200
 bytes of machine code. **That C, compiled once by `cc`, is a `karatn` that produces the same
 315,904-byte image as the native one** — so one C compile is
@@ -64,9 +64,9 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 (assembly, link). Both paths share one AST, so a program that runs also compiles.
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
-in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **43 files,
-77,937 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **43 files, 606 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **43 files, 435 functions, 6,803
+in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **44 files,
+77,965 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **44 files, 610 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **44 files, 437 functions, 6,802
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,310 lines of Karat) is the compiler itself: it reads a `.krt` file and
@@ -99,7 +99,7 @@ and — the last five checks —
 compiles `bootstrap/karatc` and requires the C it writes to be byte-identical to the C the
 C-built `karatc` writes, on a fixture and on its own source, with `cc` reproducing that C through
 the build, and compiles a fixture that reaches a `bool` four ways and requires the three stages to
-write the same image and print the same words: **49/49** (`12 § 8.11`).
+write the same image and print the same words: **52/52** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.

@@ -322,27 +322,28 @@ a trigger is a worry.
 Blocked work goes here, in the shape `AGENTS.md` prescribes. Empty is the current state, and
 an entry here is not a failure — a silent workaround is.
 
-### Open — a constant in an argument list, in one place, desynchronizes the parser
+### Closed in v0.39.1 — a `const` is an item, wherever it is written
 
-Facts:      With `bootstrap/karatn/src/main.krt` at v0.27 and a body of exactly
-            `tb(S, C, R_CX);` inside `index_read`, `karatn` prints
-            `karatn: cannot parse near byte N (check 21)` and exits 65 — `check 21` is
-            `expr_prim`'s "no primary here". The same statement parses anywhere later in the
-            same file, and `tb(S, C, 72);` parses in that exact spot. Both the direct build
-            (`karat native`) and the C build (`karat build`, then `cc`) fail at the same byte,
-            so it is the front end and not one backend: `karat build bootstrap\karatn` then
-            `bootstrap\karatn\target\c\karatn.exe src\main.krt out.exe`.
-Tried:      (a) Replacing the call with raw byte triples (`tb(S, C, 72); tb(S, C, 137);
-            tb(S, C, 193)`) — parses, and that is what ships; the emitted code is identical.
-            (b) Ruling out the neighbours: a plain doc comment, an `if`/`else` around the
-            statement, literals instead of constants, and a four-argument call with literal
-            arguments all parse, so neither the comment, the block, nor the arity is the cause.
-Options:    (a) Leave the raw-byte encoding and treat the new front end as the thing to look at
-            when `bootstrap/karatc` and `bootstrap/karatn` disagree about a source file — cost:
-            the quirk stays unnamed; (b) bisect `expr_call`/`const_find` with a debug build that
-            prints `S[S_POS]` at every statement — cost: one afternoon, and it is a bug in a
-            compiler that is not yet the bootstrap compiler.
-Blocked by: nothing but a decision.
+Facts, as they were. With a body of exactly `tb(S, C, R_CX);` inside `index_read`, `karatn` printed
+`cannot parse near byte N (check 21)` — `expr_prim`'s "no primary here" — from both the direct
+build and the C build, and the statement parsed anywhere later in the same file. What shipped was
+the constant's value: `tb(S, C, 72); tb(S, C, 137); tb(S, C, 193)`.
+
+Nothing was desynchronized. `const R_CX = 1;` is declared 200 lines *below* `index_read`, and the
+first pass — `scan_fns`, the pass that exists so a call may name a function written further down —
+skipped every `const` line by jumping to its `;`. So the name was unknown where it was used, and an
+unknown name in an argument list comes out as the parser's "no primary here". The item's evidence
+was right and its diagnosis was not, which is why it stayed open for twelve releases.
+
+What was done. `scan_fns` registers constants: it calls `parse_const` instead of skipping the line,
+and `parse_const` no longer appends a name the first pass already entered. `index_read` writes
+`tb(S, C, 192 + R_CX)` again, and the image shrank 512 B because the skip loop is gone.
+
+Guards. `bootstrap/karatn/examples/consts.krt` names a constant before it is declared, uses one in
+an argument (`192 + WIDE`) and calls a function that names a third declared below everything; stage
+0, stage 1 and stage 2 write the same 5,120 B image and print `1 193` / `42`, taken from `karat run`
+first — `bootstrap/karatn.ps1` **52/52**. `00 § Open` now holds no item of this kind.
+
 
 ### Closed in v0.38 — the compiler the direct backend built, and the byte that made it crash
 
