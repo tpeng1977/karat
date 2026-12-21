@@ -8,8 +8,8 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.4 has a front end, an executable core, a real backend, and a compiler written in
-Karat that compiles itself.** It parses manifests, tokenizes source, checks structure, inventories every
+Status: **v0.19 has a front end, an executable core, two backends, and a compiler written in
+Karat that compiles itself twice — through C, and straight to machine code.** It parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
 executable**: the AST is lowered to readable C, and the system C compiler does the last mile
@@ -161,11 +161,12 @@ The two crates under `vendor/` that are **libraries** rather than declarations �
 `karat build` resolve by splicing sources (`04 § 3`, `09 § 10`). `vendor/core`, `net` and `ui`
 are still checked slices with no bodies.
 
-## What v0.5 does not do
+## What v0.19 does not do
 
 - No typecheck and no borrow check: `check` is structure. `karat build` is a **real** compiler
-  to native code, but only over the subset in `docs/12 § 2` — closures, indexing, generics and
-  the `ui` host are refused by name (`E-0001`) rather than miscompiled.
+  to native code, but only over the subset in `docs/12 § 2` — closures, growing arrays, generics and
+  the `ui` host are refused by name (`E-0001`) rather than miscompiled. Array reads and writes
+  are lowered, with the bounds check proved away only when an interval says it can be.
 - No solver. `prove` still reports `inventory`; the contracts are checked structurally, not
   proved. The `c` backend *reads* `req` and `invariant` as assumptions it may use to elide an
   overflow check (`12 § 8`) — trusted, not verified, which is the trust boundary that section
