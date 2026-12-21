@@ -2576,6 +2576,9 @@ impl Cg {
             ),
             "read_stdin" => "krt_read_stdin()".to_string(),
             "byte_at" => format!("krt_byte_at({}, {})", a0, a1),
+            // `exit(code)`: the process stops with this status, after both streams are flushed —
+            // a driver's second answer, and the only way a Karat program can say it (`01 § 19`).
+            "exit" => format!("krt_exit({})", a0),
             "write_byte" => format!("krt_write_byte({})", a0),
             // `substr` is bytes, like `byte_at` and unlike `len` on a string: a lexer that
             // reports a name needs the bytes it saw, not the codepoints it decoded.
@@ -2910,6 +2913,9 @@ impl Cg {
                         "bytes" => Ty::Bytes,
                         "set_byte" => Ty::Unit,
                         "write_bytes" => Ty::I64,
+                        // `exit` answers `i64` so it composes: `return exit(65);` typechecks in a
+                        // function that returns a number, and nothing after it runs.
+                        "exit" => Ty::I64,
                         "read_stdin" => Ty::Str,
                         "byte_at" => Ty::I64,
                         "substr" => Ty::Str,
@@ -3801,6 +3807,18 @@ static void krt_binary_stdout(void) {
 static int64_t krt_write_byte(int64_t b) {
     fputc((int)(b & 255), stdout);
     return 0;
+}
+
+/* `exit(code)`: stop the process with this status. Both streams are flushed first, because the
+   output a program produced before deciding to fail is usually the reason it decided; `exit`
+   itself does not flush. The value is passed through unchanged and the platform keeps the low
+   eight bits, in this engine and in the direct one: a status is a byte everywhere a build system
+   reads it, and inventing a range here would be a third meaning nobody asked for. */
+static int64_t krt_exit(int64_t code) {
+    fflush(stdout);
+    fflush(stderr);
+    exit((int)code);
+    return 0; /* not reached: xit does not return, and C wants a value */
 }
 
 /* `substr(s, from, to)`: byte offsets, clamped, so a lexer can name a token it found. Splitting

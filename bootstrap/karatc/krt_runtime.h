@@ -707,6 +707,18 @@ static int64_t krt_write_byte(int64_t b) {
     return 0;
 }
 
+/* `exit(code)`: stop the process with this status. Both streams are flushed first, because the
+   output a program produced before deciding to fail is usually the reason it decided; `exit`
+   itself does not flush. The value is passed through unchanged and the platform keeps the low
+   eight bits, in this engine and in the direct one: a status is a byte everywhere a build system
+   reads it, and inventing a range here would be a third meaning nobody asked for. */
+static int64_t krt_exit(int64_t code) {
+    fflush(stdout);
+    fflush(stderr);
+    exit((int)code);
+    return 0; /* not reached: xit does not return, and C wants a value */
+}
+
 /* `substr(s, from, to)`: byte offsets, clamped, so a lexer can name a token it found. Splitting
    a UTF-8 sequence yields the bytes as they are; the language has no `char` for it to break. */
 static char* krt_substr(krt_str s, int64_t from, int64_t to) {

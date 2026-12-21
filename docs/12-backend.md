@@ -88,7 +88,7 @@ Methods the backend knows: `str` → `len to_string to_upper to_lower trim repea
 starts_with ends_with parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
 floor`; `bool` → `to_string`; arrays → `join len`. Builtins: `len abs min max sqrt sin cos tan
 atan2 floor ceil round pow now_ms sleep_ms read_file write_file byte_at substr args arg cores
-par_run gpu_run gpu_device zeros bytes set_byte write_bytes read_bytes`.
+par_run gpu_run gpu_device zeros bytes set_byte write_bytes read_bytes exit`.
 
 `read_file(path) -> str` reads a whole file and dies with a diagnostic if it cannot;
 `write_file(path, s) -> i64` puts `s` at `path` and answers the byte count, or `0` when the path
@@ -857,11 +857,11 @@ the code generator, the image writer, and a runtime made of instructions rather 
 functions. No `cc`, no assembler, no linker, no object files, no libc. The image calls three
 kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
 
-**Measured** (this machine, `--release`, 19 fixtures in `tests/native`):
+**Measured** (this machine, `--release`, 20 fixtures in `tests/native`):
 
 | | |
 |---|---|
-| images | 3,584 B … 7,168 B; 89,600 B for all nineteen |
+| images | 3,584 B … 7,168 B; 93,184 B for all twenty |
 | runtime | emitted per routine: a program pays only for `rt_str`/`rt_read_file`/`rt_zeros`/`rt_arg`/`rt_index` that it reaches, so `hello` carries one writer and a number printer and nothing else |
 | imports | 3 (`GetStdHandle`, `WriteFile`, `ExitProcess`) … 8, added on first use |
 | encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms |
@@ -888,6 +888,7 @@ no unwind tables, no debug sections — and, correspondingly, has none of them.
 | `read_stdin()` | yes | yes, `GetStdHandle(-10)` + `ReadFile`, one megabyte and a short read is the length |
 | `write_file(path, s)`, the byte count or `0` | yes | yes, `CreateFileA`/`WriteFile`/`CloseHandle`; a path that will not open is `0`, not a trap |
 | `arg(i)` | yes | yes, a quote-aware split of `GetCommandLineA`; `arg(0)` is the first argument a user typed, not the program's path |
+| `exit(code)`, the process status, both streams flushed | yes | yes, `ExitProcess` with the caller's value in `rcx`; nothing is buffered in this engine, so "printed before it exited" means the same thing in all three |
 | `bytes(n)`, `len(b)`, `byte_at(b, i)`, `set_byte(b, i, v)` | yes | yes; `rt_bytes_new` allocates, `rt_set_byte` traps off the end with `E-0700`, and `len`/`byte_at` are the same instructions they are for a `str` because the layout is the same (`docs/01 § 19`) |
 | `write_bytes(path, b, n)`, `read_bytes(path)` | yes | yes; `CreateFileA`/`WriteFile`/`CloseHandle` and the `rt_read_file` object read as a buffer. The first is what lets a Karat program put a 200 KB image on the disk with no shell in the chain |
 | `substr(s, a, b)`, both ends clamped, a copy | yes | yes |
@@ -1027,14 +1028,14 @@ A compiler that compiles a subset is a curiosity until it compiles itself. Measu
 2026-12-21, on the development laptop, with no C compiler in the chain:
 
 ```
-karat native bootstrap/karatn                    -> 185,344 B, 126 fn, 181,588 B of x86-64, 73 strings
-karatn        src/main.krt > s1.exe              -> 198,144 B, stderr empty, exit 0
-s1.exe        src/main.krt > s2.exe              -> 198,144 B, stderr empty, exit 0
-s1.exe        src/main.krt   s3.exe              -> 198,144 B, written by itself, no shell
-s1.exe == s2.exe == s3.exe == karat build karatn  -> byte for byte, all 198,144
+karat native bootstrap/karatn                    -> 186,368 B, 126 fn, 182,327 B of x86-64, 74 strings
+karatn        src/main.krt > s1.exe              -> 198,656 B, stderr empty, exit 0
+s1.exe        src/main.krt > s2.exe              -> 198,656 B, stderr empty, exit 0
+s1.exe        src/main.krt   s3.exe              -> 198,656 B, written by itself, no shell
+s1.exe == s2.exe == s3.exe == karat build karatn  -> byte for byte, all 198,656
 ```
 
-The source is 3,558 lines of Karat, written in the subset the compiler accepts, and the three
+The source is 3,581 lines of Karat, written in the subset the compiler accepts, and the three
 stage binaries are the same file — the third one written by `karatn` itself, through
 `write_bytes`, with no shell anywhere in the chain (`01 § 19`). `bootstrap/karatn.ps1` is the gate: it builds stage 0 with
 `karat native` **and again with `karat build`** (C, then `cc`), requires that both builds of the
@@ -1060,7 +1061,7 @@ fixpoint held perfectly in the native chain throughout, because the native backe
 `WriteFile` and never translated anything: a fixpoint is a statement about *one* compiler
 reproducing itself, and it cannot see a backend that corrupts the bytes on the way out. What
 caught it was compiling the same compiler twice, with two backends, and comparing the images.
-`main` now calls `krt_binary_stdout()` and both builds write 198,144 bytes, identical. The
+`main` now calls `krt_binary_stdout()` and both builds write 198,656 bytes, identical. The
 general lesson is in `§ 8.6`'s shape: a deleted check is only safe if something independent says
 so, and a fixpoint is only interesting if the bytes it fixes are the bytes another path also
 produces.
@@ -1098,9 +1099,9 @@ to `WriteFile`; `str` is a `krt_str` the `c` engine measures with `strlen` and a
 three engines, and `M = zeros(2097152)` became `M = bytes(2097152)` in `karatn`'s `main`, with the
 fourteen `M[i] = v` in `wtext`/`wstr`/`h8`/`h16`/`h32`/`h64`/`build` becoming `set_byte(M, i, v)`.
 The image is then one `write_bytes(out, M, total)` and the shell is gone:
-`karatn src\main.krt out.exe` writes 198,144 bytes, and the compiler built from *that* file writes
-the same 198,144 bytes again. `bootstrap/karatn.ps1` checks both forms and compares them with the
-pipe: **29/29**. The image grew from 182,784 to 198,144 bytes because the six new routines are
+`karatn src\main.krt out.exe` writes 198,656 bytes, and the compiler built from *that* file writes
+the same 198,656 bytes again. `bootstrap/karatn.ps1` checks both forms and compares them with the
+pipe: **30/30**. The image grew from 182,784 to 198,656 bytes because the six new routines are
 emitted unconditionally, not on first use — the same trade the descriptor makes, taken once
 because a compiler that writes its own output is the point of the stage.
 
@@ -1115,6 +1116,14 @@ Three bugs came with those lowerings, and all three are worth naming because eac
 `karatn` also needs one label id per `mark`, and the first version wrote the second new label as
 `LBL_SB_IN + 1`, which is `LBL_WB_NOK`: one `mark` overwrote the other's address and the branch
 went to the wrong body. A table of ids is a table; arithmetic on it is not.
+**A status is part of the interface.** Until `exit(code)` existed, `karatn` could refuse a program
+and still exit 0: `make` would have read a failed compilation as a success that produced no file,
+and `bootstrap/karatn.ps1` could only check "wrote no image", not "said no". The builtin is one
+`mov rcx, rax` and one `ExitProcess`, and it turned three silent successes into three statuses:
+**65** (data error) for source it cannot parse and for source with no `main`, **73** (cannot
+create) for a path the image cannot be written to, and 0 only when an image was written and
+verified. The gate asserts the first and the third, at stage 0 and at stage 1, because a status
+that is not checked is a status that drifts.
 One deviation is deliberate and named here: `karatn`'s own `set_byte` lowerings trap on an index
 outside the buffer by calling `ExitProcess(70)` and printing nothing, because `karatn` carries no
 message printer for `E-0700` (its `a[i]` was already unchecked). The two `tools/karat` engines

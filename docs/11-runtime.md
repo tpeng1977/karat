@@ -118,6 +118,12 @@ enough for binary data: a `str` is appended to and measured with `strlen` in the
 file containing a NUL comes back shorter there). `karatn` writes its own images through
 `write_bytes`, which is why `bootstrap/karatn.ps1` can check the form that has no shell in it.
 
+`exit(code)` stops the process with that status, flushing stdout and stderr first and passing the
+value through unchanged (the platform keeps eight bits). It is what a driver answers with:
+`karatn` refuses a program with 65 and reports a path it cannot write with 73, and those two
+numbers are asserted by `bootstrap/karatn.ps1`. A program whose `main` returns `i64` gets the same
+treatment at the end of the call, so the two ways of setting a status agree.
+
 `str`: `len to_string to_upper to_lower trim repeat contains starts_with split parse`.
 `array`: `len push pop clear get join`. `int`/`float`: `to_string to_fixed abs floor`.
 

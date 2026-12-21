@@ -2234,6 +2234,24 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 0);                 // mov rax, [rax] — the length word
         return true;
     }
+    // `exit(code)`: the argument is the status and the process stops there. No call, no label and
+    // no return value — the `ExitProcess` is the end of the path, and whatever the source says
+    // next is emitted and never reached, which is exactly C's semantics for `exit` and Rust's for
+    // `std::process::exit` (`12 § 8.8`).
+    if byte_at(src, g) == 40 && name_is(src, p, e, "exit") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        x_mov(S, C, R_CX, R_AX);
+        call_iat(S, C, 2);           // ExitProcess(status)
+        return true;
+    }
     if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")
         || name_is(src, p, e, "bytes")) {
         if !expect(src, S, "(") {
@@ -3205,6 +3223,9 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
 
 fn fail(S: [i64]) {
     eprintln!("karatn: cannot parse near byte {} (check {})", S[S_POS], S[S_ERR]);
+    // 65 is "data error" in the sysexits convention: the input was read and is not a program.
+    // A driver that exited 0 here would tell `make` it succeeded and wrote no image.
+    exit(65);
 }
 
 /// A parameter list: names, with optional `: type` this compiler records and ignores (every
@@ -3538,7 +3559,7 @@ fn main() {
     }
     if S[16] != 1 {
         eprintln!("karatn: no fn main in the source on stdin");
-        return;
+        exit(65);
     }
     let total = build(src, S, C, M);
     // A path name on the command line means "write the image there"; no path means the stream,
@@ -3547,6 +3568,8 @@ fn main() {
         let wrote = write_bytes(out, M, total);
         if wrote != total {
             eprintln!("karatn: wrote {} of {} bytes to `{}`", wrote, total, out);
+            // 73 is "cannot create": the source compiled, and the image has nowhere to go.
+            exit(73);
         }
         return;
     }

@@ -588,6 +588,18 @@ impl Interp {
             // One raw byte to stdout. A `str` is text — `\xNN` is a code point, not a byte — so
             // this is the only way a program can produce bytes that are not UTF-8. A code
             // generator needs it: an executable image is not text (`docs/12 § 7.4`).
+            // `exit(code)`: stop here, with this status, printing nothing. A program has values;
+            // a *driver* has answers, and one of them is "no" — `karatn` needs to say so to the
+            // build system that called it, and `return` cannot (`12 § 8.11`). stdout is flushed
+            // first, because a compiler that printed a diagnostic and then failed still earned
+            // the diagnostic.
+            "exit" => {
+                let code = a0.as_int()?;
+                use std::io::Write as _;
+                std::io::stdout().flush().ok();
+                std::io::stderr().flush().ok();
+                std::process::exit(code as i32);
+            }
             "write_byte" => {
                 let b = a0.as_int()?;
                 use std::io::Write as _;

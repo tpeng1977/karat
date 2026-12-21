@@ -5,6 +5,35 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
+## v0.25 (this repository state) — `exit`, and a driver that says no
+
+v0.24 ended with a compiler that could write its own image and still exit 0 after refusing a
+program. `make` would have read that as a success that produced no file, and the gate could only
+check "wrote no image", not "said no".
+
+- **`exit(code)`** is a builtin in all three engines and in `karatn` itself: stop the process with
+  this status, flushing both streams first, and answer `i64` so `return exit(65);` typechecks. It
+  is the second half of the driver's interface — `fn main() -> i64` can only answer at the end, and
+  a compiler that has already printed why it is refusing a program has to answer then.
+- **`karatn` now has three statuses**: 65 (data error) for source it cannot parse and for source
+  with no `main`, 73 (cannot create) for an image path that cannot be opened, 0 only when an image
+  was written and verified. `bootstrap/karatn.ps1` asserts 65 at stage 0 *and* stage 1 and 73 for
+  the unwritable path: 29/29 → **30/30**.
+- **`tests/native/n20-exit`** is the fixture: a function that prints a refusal and calls `exit(3)`
+  from inside a nested call, with a `println!` after it that must never appear. Expectation written
+  before the tool ran (`ok: 5`, `negative: refusing`, status 3); `tests/native.ps1` 19/19 → **20/20**
+  over 93,184 B of image, and `karat build` prints the same two lines and exits 3.
+- The engines differ in *where* the flush happens and agree on what comes out: the evaluator
+  flushes both streams because Rust's `process::exit` would not, the `c` runtime flushes because
+  `exit` does not, and the direct backend has nothing to flush — every write there is a
+  `WriteFile` with no buffer behind it. That is the same reason the byte-for-byte output check can
+  exist at all (`12 § 8.8`).
+- The value is passed through unchanged in all three; the platform keeps its low eight bits. No
+  clamp here, because a status is a byte wherever a build system reads it, and inventing a range
+  would be a third meaning.
+- `docs/01 § 19`, `docs/11 § 4`, `docs/12 § 3`, the parity table in `§ 8.8` and `§ 8.11` name the
+  builtin and the three statuses. `bootstrap/karatc/krt_runtime.h` regenerated (933 lines).
+
 ## v0.24 — `bytes`, and the compiler writes the file it names
 
 v0.23 ended with a sentence that named the blocker instead of working around it: `karatn` wrote

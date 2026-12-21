@@ -642,6 +642,14 @@ itself, and the reservation's length is not its length. Asking for more than is 
 error — it writes what is there and says so in the answer, which is the same stance `write_file`
 takes on a path it cannot open.
 
+**One more builtin belongs to this section because it is how a program that writes a buffer
+answers for itself:** `exit(code)` stops the process with that status, after both streams are
+flushed, and evaluates to `i64` so that `return exit(65);` typechecks in a function that returns a
+number. It is the only way a program can say "no" in the middle — `fn main() -> i64` answers a
+status when it returns, and a compiler that has already printed why it is refusing a program has
+to answer then, not at the end (`12 § 8.11`). The status is passed through unchanged and the
+platform keeps its low eight bits, in all three engines; nothing here clamps it, because a status
+is a byte wherever a build system reads it.
 The layout is not specified in this document, because no program may depend on it. In both
 engines it is `[i64 count][bytes]`, the pointer aimed at the count, which is why `len` and
 `byte_at` are one load and one byte load in each and why `write_bytes` hands the same pointer to

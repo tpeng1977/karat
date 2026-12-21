@@ -490,6 +490,7 @@ fn builtin_ty(name: &str) -> Option<Ty> {
         "bytes" => Some(Ty::Arr),
         "set_byte" => Some(Ty::Unit),
         "write_bytes" => Some(Ty::Int),
+        "exit" => Some(Ty::Int),
         _ => None,
     }
 }
@@ -853,6 +854,19 @@ impl<'a> Gen<'a> {
                 self.em.mov_rr(RDX, RCX);
                 self.em.mov_rr(RCX, RAX);
                 self.call_rt("rt_byte_at");
+                Ok(Ty::Int)
+            }
+            "exit" => {
+                // `exit(code)`: the status is whatever the caller computed, in `rcx`, and the
+                // process stops there. Nothing to flush in this engine — every write is a
+                // `WriteFile` with no buffer behind it — which is why the three engines agree
+                // about what a program printed before it exited (`12 § 8.8`).
+                let Some(c) = args.first() else {
+                    return Err(Refused::new("`exit` with no status"));
+                };
+                self.expr(c)?;
+                self.em.mov_rr(RCX, RAX);
+                self.em.call_import("ExitProcess");
                 Ok(Ty::Int)
             }
             "write_byte" => {

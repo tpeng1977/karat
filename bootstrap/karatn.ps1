@@ -201,13 +201,22 @@ $p = Start-Process $stage0 -RedirectStandardInput $badSrc -RedirectStandardOutpu
 if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'bad.krt: the compiler did not finish in 30 s' }
 $said = (Get-Content $badErr -Raw).Trim()
 $empty = (Get-Item $badExe).Length -eq 0
-Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 0 refused an undeclared name, wrote no image: `"$said`"")
+Say ($said -like 'karatn: cannot parse*' -and $empty -and $p.ExitCode -eq 65) ("stage 0 refused an undeclared name, wrote no image, exit 65: `"$said`"")
 
 $p = Start-Process $s1 -RedirectStandardInput $badSrc -RedirectStandardOutput (Join-Path $work 'bad2.exe') -RedirectStandardError (Join-Path $work 'bad2.err') -PassThru -NoNewWindow
 if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'bad.krt: stage 1 did not finish in 30 s' }
 $said = (Get-Content (Join-Path $work 'bad2.err') -Raw).Trim()
 $empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
-Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 1 refused it too, wrote no image: `"$said`"")
+Say ($said -like 'karatn: cannot parse*' -and $empty -and $p.ExitCode -eq 65) ("stage 1 refused it too, wrote no image, exit 65: `"$said`"")
+
+# 7. The status is part of the interface. `exit(code)` is a builtin now because a driver has two
+#    answers and `return` can only express one: a compiler that exits 0 after refusing a program
+#    tells `make` the build succeeded and produced nothing. 65 is "data error", 73 "cannot create".
+$nowhere = Join-Path $work 'nodir\out.exe'
+$p = Start-Process $s1 -ArgumentList ('"' + $own + '"'), ('"' + $nowhere + '"') -RedirectStandardOutput (Join-Path $work 'nowhere.out') -RedirectStandardError (Join-Path $work 'nowhere.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'the writable-path check did not finish in 120 s' }
+$said = (Get-Content (Join-Path $work 'nowhere.err') -Raw).Trim()
+Say ($p.ExitCode -eq 73 -and $said -like 'karatn: wrote 0 of*') ("a path that cannot be created: exit 73, no image: `"$said`"")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

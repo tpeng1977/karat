@@ -43,8 +43,8 @@ what it refuses.
 subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src out.exe`, one file in, one executable
 out, with no `cc` and no linker in the path — and no shell either: the compiler builds the image in
 a `bytes` buffer and writes it to the path it was given, because v0.24 gave the language a mutable
-byte buffer (`01 § 19`). `karat native` builds it (185,344 bytes); it compiles its own 3,558-line
-source into a 198,144-byte image; that image compiles the same source into the same 198,144 bytes,
+byte buffer (`01 § 19`). `karat native` builds it (186,368 bytes); it compiles its own 3,581-line
+source into a 198,656-byte image; that image compiles the same source into the same 198,656 bytes,
 **byte for byte** — and so does the compiler built by `karat build` (C, then `cc`), which is how we
 know the fixpoint is a property of the language and not of one backend — and comparing the two is
 also how a text-mode `stdout` that wrote `0x0D` before every `0x0A` (and silently corrupted every
@@ -52,7 +52,7 @@ image) was found. `bootstrap/karatn.ps1` takes both fixpoints, checks the image 
 with its own two hands against the image it writes to a pipe, and then compiles six fixtures with
 all three stages, runs each image and compares the output with what was written down before the
 run, plus one image that reads five bytes from the pipe and counts their newlines, one that reads a
-14-byte file it was handed by name and prints the two arguments it was given: **29/29** (`12 § 8.11`).
+14-byte file it was handed by name and prints the two arguments it was given, refuses bad source with status 65 and an unwritable path with 73: **30/30** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.
@@ -136,7 +136,7 @@ pwsh ../../bootstrap/diff.ps1            # the Karat-written lexer and the Rust 
 pwsh ../../bootstrap/shape.ps1           # … and agree on every item, in source order
 pwsh ../../bootstrap/census.ps1          # … and agree on every statement, class by class
 pwsh ../../bootstrap/selfhost.ps1         # the Karat compiler reproduces itself, byte for byte
-pwsh ../../bootstrap/karatn.ps1          # … and the one with no C in it does too: 29/29
+pwsh ../../bootstrap/karatn.ps1          # … and the one with no C in it does too: 30/30
 pwsh ../../tests/native.ps1              # interpreter == machine code == written-down answer
 pwsh ../../tests/proofs.ps1 -Fuzz 60     # the deleted overflow checks, re-tested by -ftrapv
 cargo run --release -- build ../../examples/cli-demo --run

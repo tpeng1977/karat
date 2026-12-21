@@ -1,0 +1,20 @@
+//! `exit(code)`: the status an expression can set, at the point it is reached.
+//!
+//! `fn main() -> i64` answers a status when it returns; a driver has to answer one in the middle.
+//! `karatn` prints why it is refusing a program and then stops, and the process status is how the
+//! build system that called it finds out. Written down before the tool ran: the line printed, then
+//! status 3, and nothing after the `exit`.
+
+fn check(n: i64) {
+    if n < 0 {
+        println!("negative: refusing");
+        exit(3);
+    }
+    println!("ok: {}", n);
+}
+
+fn main() {
+    check(5);
+    check(-1);
+    println!("never printed");
+}
