@@ -1,0 +1,14 @@
+// A compiler's driver, in the language it compiles: one argument names a source file, the other
+// is a word to echo back. Both arrive as string objects, `{}` prints a string's bytes, and
+// `read_file` answers with the whole file as one more — or with an empty one when the path names
+// nothing, which is how a driver says "I could not read that" without an exception (12 § 8.11).
+fn main() {
+    let a0 = arg(0);
+    let a1 = arg(1);
+    println!("a0 {}", a0);
+    println!("a1 {}", a1);
+    let s = read_file(a0);
+    println!("len {}", len(s));
+    let missing = read_file("no-such-file-here.txt");
+    println!("missing {}", len(missing));
+}

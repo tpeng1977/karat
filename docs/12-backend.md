@@ -997,24 +997,28 @@ A compiler that compiles a subset is a curiosity until it compiles itself. Measu
 2026-12-21, on the development laptop, with no C compiler in the chain:
 
 ```
-karat native bootstrap/karatn                    -> 137,216 B, 93 fn, 133,881 B of x86-64, 56 strings
-karatn        < src/main.krt > s1.exe            -> 144,896 B, stderr empty, exit 0
-s1.exe        < src/main.krt > s2.exe            -> 144,896 B, stderr empty, exit 0
-s1.exe == s2.exe                                 -> byte for byte, all 144,896
+karat native bootstrap/karatn                    -> 171,520 B, 122 fn, 167,786 B of x86-64, 66 strings
+karatn        < src/main.krt > s1.exe            -> 182,784 B, stderr empty, exit 0
+s1.exe        < src/main.krt > s2.exe            -> 182,784 B, stderr empty, exit 0
+s1.exe         src/main.krt  > s3.exe            -> 182,784 B, the same file
+s1.exe == s2.exe == s3.exe                       -> byte for byte, all 182,784
 ```
 
-The source is 2,700+ lines of Karat, written in the subset the compiler accepts, and the two
+The source is 3,800+ lines of Karat, written in the subset the compiler accepts, and the two
 stage binaries are the same file. `bootstrap/karatn.ps1` is the gate: it builds stage 0 with
 `karat native` **and again with `karat build`** (C, then `cc`), requires that both builds of the
 compiler write the *same* image for the same source, takes the fixpoint, then compiles **six**
 fixtures and requires that stage 0, stage 1 and stage 2 produce the *same image* for each —
-`empty` 2,048 B, `strings` 2,560 B, `expr` 3,072 B, `control` 4,096 B, `memory` 3,072 B,
-`shapes` 4,096 B — that every image is PE32+ with `.text` at `0x1000`, that each runs and prints
+`empty` 3,072 B, `strings` 3,584 B, `expr` 3,584 B, `control` 4,608 B, `memory` 4,096 B,
+`shapes` 5,120 B — that every image is PE32+ with `.text` at `0x1000`, that each runs and prints
 exactly the bytes written down in the script, and that two pieces of bad source are refused at
 both stages. A seventh fixture, `stdin-echo`, is then compiled and run with five bytes on the
 pipe (`a\nbc\n`) and must print `len 5` and `newlines 2` — the fixpoint rests on `karatn` reading
-its own source from stdin, and that is the same mechanism seen from the generated side.
-**18/18.** The expectations were taken from `karat run` first, so the gate is "the
+its own source from stdin, and that is the same mechanism seen from the generated side. An
+eighth, `args-file`, is run with two arguments (`data.txt`, `two words`) and must print
+`a0 data.txt` / `a1 two words` / `len 14` / `missing 0`: the driver path, seen from the generated
+side, including the quote-aware split and the empty answer for a path that names nothing.
+**27/27.** The expectations were taken from `karat run` first, so the gate is "the
 three engines agree" rather than "the bytes are whatever we emitted".
 
 **The two-backend check is not ceremony.** Before it existed, `karat build bootstrap/karatn`
@@ -1025,7 +1029,7 @@ fixpoint held perfectly in the native chain throughout, because the native backe
 `WriteFile` and never translated anything: a fixpoint is a statement about *one* compiler
 reproducing itself, and it cannot see a backend that corrupts the bytes on the way out. What
 caught it was compiling the same compiler twice, with two backends, and comparing the images.
-`main` now calls `krt_binary_stdout()` and both builds write 144,896 bytes, identical. The
+`main` now calls `krt_binary_stdout()` and both builds write 182,784 bytes, identical. The
 general lesson is in `§ 8.6`'s shape: a deleted check is only safe if something independent says
 so, and a fixpoint is only interesting if the bytes it fixes are the bytes another path also
 produces.
@@ -1054,14 +1058,39 @@ A fifth defect belongs on that list even though it is not in `karatn`: the sourc
 that is what produced the two-backend check above — and, through it, the CRLF bug in the `c`
 runtime. A build path nobody has taken is a build path with an unknown number of bugs in it.
 
-**What is still not self-hosted.** `karatn` reads one file from stdin and writes one image to
-stdout; it does not open files, so `bootstrap/karatn.ps1` is what supplies the source. It has no
+**What is still not self-hosted.** `karatn` opens the file its argument names (`CreateFileA`,
+`ReadFile`, `CloseHandle`) or reads stdin when there is no argument, and writes one image to
+stdout — it has no `write_file`, so `>` is still what puts the image on disk. It has no
 way to report a *warning*, only `S[S_ERR]` and a message; no separate compilation; no
 `bootstrap/karatn`-written linker. And it is not the last stage: `bootstrap/karatc` (§ 7.3) is
 still the compiler that the C path uses, and `tools/karat` is still the compiler that builds
 `karatn`. The claim this section makes is narrow and measured: **the language can compile itself
 to machine code, directly, and the result is a fixed point after one stage — a fixpoint that two
-different backends reach from the same source, byte for byte.**
+different backends reach from the same source, byte for byte, and that the same driver reaches
+whether the source arrives on the pipe or is named by an argument.**
+
+**Three imports, a table re-laid, and the compiler stopped being a filter.** The driver form
+cost exactly three `kernel32` imports — `CreateFileA`, `CloseHandle`, `GetCommandLineA` — and
+one re-lay of the four tables that describe them: the import lookup table and the IAT each grew
+from 5 entries to 8 (`ILT_SIZE` 48 → 72, three more eight-byte thunks on both sides), and the
+hint/name block from 68 to 114 bytes, because every `IMAGE_IMPORT_BY_NAME` must start at an even
+offset and the three new names are 12, 14 and 18 bytes wide. Three runtime routines in the image
+were written the same way as the rest of it — as instructions `karatn` emits for itself:
+`kreadfile` (allocate a 1 MB string object, `CreateFileA` with `GENERIC_READ`, `FILE_SHARE_READ|WRITE`,
+`OPEN_EXISTING`; a `-1` handle answers an empty string, which is how a failed open stops being an
+exception and becomes `len(s) == 0`), `karg` (a quote-aware split of `GetCommandLineA`, the same
+algorithm as `tools/karat/src/native.rs`'s `rt_arg`, so the two engines agree about what an
+argument is), and `kwstr` (write a string object's bytes with its own length word).
+
+The last one is what made `{}` work on a string at all, and it needed a fact `karatn` did not
+have: whether the value in a slot is a string or a number. `karatn` has no type pass, so
+`S_SFLAG` is one word per variable beside the name and the slot, written at every `let` and
+every plain `=` from the shape of the right-hand side (`expr_is_str`: a literal, `read_stdin`,
+`read_file`, `arg`, or a variable already holding one) and read once, in `stmt_print`, to choose
+`kwstr` or `kput`. That flag cannot go stale: `S_NSYM` never falls, so a slot is never reused and every
+binding writes its own flag before anything can read it — the same reason a block's variables
+stay in the table after the block ends, which is what `sym_find` scanning newest-first already
+relies on.
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

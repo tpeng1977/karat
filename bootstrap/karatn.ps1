@@ -28,17 +28,29 @@ $work = Join-Path $env:TEMP ('karatn-gate-' + [Guid]::NewGuid().ToString('n').Su
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 function Say($ok, $what) {
+    $script:total = $script:total + 1
     $mark = if ($ok) { 'ok  ' } else { 'FAIL' }
     Write-Host "  $mark $what"
     if (-not $ok) { $script:bad++ }
 }
 $bad = 0
+$total = 0
 
 # Run one compiler with the source on stdin and the image on stdout. Returns the image path.
 function Compile($compiler, $src, $tag) {
     $exe = Join-Path $work "$tag.exe"
     $err = Join-Path $work "$tag.err"
     $p = Start-Process $compiler -RedirectStandardInput $src -RedirectStandardOutput $exe -RedirectStandardError $err -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    return $exe
+}
+
+# Run one compiler the way a driver is used: the source named by an argument, the image on
+# stdout. This is the path `arg` + `read_file` exist for (12 § 8.11).
+function CompileByPath($compiler, $src, $tag) {
+    $exe = Join-Path $work "$tag.exe"
+    $err = Join-Path $work "$tag.err"
+    $p = Start-Process $compiler -ArgumentList ('"' + $src + '"') -RedirectStandardOutput $exe -RedirectStandardError $err -PassThru -NoNewWindow
     if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
     return $exe
 }
@@ -65,6 +77,16 @@ $s1 = Compile $stage0 $own 'stage1'
 $s2 = Compile $s1 $own 'stage2'
 $l1 = (Get-Item $s1).Length; $l2 = (Get-Item $s2).Length
 Say ($l1 -gt 4096 -and (SameBytes $s1 $s2)) "fixpoint: stage1 == stage2, $l1 B byte for byte"
+
+# 2c. The driver form. A compiler that can only read stdin is a filter, not a compiler: it cannot
+#     say which file it read, and it cannot be called twice in one process tree without a shell.
+#     `arg(i)` and `read_file` are lowered by karatn itself (three more kernel32 imports —
+#     CreateFileA, CloseHandle, GetCommandLineA — and both string builtins), so the same source
+#     named on the command line must produce the same image, byte for byte, as the same source on
+#     the pipe. A driver that disagreed with itself here would mean the two paths through `main`
+#     lowered differently.
+$p1 = CompileByPath $s1 $own 'stage1-path'
+Say ($l1 -gt 4096 -and (SameBytes $p1 $s1)) ("driver form: karatn src.krt wrote $((Get-Item $p1).Length) B, the same as the pipe")
 
 # 3. The same compiler through the other backend. `karat build` lowers the same source to C and
 #    calls `cc`; if the compiler's own codegen leaked into the bytes it writes, the two builds of
@@ -131,6 +153,23 @@ if ($same) {
 }
 Say ($r.ExitCode -eq 0 -and $same) ("stdin-echo.exe read 5 B from the pipe and printed $($got.Length) B, byte for byte")
 
+# 5b. The driver's two halves, on the generated side: `arg(0)` is the file, `arg(1)` is a word
+#     with a space in it (so the split has to respect quotes), `read_file` answers with the file,
+#     and a path that names nothing answers with an empty string rather than an error. The text
+#     below was written down before this fixture was compiled.
+[IO.File]::WriteAllText((Join-Path $work 'data.txt'), "hello, karatn`n")
+$af = Compile $stage0 (Join-Path $crate 'examples\args-file.krt') 'args-file'
+$afOut = Join-Path $work 'args-file.out'
+$r = Start-Process $af -ArgumentList 'data.txt', '"two words"' -WorkingDirectory $work -RedirectStandardOutput $afOut -PassThru -NoNewWindow
+if (-not $r.WaitForExit(60000)) { $r.Kill(); throw 'args-file.exe did not finish in 60 s' }
+$got = [IO.File]::ReadAllBytes($afOut)
+$want = [Text.Encoding]::UTF8.GetBytes("a0 data.txt`na1 two words`nlen 14`nmissing 0`n")
+$same = $got.Length -eq $want.Length
+if ($same) {
+    for ($i = 0; $i -lt $got.Length; $i++) { if ($got[$i] -ne $want[$i]) { $same = $false; break } }
+}
+Say ($r.ExitCode -eq 0 -and $same) ("args-file.exe printed an argument and a 14-byte file, $($got.Length) B byte for byte")
+
 # 6. Refusal. The compiler says which check refused it and writes no image.
 $badSrc = Join-Path $work 'bad.krt'
 Set-Content -Path $badSrc -Value "fn main() { x = 1; }" -NoNewline -Encoding utf8
@@ -149,5 +188,5 @@ $empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
 Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 1 refused it too, wrote no image: `"$said`"")
 
 Remove-Item -Recurse -Force $work
-if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 18/18'
+if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
+Write-Host "karatn: $total/$total"

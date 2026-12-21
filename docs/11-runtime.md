@@ -115,6 +115,11 @@ text_at}`, plus `App::new`, `App::on_draw`, `Color::rgb`, `Rect::new`, `Exit::{C
 **The parallel and device names**, which exist so that one source can use every core and the GPU
 (`12 § 9`): `cores()`, `par_run(lo, hi, chunks, work)`, `gpu_run(lo, hi, chunks, work)`,
 `gpu_device()`, and `arg(i)` (one argument without indexing an array, `""` past the end).
+`arg(0)` is the first argument the user typed, in all three engines — the program's own path is
+not one of them. Until `12 § 8.11` gave `karatn` a driver, the direct backend counted from
+`argv[0]` and answered the path where the evaluator answered the first argument;
+`bootstrap/karatn/examples/args-file.krt` is the fixture that would have caught it, and the gate
+runs it now.
 
 The evaluator runs all three engines **sequentially and in the same order**, using the same
 128-bit chunk expression the compiled runtime uses, and `gpu_device()` answers

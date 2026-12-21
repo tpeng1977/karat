@@ -5,7 +5,44 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.21 (this repository state) — an image compiled by `karatn` reads the pipe
+## v0.22 (this repository state) — the compiler opens the file it was told to compile
+
+`karatn` could reproduce itself only because a shell handed it its own source on stdin. That
+makes the fixpoint interesting but the compiler unusable: every real compiler is told *which
+file* to compile, and a filter that can only read the pipe cannot say what it read. This
+delivery gives it a driver's interface — `karatn src.krt > out.exe`, no `<` in sight — and the
+fixpoint still holds, from the same compiler, byte for byte.
+
+- **Three imports and a re-laid import table.** `CreateFileA`, `CloseHandle`, `GetCommandLineA`.
+  The import lookup table and the IAT each go from 5 entries to 8 (`ILT_SIZE` 48 → 72), and the
+  hint/name block from 68 to 114 bytes, because every `IMAGE_IMPORT_BY_NAME` starts at an even
+  offset and the new names are 12, 14 and 18 bytes wide. The object table's base is unchanged.
+- **Three runtime routines, emitted as instructions like everything else.** `kreadfile`
+  (`VirtualAlloc`, `CreateFileA` with `GENERIC_READ` / `FILE_SHARE_READ|WRITE` / `OPEN_EXISTING`,
+  `ReadFile`, `CloseHandle`; a `-1` handle answers an **empty string**, so an unreadable path is
+  `len(s) == 0` and not an exception), `karg` (a quote-aware split of `GetCommandLineA`, the same
+  algorithm as the evaluator's, which is how the two engines agree on what an argument is), and
+  `kwstr` (a string object's bytes, with its own length word).
+- **`read_file(x)` and `arg(i)` are lowered** by `karatn`, so the compiler's own driver is written
+  in the language it compiles: `let a0 = arg(0); if len(a0) > 0 { read_file(a0) } else { read_stdin() }`.
+- **`{}` works on a string now**, which needed one fact this compiler did not have: whether a slot
+  holds a string or a number. `S_SFLAG` is one word per variable, written at every `let` and every
+  plain `=` from the shape of the right-hand side and read once in `stmt_print` to choose `kwstr`
+  or `kput`. No type pass, one bit — and the number that prints as `a0 []` now prints `a0 [one]`.
+- **`bootstrap/karatn/examples/args-file.krt`** — the driver's two halves from the generated side:
+  `arg(0)` names a 14-byte file, `arg(1)` is `two words` (so the split has to respect quotes),
+  and a path that names nothing must print `missing 0`.
+- **`bootstrap/karatn.ps1` grew to 27/27**: the fixpoint (182,784 B), the *same* image from the
+  argument form as from the pipe, both backends' compilers writing the same image, the six
+  fixtures, `stdin-echo`, `args-file`, and two refusals. Its total is counted, not hardcoded.
+- **One engine bug, fixed in `tools/karat/src/native.rs`.** `arg(0)` in the direct backend was the
+  program's own path (its counter started at 0 with `argv[0]`), while the evaluator and the `c`
+  backend count from the first user argument. A program that printed its arguments said the
+  length of `...\karatn.exe` where a filename was expected. `rt_arg` now starts its counter at
+  `-1` and takes `rcx < 0` as "no such argument"; the ABI is "argument *i* is the one the user
+  typed *i*-th", and all three engines mean it.
+
+## v0.21 — an image compiled by `karatn` reads the pipe
 
 The fixpoint rests on one fact that had only ever been exercised by the compiler itself:
 `karatn` reads its own source from stdin. Nothing checked that a *generated* image does the same,

@@ -46,11 +46,12 @@ const S_INMAIN = 18;   // 1 while the body being compiled is `main`: its `return
 const S_STR = 64;       // 2 words per string: source start, source end (`start < 0` = newline)
 const S_FIX = 16448;    // 3 words per fixup: kind, site, argument
 const S_SYM = 81984;    // 3 words per variable: name start, name end, frame slot
-const S_LBL = 106560;   // 1 word per label: where it was marked
-const S_FN = 122944;    // 3 words per function: packed name, parameter count, label id
-const S_LOOP = 126016;  // 2 words per loop: where `continue` goes, where `break` goes
-const S_CONST = 127040; // 2 words per constant: packed name, value
-const S_CAP = 128064;   // one past the last region: the state array must be at least this
+const S_SFLAG = 106560; // 1 word per variable: 1 when it holds a `str`
+const S_LBL = 114752;   // 1 word per label: where it was marked
+const S_FN = 131136;    // 3 words per function: packed name, parameter count, label id
+const S_LOOP = 134208;  // 2 words per loop: where `continue` goes, where `break` goes
+const S_CONST = 135232; // 2 words per constant: packed name, value
+const S_CAP = 136256;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
@@ -73,6 +74,24 @@ const LBL_KPUT = 1;    // the number printer, emitted once
 const LBL_WBYTE = 2;   // one byte to stdout
 const LBL_ZEROS = 3;   // a zeroed `[i64]` of n elements
 const LBL_RDIN = 4;    // stdin, as a string object
+const LBL_RDFILE = 5;  // a file named by a string object, as a string object
+const LBL_ARG = 6;     // one command-line argument, as a string object
+const LBL_WSTR = 7;    // a string object, on the stream a `{}` names
+
+// The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
+// routines are emitted before any user code exists and each name is marked exactly once.
+const LBL_RF_BAD = 40;
+const LBL_ARG_SKIP = 41;
+const LBL_ARG_ADV = 42;
+const LBL_ARG_AT = 43;
+const LBL_ARG_PLAIN = 44;
+const LBL_ARG_SCAN = 45;
+const LBL_ARG_HAVE = 46;
+const LBL_ARG_MINE = 47;
+const LBL_ARG_NOADV = 48;
+const LBL_ARG_COPY = 49;
+const LBL_ARG_COPIED = 50;
+const LBL_ARG_EOF = 51;
 const LBL_SIG = 91;    // the labels inside the number printer
 const LBL_LOOP = 92;
 const LBL_DONE = 93;
@@ -625,6 +644,215 @@ fn call_iat(S: [i64], C: [i64], idx: i64) {
     fx(S, FIX_IAT, site, idx);
 }
 
+// ---- instruction forms the two file/argument routines need -----------------------
+//
+// Every one of these is a single encoding, written out rather than inferred: the routines below
+// are read beside `tools/karat/src/native.rs`, which emits the same instructions through a
+// builder, and a reader should be able to check one against the other line by line.
+
+const R_AX = 0;
+const R_CX = 1;
+const R_DX = 2;
+const R_8 = 8;
+const R_9 = 9;
+
+/// The REX prefix: W is 8, R is 4, B is 1. `r` is the register in the modrm `reg` field, `b` the
+/// one in `rm`. Two functions and not one with a flag, because the direct backend passes at most
+/// four arguments in registers and `(S, C, w, r, b)` is five (`12 § 8.8`).
+fn rexw(S: [i64], C: [i64], r: i64, b: i64) {
+    let mut v = 72;                  // 0x40 | REX.W
+    if r >= 8 {
+        v += 4;
+    }
+    if b >= 8 {
+        v += 1;
+    }
+    tb(S, C, v);
+}
+
+fn rex0(S: [i64], C: [i64], r: i64, b: i64) {
+    let mut v = 64;
+    if r >= 8 {
+        v += 4;
+    }
+    if b >= 8 {
+        v += 1;
+    }
+    tb(S, C, v);
+}
+
+/// `mov dst, src` (mod = 11).
+fn x_mov(S: [i64], C: [i64], d: i64, s: i64) {
+    rexw(S, C, s, d);
+    tb(S, C, 137);
+    tb(S, C, 192 + (s & 7) * 8 + (d & 7));
+}
+
+fn x_add(S: [i64], C: [i64], d: i64, s: i64) {
+    rexw(S, C, s, d);
+    tb(S, C, 1);
+    tb(S, C, 192 + (s & 7) * 8 + (d & 7));
+}
+
+fn x_sub(S: [i64], C: [i64], d: i64, s: i64) {
+    rexw(S, C, s, d);
+    tb(S, C, 41);
+    tb(S, C, 192 + (s & 7) * 8 + (d & 7));
+}
+
+/// `cmp a, b` — sets the flags for `a - b`.
+fn x_cmp(S: [i64], C: [i64], a: i64, b: i64) {
+    rexw(S, C, b, a);
+    tb(S, C, 57);
+    tb(S, C, 192 + (b & 7) * 8 + (a & 7));
+}
+
+fn x_test(S: [i64], C: [i64], a: i64, b: i64) {
+    rexw(S, C, b, a);
+    tb(S, C, 133);
+    tb(S, C, 192 + (b & 7) * 8 + (a & 7));
+}
+
+/// `xor d, s` in 32 bits: the answer is never wider than an index, and the prefix keeps the
+/// encoding one byte shorter than the 64-bit form.
+fn x_xor32(S: [i64], C: [i64], d: i64, s: i64) {
+    rex0(S, C, s, d);
+    tb(S, C, 49);
+    tb(S, C, 192 + (s & 7) * 8 + (d & 7));
+}
+
+/// `mov r, qword [rbp - off]`
+fn x_load(S: [i64], C: [i64], r: i64, off: i64) {
+    rexw(S, C, r, 5);
+    tb(S, C, 139);
+    tb(S, C, 69 + (r & 7) * 8);
+    tb(S, C, 0 - off);
+}
+
+/// `mov qword [rbp - off], r`
+fn x_store(S: [i64], C: [i64], off: i64, r: i64) {
+    rexw(S, C, r, 5);
+    tb(S, C, 137);
+    tb(S, C, 69 + (r & 7) * 8);
+    tb(S, C, 0 - off);
+}
+
+/// `lea r, [rbp - off]` — an address, which is how a `&written` reaches `ReadFile`.
+fn x_lea_rbp(S: [i64], C: [i64], r: i64, off: i64) {
+    rexw(S, C, r, 5);
+    tb(S, C, 141);
+    tb(S, C, 69 + (r & 7) * 8);
+    tb(S, C, 0 - off);
+}
+
+fn x_add8(S: [i64], C: [i64], r: i64, v: i64) {
+    rexw(S, C, 0, r);
+    tb(S, C, 131);
+    tb(S, C, 192 + (r & 7));
+    tb(S, C, v);
+}
+
+fn x_cmp8(S: [i64], C: [i64], r: i64, v: i64) {
+    rexw(S, C, 7, r);
+    tb(S, C, 131);
+    tb(S, C, 192 + 56 + (r & 7));
+    tb(S, C, v);
+}
+
+/// `mov r32, imm32` — the destination is zero-extended, so this is "a small number, exactly".
+fn x_mov32(S: [i64], C: [i64], r: i64, v: i64) {
+    if r >= 8 {
+        tb(S, C, 65);
+    }
+    tb(S, C, 184 + (r & 7));
+    t32(S, C, v);
+}
+
+/// `movzx r32, byte [base]` — one byte of the command line, as a number. No displacement form:
+/// the two routines read only `[cursor]`, and a fifth parameter would put this function outside
+/// the direct backend's register-passing subset (`12 § 8.8`).
+fn x_movzx(S: [i64], C: [i64], d: i64, base: i64) {
+    rex0(S, C, d, base);
+    tb(S, C, 15);
+    tb(S, C, 182);
+    tb(S, C, (d & 7) * 8 + (base & 7));
+}
+
+/// `mov byte [base], low byte of src` — write the length word of a string object, or the NUL
+/// after its last byte.
+fn x_mov8(S: [i64], C: [i64], base: i64, src: i64) {
+    rex0(S, C, src, base);
+    tb(S, C, 136);
+    tb(S, C, (src & 7) * 8 + (base & 7));
+}
+
+/// `mov byte [base + 8], low byte of src` — one past the length word, where the bytes begin.
+fn x_mov8_8(S: [i64], C: [i64], base: i64, src: i64) {
+    rex0(S, C, src, base);
+    tb(S, C, 136);
+    tb(S, C, 64 + (src & 7) * 8 + (base & 7));
+    tb(S, C, 8);
+}
+
+/// `mov qword [rbp - off], 0`
+fn x_store0(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+    t32(S, C, 0);
+}
+
+/// `mov qword [rbp - off], v` for a small signed immediate.
+fn x_store_i(S: [i64], C: [i64], off: i64, v: i64) {
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+    t32(S, C, v & 4294967295);
+}
+
+/// `mov qword [rsp + disp], imm32` — the fifth argument onward, which is where Windows keeps
+/// them: `rcx, rdx, r8, r9` and then the stack. `0x44/0x24` is the one-byte-displacement form
+/// (`mod = 01`, `rm = 100`, so the SIB byte follows); the two-byte form `0x84/0x24` would be
+/// needed only past `disp = 127`, and a `mod = 01` header with four displacement bytes — which
+/// is what this routine emitted once — is not an instruction at all, it is the next one
+/// starting in the middle of an immediate.
+fn x_store_rsp(S: [i64], C: [i64], disp: i64, v: i64) {
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, disp);
+    t32(S, C, v);
+}
+
+/// `jcc rel32` — any condition, patched at the end like every other label.
+fn x_jcc(S: [i64], C: [i64], cc: i64, lbl: i64) {
+    tb(S, C, 15);
+    tb(S, C, cc);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_JZ, site, lbl);
+}
+
+fn x_jmp(S: [i64], C: [i64], lbl: i64) {
+    jmp_l(S, C, lbl);
+}
+
+fn x_leave(S: [i64], C: [i64]) {
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 236);                   // mov rsp, rbp
+    tb(S, C, 93);                    // pop rbp
+    tb(S, C, 195);                   // ret
+}
+
+const CC_E = 132;      // jz
+const CC_NE = 133;     // jnz
+const CC_L = 140;      // jl
+const CC_GE = 141;     // jge
+
 fn prologue(S: [i64], C: [i64], frame: i64) {
     tb(S, C, 85);                    // push rbp
     tb(S, C, 72);
@@ -842,6 +1070,259 @@ fn emit_kreadin(S: [i64], C: [i64]) {
     tb(S, C, 236);                   // mov rsp, rbp
     tb(S, C, 93);                    // pop rbp
     tb(S, C, 195);                   // ret
+}
+
+/// `read_file(path)` in a compiled program: `rcx` = path object, `rax` = a new object holding
+/// the file's bytes, or an empty one when the file cannot be opened. The object is allocated
+/// first so that every path out of here returns something `len` and `byte_at` accept: a
+/// compiler that opens a file must still answer "and if it isn't there", and the answer is a
+/// zero-length string, not a fault in the middle of an image (`12 § 8.11`).
+fn emit_kreadfile(S: [i64], C: [i64]) {
+    mark(S, LBL_RDFILE);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 112);                  // sub rsp, 112 — the three stack arguments of
+                                     // `CreateFileA` live at [rsp+32..56], so the frame has to
+                                     // be wide enough that they do not land on the locals above
+    x_store(S, C, 8, R_CX);          // the path object, kept for the error case
+    // object = VirtualAlloc(NULL, 1MB + 16, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)
+    x_xor32(S, C, R_CX, R_CX);
+    x_mov32(S, C, R_DX, 1048592);
+    x_mov32(S, C, R_8, 12288);
+    x_mov32(S, C, R_9, 4);
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_store(S, C, 16, R_AX);         // the object
+    // CreateFileA(path + 8, GENERIC_READ, FILE_SHARE_READ|WRITE, NULL, OPEN_EXISTING,
+    //             FILE_ATTRIBUTE_NORMAL, NULL)
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);           // past the length word: the bytes start there
+    x_mov32(S, C, R_DX, 2147483648); // GENERIC_READ, as a 32-bit mask
+    x_mov32(S, C, R_8, 3);
+    x_xor32(S, C, R_9, R_9);
+    x_store_rsp(S, C, 32, 3);        // OPEN_EXISTING
+    x_store_rsp(S, C, 40, 128);      // FILE_ATTRIBUTE_NORMAL
+    x_store_rsp(S, C, 48, 0);
+    call_iat(S, C, 5);               // CreateFileA
+    x_cmp8(S, C, R_AX, 255);         // -1, as the low byte of INVALID_HANDLE_VALUE
+    x_jcc(S, C, CC_E, LBL_RF_BAD);
+    x_store(S, C, 24, R_AX);         // the handle
+    // ReadFile(handle, object + 8, 1MB, &written, NULL)
+    x_load(S, C, R_CX, 24);
+    x_load(S, C, R_DX, 16);
+    x_add8(S, C, R_DX, 8);
+    x_mov32(S, C, R_8, 1048576);
+    x_lea_rbp(S, C, R_9, 32);
+    x_store0(S, C, 32);
+    x_store_rsp(S, C, 32, 0);
+    call_iat(S, C, 4);               // ReadFile
+    // [object] = written, then a NUL past the last byte, then the handle goes back.
+    x_load(S, C, R_AX, 16);
+    x_load(S, C, R_CX, 32);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the length word
+    x_add(S, C, R_AX, R_CX);
+    x_add8(S, C, R_AX, 8);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_AX, R_DX);     // mov [rax], dl
+    x_load(S, C, R_CX, 24);
+    call_iat(S, C, 6);               // CloseHandle
+    x_load(S, C, R_AX, 16);
+    x_leave(S, C);
+    // The file is not there, or cannot be read: the empty string, and the caller says what it
+    // was looking for. `cmp rax, -1` needed only the low byte, and neither `-1` nor a real
+    // handle has a low byte of 0xFF and a body that matters here.
+    mark(S, LBL_RF_BAD);
+    x_load(S, C, R_AX, 16);
+    x_xor32(S, C, R_CX, R_CX);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — length 0
+    x_mov8_8(S, C, R_AX, R_CX);     // and the NUL that makes it a C string too
+    x_load(S, C, R_AX, 16);
+    x_leave(S, C);
+}
+
+/// `arg(i)` in a compiled program: `rcx` = index, `rax` = that argument as a string object, or
+/// an empty one past the end. `GetCommandLineA` hands back the whole line; the split honours
+/// quotes, because a path with a space in it is not an edge case on Windows. The algorithm is
+/// the one `tools/karat/src/native.rs` uses, instruction for instruction.
+fn emit_karg(S: [i64], C: [i64]) {
+    mark(S, LBL_ARG);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 96);                   // sub rsp, 96
+    x_store(S, C, 8, R_CX);          // the index wanted
+    // The command line begins with the program's own path, and `arg(0)` is the first
+    // argument, the way it is in the evaluator and in the C runtime: the path is index -1, so
+    // a negative index is the empty string (`12 § 8.8`).
+    x_cmp8(S, C, R_CX, 0);
+    x_jcc(S, C, CC_L, LBL_ARG_EOF);
+    call_iat(S, C, 7);               // GetCommandLineA
+    x_store(S, C, 16, R_AX);         // the cursor
+    x_store_i(S, C, 24, 0 - 1);      // how many arguments have gone by: the path is -1
+    // At a separator, looking for the next argument.
+    mark(S, LBL_ARG_SKIP);
+    x_load(S, C, R_CX, 16);
+    x_movzx(S, C, R_AX, R_CX);
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ARG_EOF);
+    x_cmp8(S, C, R_AX, 32);
+    x_jcc(S, C, CC_E, LBL_ARG_ADV);
+    x_cmp8(S, C, R_AX, 9);
+    x_jcc(S, C, CC_E, LBL_ARG_ADV);
+    x_jmp(S, C, LBL_ARG_AT);
+    mark(S, LBL_ARG_ADV);
+    x_add8(S, C, R_CX, 1);
+    x_store(S, C, 16, R_CX);
+    x_jmp(S, C, LBL_ARG_SKIP);
+    // An argument starts here: quoted, or up to the next space, tab or end of line.
+    mark(S, LBL_ARG_AT);
+    x_movzx(S, C, R_AX, R_CX);
+    x_store(S, C, 32, R_CX);         // start
+    x_cmp8(S, C, R_AX, 34);          // '"'
+    x_jcc(S, C, CC_NE, LBL_ARG_PLAIN);
+    x_add8(S, C, R_CX, 1);
+    x_store(S, C, 32, R_CX);         // the quote is not part of the argument
+    mark(S, LBL_ARG_SCAN);
+    x_movzx(S, C, R_AX, R_CX);
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ARG_HAVE);
+    x_cmp8(S, C, R_AX, 34);
+    x_jcc(S, C, CC_E, LBL_ARG_HAVE);
+    x_add8(S, C, R_CX, 1);
+    x_jmp(S, C, LBL_ARG_SCAN);
+    mark(S, LBL_ARG_PLAIN);
+    x_movzx(S, C, R_AX, R_CX);
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ARG_HAVE);
+    x_cmp8(S, C, R_AX, 32);
+    x_jcc(S, C, CC_E, LBL_ARG_HAVE);
+    x_cmp8(S, C, R_AX, 9);
+    x_jcc(S, C, CC_E, LBL_ARG_HAVE);
+    x_add8(S, C, R_CX, 1);
+    x_jmp(S, C, LBL_ARG_PLAIN);
+    mark(S, LBL_ARG_HAVE);
+    x_store(S, C, 40, R_CX);         // end
+    x_load(S, C, R_AX, 24);          // the current index
+    x_load(S, C, R_CX, 8);           // the wanted one
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_E, LBL_ARG_MINE);
+    x_load(S, C, R_AX, 24);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 24, R_AX);
+    // Step over whatever ended this argument — a space, a tab or the closing quote. Stopping
+    // on the quote would make the next scan start inside the argument before it.
+    x_load(S, C, R_AX, 40);
+    x_movzx(S, C, R_DX, R_AX);
+    x_test(S, C, R_DX, R_DX);
+    x_jcc(S, C, CC_E, LBL_ARG_NOADV);
+    x_add8(S, C, R_AX, 1);
+    mark(S, LBL_ARG_NOADV);
+    x_store(S, C, 16, R_AX);
+    x_jmp(S, C, LBL_ARG_SKIP);
+    // Ours: copy [start, end) into an object of its own. A copy, not a window: the command
+    // line is not ours to keep and an argument outlives this call.
+    mark(S, LBL_ARG_MINE);
+    x_load(S, C, R_AX, 40);
+    x_load(S, C, R_CX, 32);
+    x_sub(S, C, R_AX, R_CX);
+    x_store(S, C, 48, R_AX);         // length
+    x_store0(S, C, 56);              // bytes copied
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 48);
+    x_add8(S, C, R_DX, 16);          // length word, the bytes, and a NUL
+    x_mov32(S, C, R_8, 12288);
+    x_mov32(S, C, R_9, 4);
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_store(S, C, 64, R_AX);         // the object
+    x_load(S, C, R_CX, 48);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the length word
+    mark(S, LBL_ARG_COPY);
+    x_load(S, C, R_DX, 56);
+    x_load(S, C, R_CX, 48);
+    x_cmp(S, C, R_DX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ARG_COPIED);
+    x_load(S, C, R_CX, 32);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_load(S, C, R_CX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8_8(S, C, R_CX, R_AX);     // mov [rcx+8], al
+    x_load(S, C, R_AX, 56);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 56, R_AX);
+    x_jmp(S, C, LBL_ARG_COPY);
+    mark(S, LBL_ARG_COPIED);
+    x_load(S, C, R_AX, 64);
+    x_leave(S, C);
+    // Past the end of the command line: an empty string, because a caller treats a missing
+    // argument as "nothing was said" rather than as a fault.
+    mark(S, LBL_ARG_EOF);
+    x_xor32(S, C, R_CX, R_CX);
+    x_mov32(S, C, R_DX, 16);
+    x_mov32(S, C, R_8, 12288);
+    x_mov32(S, C, R_9, 4);
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_xor32(S, C, R_CX, R_CX);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — length 0
+    x_leave(S, C);
+}
+
+/// `{}` on a string object: `rcx` = the object, `rdx` = the stream. The length word says how
+/// many bytes to write, so the same routine serves a literal, an argument, a file and stdin.
+fn emit_kwstr(S: [i64], C: [i64]) {
+    mark(S, LBL_WSTR);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 112);
+    x_store(S, C, 8, R_CX);          // the object
+    x_store(S, C, 16, R_DX);         // the stream
+    // WriteFile(stream, object + 8, [object], &written, NULL)
+    x_mov(S, C, R_CX, R_DX);
+    x_load(S, C, R_AX, 8);
+    x_add8(S, C, R_AX, 8);
+    x_mov(S, C, R_DX, R_AX);
+    x_load(S, C, R_AX, 8);
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 0);                     // mov r8, [rax] — the length word
+    x_lea_rbp(S, C, R_9, 24);
+    x_store0(S, C, 24);
+    x_store_rsp(S, C, 32, 0);        // the fifth argument: NULL, no overlapped I/O
+    call_iat(S, C, 1);               // WriteFile
+    x_leave(S, C);
 }
 
 fn epilogue(S: [i64], C: [i64]) {
@@ -1125,6 +1606,39 @@ fn emit_kzeros(S: [i64], C: [i64]) {
 
 fn slot_of(S: [i64], i: i64) -> i64 {
     LOC + 8 * i
+}
+
+/// Is the value in this symbol a `str`? One word per variable, beside the name and the slot: a
+/// compiler with no type pass still has to know whether `{}` prints a number or a string, and
+/// this is the whole of that knowledge (`12 § 8.11`).
+fn sym_str(S: [i64], slot: i64) -> bool {
+    S[S_SFLAG + slot] == 1
+}
+
+fn sym_set_str(S: [i64], slot: i64, v: i64) {
+    S[S_SFLAG + slot] = v;
+}
+
+/// Is the expression starting at `p` a `str`? A literal, one of the three builtins that answer
+/// with one, or a variable that was given one. Anything else is a number, which is what every
+/// other expression in this subset is.
+fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
+    let q = skipws(src, p);
+    if byte_at(src, q) == 34 {
+        return true;
+    }
+    let e = ident_end(src, q);
+    if e == q {
+        return false;
+    }
+    if name_is(src, q, e, "read_stdin") || name_is(src, q, e, "read_file") || name_is(src, q, e, "arg") {
+        return true;
+    }
+    let slot = sym_find(src, S, q, e);
+    if slot < 0 {
+        return false;
+    }
+    sym_str(S, slot)
 }
 
 fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
@@ -1522,6 +2036,34 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         call_l(S, C, LBL_RDIN);
         return true;
     }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "read_file") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        x_mov(S, C, R_CX, R_AX);     // the path, where the routine wants it
+        call_l(S, C, LBL_RDFILE);
+        return true;
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "arg") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        x_mov(S, C, R_CX, R_AX);     // which argument
+        call_l(S, C, LBL_ARG);
+        return true;
+    }
     if byte_at(src, g) == 40 && name_is(src, p, e, "len") {
         if !expect(src, S, "(") {
             return false;
@@ -1673,11 +2215,18 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
         S[S_ERR] = 31;
         return false;
     }
+    let vp = skipws(src, S[S_POS]);
+    let istr = expr_is_str(src, S, vp);
     if !expr(src, S, C) {
         return false;
     }
     let slot = sym_add(S, a, b);
     mov_store(S, C, slot_of(S, slot));
+    let mut fl = 0;
+    if istr {
+        fl = 1;
+    }
+    sym_set_str(S, slot, fl);
     if !expect(src, S, ";") {
         S[S_ERR] = 32;
         return false;
@@ -1785,10 +2334,17 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         S[S_ERR] = 41;
         return false;
     }
+    let vp = skipws(src, S[S_POS]);
+    let istr = expr_is_str(src, S, vp);
     if !expr(src, S, C) {
         return false;
     }
     mov_store(S, C, slot_of(S, slot));
+    let mut fl = 0;
+    if istr {
+        fl = 1;
+    }
+    sym_set_str(S, slot, fl);
     if !expect(src, S, ";") {
         S[S_ERR] = 42;
         return false;
@@ -1855,6 +2411,8 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
                 S[S_ERR] = 54;
                 return false;
             }
+            let ap = skipws(src, S[S_POS]);
+            let istr = expr_is_str(src, S, ap);
             if !expr(src, S, C) {
                 return false;
             }
@@ -1862,19 +2420,23 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             tb(S, C, 137);
             tb(S, C, 69);
             tb(S, C, 240);           // mov [rbp-16], rax — the value, parked
-                if mode >= 2 {
-                    std_handle(S, C, 12);
-                } else {
-                    std_handle(S, C, 11);
-                }
-                tb(S, C, 72);
-                tb(S, C, 137);
-                tb(S, C, 194);           // mov rdx, rax — the stream kput writes to
-                tb(S, C, 72);
-                tb(S, C, 139);
-                tb(S, C, 77);
-                tb(S, C, 240);           // mov rcx, [rbp-16]
-                call_l(S, C, LBL_KPUT);
+            if mode >= 2 {
+                std_handle(S, C, 12);
+            } else {
+                std_handle(S, C, 11);
+            }
+            tb(S, C, 72);
+            tb(S, C, 137);
+            tb(S, C, 194);           // mov rdx, rax — the stream the piece goes to
+            tb(S, C, 72);
+            tb(S, C, 139);
+            tb(S, C, 77);
+            tb(S, C, 240);           // mov rcx, [rbp-16]
+            if istr {
+                call_l(S, C, LBL_WSTR);  // a string object: its length word and its bytes
+            } else {
+                call_l(S, C, LBL_KPUT);  // a number: decimal, one `WriteFile`
+            }
             i = i + 2;
             start = i;
             continue;
@@ -2235,8 +2797,8 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
 // ---- the PE image ---------------------------------------------------------------
 
 const OBJ_BASE = 40;    // past the import descriptor and its terminator
-const ILT_SIZE = 48;    // five imports and a terminator
-const HN_SIZE = 68;     // 16 + 12 + 14 + 14 + 12, each entry starting on an even offset
+const ILT_SIZE = 72;    // eight imports and a terminator
+const HN_SIZE = 114;    // 16 + 12 + 14 + 14 + 12 + 14 + 14 + 18, each entry on an even offset
 const DLL_SIZE = 13;    // "kernel32.dll", NUL
 
 fn align(v: i64, a: i64) -> i64 {
@@ -2383,13 +2945,22 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h64(M, base + ilt + 16, rdata_va + hn + 28);
     h64(M, base + ilt + 24, rdata_va + hn + 42);
     h64(M, base + ilt + 32, rdata_va + hn + 56);
+    h64(M, base + ilt + 40, rdata_va + hn + 68);
+    h64(M, base + ilt + 48, rdata_va + hn + 82);
+    h64(M, base + ilt + 56, rdata_va + hn + 96);
     h64(M, base + iat, rdata_va + hn);
     h64(M, base + iat + 8, rdata_va + hn + 16);
     h64(M, base + iat + 16, rdata_va + hn + 28);
     h64(M, base + iat + 24, rdata_va + hn + 42);
     h64(M, base + iat + 32, rdata_va + hn + 56);
+    h64(M, base + iat + 40, rdata_va + hn + 68);
+    h64(M, base + iat + 48, rdata_va + hn + 82);
+    h64(M, base + iat + 56, rdata_va + hn + 96);
     // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
-    // each entry starts on an even offset: 16, 12 and 14 bytes, which is `HN_SIZE`.
+    // each entry starts on an even offset: 16, 12, 14, 14, 12, 14, 14 and 18 bytes, which is
+    // `HN_SIZE`. The last three are what turn `karatn` from a filter into a compiler you can
+    // point at a file: `CreateFileA` and `CloseHandle` open it, `GetCommandLineA` is how a
+    // program learns its own arguments (`12 § 8.11`).
     h16(M, base + hn, 0);
     wstr("GetStdHandle", M, base + hn + 2);
     h16(M, base + hn + 16, 0);
@@ -2400,6 +2971,12 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     wstr("VirtualAlloc", M, base + hn + 44);
     h16(M, base + hn + 56, 0);
     wstr("ReadFile", M, base + hn + 58);
+    h16(M, base + hn + 68, 0);
+    wstr("CreateFileA", M, base + hn + 70);
+    h16(M, base + hn + 82, 0);
+    wstr("CloseHandle", M, base + hn + 84);
+    h16(M, base + hn + 96, 0);
+    wstr("GetCommandLineA", M, base + hn + 98);
     wstr("kernel32.dll", M, base + hn + HN_SIZE);
 
     // Fix the displacements now that `.rdata` has an address and every label has an offset.
@@ -2698,13 +3275,25 @@ fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
 }
 
 fn main() {
-    // Stage 2 is a filter: source on stdin, image on stdout. A compiler written in Karat has no
-    // `read_file` of its own yet, and a pipe is the interface that needs the fewest imports —
-    // which is also why the gate feeds it the file rather than naming it.
-    let src = read_stdin();
-    if len(src) == 0 {
-        eprintln!("usage: karatn < source.krt > image.exe");
-        return;
+    // Two ways in, because a compiler that can only be driven one way is a compiler used one
+    // way. `karatn src.krt > out.exe` reads the file the first argument names; with no argument
+    // it is still the filter it was, so the gate can feed it a pipe and nothing that used it
+    // before has to change. Writing the image to a path rather than a stream needs
+    // `write_file`, which is the next row and not this one (`12 § 8.11`).
+    let a0 = arg(0);
+    let mut src = "";
+    if len(a0) > 0 {
+        src = read_file(a0);
+        if len(src) == 0 {
+            eprintln!("karatn: cannot read `{}`", a0);
+            return;
+        }
+    } else {
+        src = read_stdin();
+        if len(src) == 0 {
+            eprintln!("usage: karatn src.krt > out.exe   (or: karatn < src.krt > out.exe)");
+            return;
+        }
     }
     let S = zeros(S_CAP + 64);
     let C = zeros(524288);
@@ -2714,6 +3303,9 @@ fn main() {
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
     emit_kreadin(S, C);
+    emit_kwstr(S, C);
+    emit_kreadfile(S, C);
+    emit_karg(S, C);
     S[S_NLBL] = LBL_FIRST;
     if !scan_fns(src, S) {
         fail(S);

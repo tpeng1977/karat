@@ -75,12 +75,15 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
-  src/main.krt         lexer + parser + encoder + linker for the subset; reads its source on
-                       stdin and writes the image to stdout, so `karatn src > out.exe` (2,700+ lines)
-  examples/            six fixtures plus stdin-echo, each compiled by stages 0, 1 and 2 (12 § 8.11)
+  src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
+                       argument names (or stdin when there is none) and writes the image to
+                       stdout, so `karatn src.krt > out.exe` (3,342 lines)
+  examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
+                       and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)
-bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtures, every image a
+bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtures, the argument
+                       form writing the same image as the pipe, every image a
                        PE32+ that runs and prints what was written down, bad source refused twice
 bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
 bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
@@ -189,9 +192,11 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `18/18` — the
-compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, six fixtures are
-identical from three stages and print what was written down, bad source is refused at both
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `27/27` — the
+compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
+named as an argument produces the same image as the same source on the pipe, six fixtures are
+identical from three stages and print what was written down, one fixture reads a 14-byte file it
+was given by name and prints two arguments, bad source is refused at both
 stages, and the same compiler built by the *other* backend (`karat build`, C + `cc`) writes the
 same image — because it is the only check that Karat reaches machine code *without* a C compiler,
 that the fixpoint is a property of the language and not of one backend (a text-mode `stdout` wrote
@@ -250,21 +255,28 @@ and its binary prints one sum from `seq`, `par_run` and `gpu_run`; `build exampl
 twelve threads and 3 ms on the GPU (`docs/12 § 9`). If your run disagrees with this paragraph, one of
 the two is wrong — say which in your change.
 
-## Baseline, re-measured 2026-12-21
+## Baseline, re-measured 2026-12-21, after `karatn` became a driver
 
-The same transcript, after `bootstrap/karatn` became a fixed point: `check examples vendor
+`bootstrap/karatn` now opens the file its argument names, so the fixpoint no longer needs a shell
+to feed it. `check examples vendor
 bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**; `bootstrap/diff.ps1` reports
-**41 files / 61,561 tokens / 0 mismatches**, `bootstrap/shape.ps1` **41 files / 460 items / 0
-mismatches**, `bootstrap/census.ps1` **41 files / 375 functions / 5,294 statements / 0
-mismatches** (the counts rose because `bootstrap/karatn`'s own source and fixtures are now in the
-census, and because `skip_balanced` no longer counts a `>>` in a body as two closers — five items
+**42 files / 66,226 tokens / 0 mismatches**, `bootstrap/shape.ps1` **42 files / 515 items / 0
+mismatches**, `bootstrap/census.ps1` **42 files / 405 functions / 5,679 statements / 0
+mismatches** (the counts rose because `bootstrap/karatn`'s own source and fixtures are in the
+census — now including `args-file.krt` — and because `skip_balanced` no longer counts a `>>` in a
+body as two closers: five items
 of `karatn/src/main.krt` had been invisible, `12 § 8.11`); `bootstrap/selfhost.ps1` reports the C
-fixpoint and 4/4; `bootstrap/karatn.ps1` reports **18/18** with stage 0 at 137,216 B (native) and
-334,882 B (C), stages 1 and 2 both at 144,896 B, and both backends' images identical; `tests/native.ps1` reports **17/17** agreeing three ways;
-`tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures. `read_stdin` is a builtin in all
+fixpoint and 4/4; `bootstrap/karatn.ps1` reports **27/27** with stage 0 at 171,520 B (native) and
+353,039 B (C), stages 1 and 2 and the argument-form build all at 182,784 B and identical byte for
+byte; `tests/native.ps1` reports **17/17** agreeing three ways;
+`tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures; `tests/run.ps1` 6/6. `read_stdin`
+is a builtin in all
 three engines now (`12 § 8.11`), and the `c` backend's version switches `stdin` to binary mode:
 without it the same 524-byte source arrived as 523 bytes and `karat run` and the emitted binary
-disagreed about `len`.
+disagreed about `len`. Three more kernel32 imports (`CreateFileA`, `CloseHandle`,
+`GetCommandLineA`) moved `ILT_SIZE` 48 → 72 and the hint/name block 68 → 114 bytes, and `arg(0)`
+in the direct backend now means the first argument the user typed — it used to be the program's
+own path, which the evaluator and the `c` backend had always disagreed with.
 
 
 ## Hard rules

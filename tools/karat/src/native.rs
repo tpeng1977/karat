@@ -1858,17 +1858,22 @@ impl<'a> Gen<'a> {
         self.em.sub_rsp();
         let at = self.em.code.len() - 4;
         self.em.code[at..at + 4].copy_from_slice(&80i32.to_le_bytes());
+        let eof = self.next("arg_eof");
         self.em.store(RCX, -8); // wanted index
+        // The command line starts with the program's own path, and `arg(0)` is the *first
+        // argument*, the way it is in the evaluator and in the C runtime: the program's path is
+        // index -1, so a negative index falls out as the empty string (`12 § 8.8`).
+        self.em.cmp_imm8(RCX, 0);
+        self.em.jcc(CC_L, &eof);
         self.em.call_import("GetCommandLineA");
         self.em.store(RAX, -16); // cursor
-        self.em.store_imm(-24, 0); // current index
+        self.em.store_imm(-24, 0 - 1); // current index: the program's path is -1
         self.em.label("arg_skip"); // at a space, looking for the next argument
         self.em.load(RCX, -16);
         self.em.movzx_disp8(RAX, RCX, 0);
         let at_arg = self.next("arg_at");
-        let hit_end = self.next("arg_eof");
         self.em.test(RAX);
-        self.em.jcc(CC_E, &hit_end);
+        self.em.jcc(CC_E, &eof);
         self.em.cmp_imm8(RAX, ' ' as i8);
         self.em.jcc(CC_E, "arg_adv");
         self.em.cmp_imm8(RAX, 9);
@@ -1968,7 +1973,7 @@ impl<'a> Gen<'a> {
         self.em.ret();
         // Past the end of the command line: an empty string, because every caller treats a
         // missing argument as "nothing was said" rather than as a fault.
-        self.em.label(&hit_end);
+        self.em.label(&eof);
         self.em.xor_rr(RCX, RCX);
         self.em.mov_ri64(RDX, 16);
         self.em.mov_ri64(R8, 0x3000);
