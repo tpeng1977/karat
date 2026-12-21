@@ -19,6 +19,8 @@ pub enum Ty {
     F64,
     Bool,
     Str,
+    /// A mutable byte buffer (`docs/01 § 19`): `krt_bytes` at run time, `[i64 count][bytes]`.
+    Bytes,
     Unit,
     Struct(String),
     /// A fixed array literal: `(ptr, len)` at run time, element type known statically.
@@ -32,6 +34,7 @@ impl Ty {
             Ty::F64 => "double".into(),
             Ty::Bool => "bool".into(),
             Ty::Str => "krt_str".into(),
+            Ty::Bytes => "krt_bytes".into(),
             Ty::Unit => "void".into(),
             Ty::Struct(n) => format!("struct S_{n}"),
             Ty::Arr(_) => "krt_arr".into(),
@@ -44,7 +47,7 @@ impl Ty {
             Ty::F64 => Some("0.0"),
             Ty::Bool => Some("false"),
             Ty::Str => Some("\"\""),
-            Ty::Unit | Ty::Struct(_) | Ty::Arr(_) => None,
+            Ty::Unit | Ty::Struct(_) | Ty::Arr(_) | Ty::Bytes => None,
         }
     }
 }
@@ -1496,6 +1499,10 @@ impl Cg {
             "f32" | "f64" => Ok(Ty::F64),
             "bool" => Ok(Ty::Bool),
             "str" | "String" => Ok(Ty::Str),
+            // `bytes` is a type name as well as a constructor: a function that fills a buffer
+            // takes it as a parameter, and the C for that is the pointer the constructor returned
+            // (`docs/01 § 19`).
+            "bytes" => Ok(Ty::Bytes),
             "()" | "" => Ok(Ty::Unit),
             // `[T]` is an array of `T` wherever a type is written: a local, a parameter, a
             // struct field, a return type. `krt_arr` is `{ const void* p; int64_t n; }`, so a
@@ -2390,6 +2397,15 @@ impl Cg {
             if p.len() == 1 && p[0] == "len" && args.len() == 1 && matches!(self.ty(&args[0])?, Ty::Arr(_)) {
                 return Ok(format!("((int64_t)({}).n)", vals[0]));
             }
+            // A `bytes` is a third kind of `len`: the count in front of the data, not `strlen`,
+            // because a byte buffer holds NUL bytes and `strlen` would stop at the first one
+            // (`docs/01 § 19`).
+            if p.len() == 1 && p[0] == "len" && args.len() == 1 && matches!(self.ty(&args[0])?, Ty::Bytes) {
+                return Ok(format!("krt_bytes_len({})", vals[0]));
+            }
+            if p.len() == 1 && p[0] == "byte_at" && args.len() == 2 && matches!(self.ty(&args[0])?, Ty::Bytes) {
+                return Ok(format!("krt_bytes_at({}, {})", vals[0], vals[1]));
+            }
         }
         match callee {
             Expr::Path(p) if p.len() == 1 => {
@@ -2548,7 +2564,16 @@ impl Cg {
             "zeros" => format!("krt_zeros({})", a0),
             "sleep_ms" => format!("krt_sleep_ms({})", a0),
             "read_file" => format!("krt_read_file({})", a0),
+            "read_bytes" => format!("krt_read_bytes({})", a0),
             "write_file" => format!("krt_write_file({}, {})", a0, a1),
+            "bytes" => format!("krt_bytes_new({})", a0),
+            "set_byte" => format!("krt_set_byte({}, {}, {})", a0, a1, args.get(2).cloned().unwrap_or_default()),
+            "write_bytes" => format!(
+                "krt_write_bytes({}, {}, {})",
+                a0,
+                a1,
+                args.get(2).cloned().unwrap_or_else(|| format!("krt_bytes_len({a1})"))
+            ),
             "read_stdin" => "krt_read_stdin()".to_string(),
             "byte_at" => format!("krt_byte_at({}, {})", a0, a1),
             "write_byte" => format!("krt_write_byte({})", a0),
@@ -2880,7 +2905,11 @@ impl Cg {
                         "rand" => Ty::I64,
                         "sleep_ms" => Ty::Unit,
                         "read_file" => Ty::Str,
+                        "read_bytes" => Ty::Bytes,
                         "write_file" => Ty::I64,
+                        "bytes" => Ty::Bytes,
+                        "set_byte" => Ty::Unit,
+                        "write_bytes" => Ty::I64,
                         "read_stdin" => Ty::Str,
                         "byte_at" => Ty::I64,
                         "substr" => Ty::Str,
@@ -2933,6 +2962,13 @@ impl Cg {
                     },
                     Ty::Bool => Ty::Str,
                     Ty::Unit => return err("cannot infer the type of a method on `()`"),
+                    // A `bytes` is not a `str` and gains no string methods by accident: `len` is
+                    // the only one it shares, and the engine answers it from the count in front
+                    // of the data (`docs/01 § 19`).
+                    Ty::Bytes => match name.as_str() {
+                        "len" => Ty::I64,
+                        _ => return err(format!("cannot infer the type of `bytes::{name}`")),
+                    },
                 }
             }
             Expr::Field(b, f) => match self.ty(b)? {
@@ -3077,6 +3113,8 @@ const RUNTIME: &str = r#"
 #endif
 
 typedef const char* krt_str;
+/* A byte buffer: `[int64_t count][bytes...]`, the pointer aimed at the count. `docs/01 § 19`. */
+typedef void* krt_bytes;
 
 static void krt_fatal(const char* msg) {
     fflush(stdout);
@@ -3599,6 +3637,75 @@ static krt_arr krt_arr_lit(const void* src, int64_t n, int64_t esz) {
 #else
 #define krt_assume(c) ((void)0)
 #endif
+
+/* `bytes`: a mutable buffer of `n` bytes, with the count in front of them. The layout is the one
+   the direct backend uses for every object — `[i64 count][bytes]` — so `len` and `byte_at` mean
+   the same thing in both engines and `write_bytes` can hand the same pointer to `fwrite` or to
+   `WriteFile` without a copy (`docs/01 § 19`, `docs/12 § 8.11`). */
+static krt_bytes krt_bytes_new(int64_t n) {
+    int64_t* p;
+    if (n < 0) n = 0;
+    p = (int64_t*)krt_alloc((size_t)n + 16);
+    p[0] = n;
+    return (krt_bytes)p;
+}
+
+static int64_t krt_bytes_len(krt_bytes b) { return ((int64_t*)b)[0]; }
+
+/* A file as bytes, with its real length. `read_file` answers a `krt_str`, which this engine
+   measures with `strlen`, so a file containing a NUL comes back shorter than it is — that is
+   the one thing a binary file always has. This returns the same `[i64 count][bytes]` object as
+   `bytes(n)` and copies the file into it (`docs/01 § 19`). */
+static krt_bytes krt_read_bytes(krt_str path) {
+    FILE* f = fopen(path, "rb");
+    long n;
+    size_t got;
+    krt_bytes b;
+    if (!f) krt_fatal("cannot read the file named by `read_bytes`: open failed");
+    if (fseek(f, 0, SEEK_END) != 0) krt_fatal("cannot seek in the file named by `read_bytes`");
+    n = ftell(f);
+    if (n < 0) krt_fatal("cannot measure the file named by `read_bytes`");
+    rewind(f);
+    b = krt_bytes_new((int64_t)n);
+    got = n ? fread((unsigned char*)b + 8, 1, (size_t)n, f) : 0;
+    fclose(f);
+    ((int64_t*)b)[0] = (int64_t)got;
+    return b;
+}
+
+/* The same `0` outside the buffer that `byte_at` gives for a string, for the same reason: a
+   reader that is still looking for the end of the data must not have to check first. */
+static int64_t krt_bytes_at(krt_bytes b, int64_t i) {
+    if (i < 0 || i >= krt_bytes_len(b)) return 0;
+    return (int64_t)((unsigned char*)b)[8 + i];
+}
+
+/* A store is the other half of the read, and it keeps the read's promise: the same message, the
+   same exit status as `a[i]` (`12 § 8.7`). */
+static void krt_set_byte(krt_bytes b, int64_t i, int64_t v) {
+    int64_t n = krt_bytes_len(b);
+    if (i < 0 || i >= n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)n);
+        exit(70);
+    }
+    ((unsigned char*)b)[8 + i] = (unsigned char)(v & 255);
+}
+
+/* The first `n` bytes of the buffer, or 0 when the path cannot be written. The count is what the
+   caller knows and the buffer does not: an image is usually shorter than the space reserved for
+   it. */
+static int64_t krt_write_bytes(krt_str path, krt_bytes b, int64_t n) {
+    FILE* f = fopen(path, "wb");
+    size_t put;
+    int64_t have = krt_bytes_len(b);
+    if (n < 0) n = 0;
+    if (n > have) n = have;
+    if (!f) return 0;
+    put = n ? fwrite((unsigned char*)b + 8, 1, (size_t)n, f) : 0;
+    if (fclose(f) != 0) return 0;
+    return (int64_t)put;
+}
 
 /* The checked form of `a[i]`: one branch, and a message that names the two numbers. */
 static int64_t krt_get_i64(krt_arr a, int64_t i) {

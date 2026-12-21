@@ -45,6 +45,10 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     Str(Rc<String>),
+    /// A mutable byte buffer: what a code generator needs and a `str` cannot give it, because a
+    /// `str` is immutable and a program that produces an executable produces bytes in order
+    /// (`docs/01 § 15`, `docs/12 § 8.11`).
+    Bytes(Rc<RefCell<Vec<u8>>>),
     Arr(Rc<RefCell<Vec<Value>>>),
     Obj(Rc<ObjVal>),
     Closure(Rc<ClosureVal>),
@@ -104,6 +108,7 @@ impl Value {
             Value::Float(f) => fmt_float(*f),
             Value::Bool(b) => b.to_string(),
             Value::Str(s) => (**s).clone(),
+            Value::Bytes(b) => format!("[{} bytes]", b.borrow().len()),
             Value::Arr(a) => {
                 let items: Vec<String> = a.borrow().iter().map(|v| v.render()).collect();
                 format!("[{}]", items.join(", "))
@@ -154,6 +159,7 @@ impl Value {
             Value::Float(_) => "f64",
             Value::Bool(_) => "bool",
             Value::Str(_) => "str",
+            Value::Bytes(_) => "bytes",
             Value::Arr(_) => "array",
             Value::Obj(_) => "struct",
             Value::Closure(_) => "closure",
@@ -426,6 +432,7 @@ impl Interp {
                 // Bytes, not chars: a `str` is a UTF-8 byte sequence, `byte_at` indexes it by
                 // byte, and the `c` backend's `len` is `strlen`. One meaning, two runtimes.
                 Value::Str(s) => Ok(Value::Int(s.len() as i64)),
+                Value::Bytes(b) => Ok(Value::Int(b.borrow().len() as i64)),
                 Value::Arr(v) => Ok(Value::Int(v.borrow().len() as i64)),
                 other => err(format!("`len` needs a string or an array, found {}", other.type_name())),
             },
@@ -483,6 +490,19 @@ impl Interp {
                     Err(e) => err(format!("cannot read `{path}`: {e}")),
                 }
             }
+            // A file as bytes rather than as text. `read_file` answers a `str`, and a `str` is
+            // measured with `strlen` in the `c` engine: a file containing a NUL would come back
+            // shorter than it is. Anything binary — an image, an object file, a captured frame —
+            // is read through this instead (`docs/01 § 19`).
+            "read_bytes" => {
+                let Value::Str(path) = &a0 else {
+                    return err(format!("`read_bytes` needs a path, found {}", a0.type_name()));
+                };
+                match std::fs::read(&**path) {
+                    Ok(v) => Ok(Value::Bytes(Rc::new(RefCell::new(v)))),
+                    Err(e) => err(format!("cannot read `{path}`: {e}")),
+                }
+            }
             // The other half of `read_file`, and the last thing a compiler needs before it can put
             // its own output where it wants it instead of on stdout: `write_file(path, text)`
             // answers with the byte count, and 0 when the path cannot be written — the same
@@ -509,15 +529,61 @@ impl Interp {
                 }
             }
             "byte_at" => {
-                let Value::Str(s) = &a0 else {
-                    return err(format!("`byte_at` needs a string, found {}", a0.type_name()));
+                let i = args.get(1).cloned().unwrap_or(Value::Int(0)).as_int()?;
+                let b = match &a0 {
+                    Value::Str(s) => s.as_bytes().get(i.max(0) as usize).copied(),
+                    Value::Bytes(v) => v.borrow().get(i.max(0) as usize).copied(),
+                    other => {
+                        return err(format!("`byte_at` needs a string or bytes, found {}", other.type_name()))
+                    }
+                };
+                // Out of range is 0 rather than a trap: it is the reader a lexer uses while it is
+                // still deciding where the end of the file is (`12 § 3`).
+                Ok(Value::Int(b.filter(|_| i >= 0).unwrap_or(0) as i64))
+            }
+            // A byte buffer, because a program that writes an executable writes bytes it computed
+            // and `str` cannot hold them: `bytes(n)` is `n` zeroed bytes, `set_byte` is the only
+            // way to change one, and an index outside the buffer is a trap, exactly like `a[i]`
+            // (`docs/01 § 15`).
+            "bytes" => {
+                let n = a0.as_int()?;
+                if n < 0 {
+                    return err("`bytes` needs a non-negative length");
+                }
+                Ok(Value::Bytes(Rc::new(RefCell::new(vec![0u8; n as usize]))))
+            }
+            "set_byte" => {
+                let Value::Bytes(v) = &a0 else {
+                    return err(format!("`set_byte` needs bytes, found {}", a0.type_name()));
                 };
                 let i = args.get(1).cloned().unwrap_or(Value::Int(0)).as_int()?;
-                if i < 0 {
-                    return Ok(Value::Int(0));
+                let val = args.get(2).cloned().unwrap_or(Value::Int(0)).as_int()?;
+                let len = v.borrow().len() as i64;
+                if i < 0 || i >= len {
+                    return coded("E-0700", format!("index {i} is out of bounds for length {len}"));
                 }
-                let b = s.as_bytes().get(i as usize).copied().unwrap_or(0);
-                Ok(Value::Int(b as i64))
+                v.borrow_mut()[i as usize] = (val & 255) as u8;
+                Ok(Value::Unit)
+            }
+            // `write_bytes(path, b, n)`: the first `n` bytes of `b` (clamped to `len(b)`), and the
+            // answer is how many went out, or 0 when the path cannot be written. This is the half
+            // of `write_file` that a compiler needs, and the reason it takes a count is that the
+            // buffer is usually longer than the image inside it (`12 § 8.11`).
+            "write_bytes" => {
+                let buf = args.get(1).cloned().unwrap_or(Value::Unit);
+                let Value::Bytes(v) = &buf else {
+                    return err(format!("`write_bytes` needs bytes, found {}", buf.type_name()));
+                };
+                let Value::Str(path) = &a0 else {
+                    return err(format!("`write_bytes` needs a path, found {}", a0.type_name()));
+                };
+                let buf = v.borrow();
+                let n = args.get(2).cloned().unwrap_or(Value::Int(buf.len() as i64)).as_int()?;
+                let n = n.clamp(0, buf.len() as i64) as usize;
+                match std::fs::write(&**path, &buf[..n]) {
+                    Ok(_) => Ok(Value::Int(n as i64)),
+                    Err(_) => Ok(Value::Int(0)),
+                }
             }
             // One raw byte to stdout. A `str` is text — `\xNN` is a code point, not a byte — so
             // this is the only way a program can produce bytes that are not UTF-8. A code

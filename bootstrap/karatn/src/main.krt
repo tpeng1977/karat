@@ -77,6 +77,9 @@ const LBL_RDIN = 4;    // stdin, as a string object
 const LBL_RDFILE = 5;  // a file named by a string object, as a string object
 const LBL_ARG = 6;     // one command-line argument, as a string object
 const LBL_WSTR = 7;    // a string object, on the stream a `{}` names
+const LBL_BYTES = 8;   // a buffer of n zero bytes
+const LBL_SBYTE = 9;   // one byte into a buffer, bounds-checked
+const LBL_WBYTES = 10; // n bytes of a buffer, to a file
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
 // routines are emitted before any user code exists and each name is marked exactly once.
@@ -92,6 +95,13 @@ const LBL_ARG_NOADV = 48;
 const LBL_ARG_COPY = 49;
 const LBL_ARG_COPIED = 50;
 const LBL_ARG_EOF = 51;
+const LBL_BN_OK = 52;    // the labels inside `bytes`, `set_byte` and `write_bytes`
+const LBL_SB_OK = 53;
+const LBL_WB_NOK = 54;
+const LBL_WB_READY = 55;
+const LBL_WB_ZERO = 56;
+const LBL_WB_WROTE = 57;
+const LBL_SB_IN = 58;
 const LBL_SIG = 91;    // the labels inside the number printer
 const LBL_LOOP = 92;
 const LBL_DONE = 93;
@@ -276,7 +286,7 @@ fn dbyte(src: str, a: i64, b: i64, k: i64) -> i64 {
 }
 
 /// Write the decoded bytes of a literal body into `M` at `off`; answer bytes written.
-fn wtext(src: str, M: [i64], off: i64, range: i64) -> i64 {
+fn wtext(src: str, M: bytes, off: i64, range: i64) -> i64 {
     let a = range / 16777216;
     let b = range - a * 16777216;
     let mut p = a;
@@ -303,11 +313,11 @@ fn wtext(src: str, M: [i64], off: i64, range: i64) -> i64 {
                 v = hexval(byte_at(src, p + 2)) * 16 + hexval(byte_at(src, p + 3));
                 step = 4;
             }
-            M[o] = v;
+            set_byte(M, o, v);
             o += 1;
             p += step;
         } else {
-            M[o] = c;
+            set_byte(M, o, c);
             o += 1;
             p += 1;
         }
@@ -316,13 +326,13 @@ fn wtext(src: str, M: [i64], off: i64, range: i64) -> i64 {
 }
 
 /// Write a `str` and its NUL into `M` at `off`; answer the offset after the NUL.
-fn wstr(w: str, M: [i64], off: i64) -> i64 {
+fn wstr(w: str, M: bytes, off: i64) -> i64 {
     let mut i = 0;
     while i < len(w) invariant { i >= 0 } decreases { len(w) - i } {
-        M[off + i] = byte_at(w, i);
+        set_byte(M, off + i, byte_at(w, i));
         i += 1;
     }
-    M[off + len(w)] = 0;
+    set_byte(M, off + len(w), 0);
     off + len(w) + 1
 }
 
@@ -582,6 +592,16 @@ fn mov_load(S: [i64], C: [i64], off: i64) {
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 133);
+    t32(S, C, 0 - off);
+}
+
+/// `mov r, qword [rbp - off]` — the same load with the destination named, for a call that takes
+/// its arguments in registers rather than on the value stack. A frame slot is further than 128
+/// bytes down, so the displacement is four bytes and `x_load`'s one-byte form cannot carry it.
+fn mov_load_r(S: [i64], C: [i64], r: i64, off: i64) {
+    rexw(S, C, r, 5);
+    tb(S, C, 139);
+    tb(S, C, 133 + (r & 7) * 8);     // mod = 10: a four-byte displacement, not one
     t32(S, C, 0 - off);
 }
 
@@ -1598,7 +1618,138 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     tb(S, C, 195);                   // leave; ret
 }
 
-// ---- expressions ----------------------------------------------------------------
+/// `(rcx = count)` → a buffer of `count` zero bytes, laid out as `[i64 count][bytes]` — the same
+/// shape as a string object and an array, which is why `len` and `byte_at` need no new code for
+/// it (`docs/01 § 19`). `VirtualAlloc` hands back zeroed pages, so only the count is written.
+/// A negative count is zero bytes, as it is in both full engines.
+fn emit_kbytes(S: [i64], C: [i64]) {
+    mark(S, LBL_BYTES);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 236);
+    tb(S, C, 96);                    // sub rsp, 96
+    x_store(S, C, 8, R_CX);          // the count
+    x_test(S, C, R_CX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_BN_OK);
+    x_store0(S, C, 8);               // a negative length is no bytes, not a wild allocation
+    mark(S, LBL_BN_OK);
+    x_load(S, C, R_AX, 8);
+    x_add8(S, C, R_AX, 16);          // the count word, the bytes, and a page of slack
+    x_store(S, C, 16, R_AX);
+    x_xor32(S, C, R_CX, R_CX);       // no preferred address
+    x_load(S, C, R_DX, 16);
+    x_mov32(S, C, R_8, 12288);       // MEM_COMMIT | MEM_RESERVE
+    x_mov32(S, C, R_9, 4);           // PAGE_READWRITE
+    call_iat(S, C, 3);               // VirtualAlloc
+    x_load(S, C, R_CX, 8);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the count
+    x_leave(S, C);
+}
+
+/// `(rcx = buffer, rdx = index, r8 = value)` → one byte stored at `index`, or `E-0700` and status
+/// 70 off the end. This compiler has no message printer for a trap (its `a[i]` is unchecked), so
+/// the store refuses with the status and no words; the two full engines print the line
+/// (`docs/01 § 19`, `12 § 8.11`).
+fn emit_ksetbyte(S: [i64], C: [i64]) {
+    mark(S, LBL_SBYTE);
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov r9, [rcx] — the count
+    x_test(S, C, R_DX, R_DX);
+    x_jcc(S, C, CC_GE, LBL_SB_OK);
+    x_mov32(S, C, R_CX, 70);
+    call_iat(S, C, 2);               // ExitProcess(70)
+    mark(S, LBL_SB_OK);
+    x_cmp(S, C, R_DX, R_9);
+    x_jcc(S, C, CC_L, LBL_SB_IN);
+    x_mov32(S, C, R_CX, 70);
+    call_iat(S, C, 2);               // ExitProcess(70)
+    mark(S, LBL_SB_IN);
+    x_add(S, C, R_CX, R_DX);
+    tb(S, C, 68);
+    tb(S, C, 136);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // mov [rcx+8], r8b — one byte, not a word
+    x_xor32(S, C, R_AX, R_AX);
+    tb(S, C, 195);                   // ret
+}
+
+/// `(rcx = path, rdx = buffer, r8 = n)` → the first `n` bytes of the buffer, written to `path`.
+/// The answer is the count, or 0 when the path cannot be created — the same stance
+/// `write_file` takes, so "cannot write out.exe" is a number the driver can report.
+fn emit_kwbytes(S: [i64], C: [i64]) {
+    mark(S, LBL_WBYTES);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 112);                  // sub rsp, 112 — room for the stack arguments
+    x_store(S, C, 8, R_CX);          // path object
+    x_store(S, C, 16, R_DX);         // buffer
+    x_store(S, C, 24, R_8);          // n
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 10);                    // mov r9, [rdx] — how much room there is
+    x_test(S, C, R_8, R_8);
+    x_jcc(S, C, CC_GE, LBL_WB_NOK);
+    x_store0(S, C, 24);              // fewer than none is none
+    x_jmp(S, C, LBL_WB_READY);
+    mark(S, LBL_WB_NOK);
+    x_cmp(S, C, R_9, R_8);           // "n <= len" as "len >= n": only four conditions exist
+    x_jcc(S, C, CC_GE, LBL_WB_READY);
+    x_store(S, C, 24, R_9);          // more than the buffer holds is what is there
+    mark(S, LBL_WB_READY);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);           // past the count word: the bytes start there
+    x_mov32(S, C, R_DX, 1073741824); // GENERIC_WRITE
+    x_xor32(S, C, R_8, R_8);
+    x_xor32(S, C, R_9, R_9);
+    x_store_rsp(S, C, 32, 2);        // CREATE_ALWAYS
+    x_store_rsp(S, C, 40, 128);      // FILE_ATTRIBUTE_NORMAL
+    x_store_rsp(S, C, 48, 0);
+    call_iat(S, C, 5);               // CreateFileA
+    x_cmp8(S, C, R_AX, 255);         // -1, as the low byte of INVALID_HANDLE_VALUE
+    x_jcc(S, C, CC_E, LBL_WB_ZERO);
+    x_store(S, C, 32, R_AX);         // the handle
+    x_load(S, C, R_CX, 32);
+    x_load(S, C, R_DX, 16);
+    x_add8(S, C, R_DX, 8);
+    x_load(S, C, R_8, 24);
+    x_lea_rbp(S, C, R_9, 40);
+    x_store0(S, C, 40);
+    x_store_rsp(S, C, 32, 0);
+    call_iat(S, C, 1);               // WriteFile
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_NE, LBL_WB_WROTE);
+    x_jmp(S, C, LBL_WB_ZERO);
+    mark(S, LBL_WB_WROTE);
+    x_load(S, C, R_CX, 32);
+    call_iat(S, C, 6);               // CloseHandle
+    x_load(S, C, R_AX, 40);          // what WriteFile reported
+    x_leave(S, C);
+    mark(S, LBL_WB_ZERO);
+    x_load(S, C, R_CX, 32);
+    call_iat(S, C, 6);               // CloseHandle
+    x_xor32(S, C, R_AX, R_AX);
+    x_leave(S, C);
+}
 //
 // One value at a time in `rax`, and a spill slot per nesting level: a binary operator evaluates
 // its left side, parks it in the frame, evaluates its right side, and comes back for it. The
@@ -2036,7 +2187,11 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         call_l(S, C, LBL_RDIN);
         return true;
     }
-    if byte_at(src, g) == 40 && name_is(src, p, e, "read_file") {
+    // `read_bytes` and `read_file` are one routine here: the object `read_file` builds is
+    // `[i64 count][bytes]` with the count being what was read, which is exactly what a buffer
+    // is. The two names differ in what the *language* lets a caller do with the answer, and this
+    // compiler's answers are all one word wide (`docs/01 § 19`).
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "read_file") || name_is(src, p, e, "read_bytes")) {
         if !expect(src, S, "(") {
             return false;
         }
@@ -2079,7 +2234,8 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 0);                 // mov rax, [rax] — the length word
         return true;
     }
-    if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")) {
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")
+        || name_is(src, p, e, "bytes")) {
         if !expect(src, S, "(") {
             return false;
         }
@@ -2095,7 +2251,52 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
         if name_is(src, p, e, "zeros") {
             call_l(S, C, LBL_ZEROS);
         } else {
-            call_l(S, C, LBL_WBYTE);
+            if name_is(src, p, e, "bytes") {
+                call_l(S, C, LBL_BYTES);
+            } else {
+                call_l(S, C, LBL_WBYTE);
+            }
+        }
+        return true;
+    }
+    // `set_byte(b, i, v)` and `write_bytes(path, b, n)`: three arguments in, three registers out,
+    // spilled in the frame in the same order the runtime reads them (`docs/01 § 19`).
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "set_byte") || name_is(src, p, e, "write_bytes")) {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let d = S[S_DEPTH];
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+        S[S_DEPTH] = d + 2;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d + 2));
+        S[S_DEPTH] = d;
+        if !expect(src, S, ")") {
+            return false;
+        }
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+        mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+        mov_load_r(S, C, R_8, slot_of(S, S[S_NSYM] + d + 2));
+        if name_is(src, p, e, "set_byte") {
+            call_l(S, C, LBL_SBYTE);
+        } else {
+            call_l(S, C, LBL_WBYTES);
         }
         return true;
     }
@@ -2805,23 +3006,23 @@ fn align(v: i64, a: i64) -> i64 {
     (v + a - 1) / a * a
 }
 
-fn h8(M: [i64], off: i64, v: i64) {
-    M[off] = v & 255;
+fn h8(M: bytes, off: i64, v: i64) {
+    set_byte(M, off, v & 255);
 }
 
-fn h16(M: [i64], off: i64, v: i64) {
-    M[off] = v & 255;
-    M[off + 1] = (v >> 8) & 255;
+fn h16(M: bytes, off: i64, v: i64) {
+    set_byte(M, off, v & 255);
+    set_byte(M, off + 1, (v >> 8) & 255);
 }
 
-fn h32(M: [i64], off: i64, v: i64) {
-    M[off] = v & 255;
-    M[off + 1] = (v >> 8) & 255;
-    M[off + 2] = (v >> 16) & 255;
-    M[off + 3] = (v >> 24) & 255;
+fn h32(M: bytes, off: i64, v: i64) {
+    set_byte(M, off, v & 255);
+    set_byte(M, off + 1, (v >> 8) & 255);
+    set_byte(M, off + 2, (v >> 16) & 255);
+    set_byte(M, off + 3, (v >> 24) & 255);
 }
 
-fn h64(M: [i64], off: i64, v: i64) {
+fn h64(M: bytes, off: i64, v: i64) {
     h32(M, off, v & 4294967295);
     h32(M, off + 4, (v >> 32) & 4294967295);
 }
@@ -2851,7 +3052,7 @@ fn rdata_len(src: str, S: [i64]) -> i64 {
 }
 
 /// Build the whole image in `M` and answer its length in bytes.
-fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
+fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     let code_len = S[S_CODE];
     let text_raw = align(code_len, 512);
     let rdata_va = 4096 + align(code_len, 4096);
@@ -2919,7 +3120,7 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
 
     let mut i = 0;
     while i < code_len invariant { i >= 0 } decreases { code_len - i } {
-        M[1024 + i] = C[i];
+        set_byte(M, 1024 + i, C[i]);
         i += 1;
     }
     let base = 1024 + text_raw;
@@ -2929,7 +3130,7 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
         let a = S[S_STR + k * 2];
         if a < 0 {
             h64(M, off, 1);
-            M[off + 8] = 10;
+            set_byte(M, off + 8, 10);
         } else {
             let b = S[S_STR + k * 2 + 1];
             h64(M, off, dlen(src, a, b));
@@ -3275,12 +3476,15 @@ fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
 }
 
 fn main() {
-    // Two ways in, because a compiler that can only be driven one way is a compiler used one
-    // way. `karatn src.krt > out.exe` reads the file the first argument names; with no argument
-    // it is still the filter it was, so the gate can feed it a pipe and nothing that used it
-    // before has to change. Writing the image to a path rather than a stream needs
-    // `write_file`, which is the next row and not this one (`12 § 8.11`).
+    // Three ways in, because a compiler that can only be driven one way is a compiler used one
+    // way. `karatn src.krt out.exe` reads the file the first argument names and writes the image
+    // to the second; `karatn src.krt > out.exe` still works, because a shell redirect is a
+    // stream and the driver has a stream; and with no argument at all it is the filter it was,
+    // so nothing that used it before has to change. The second form is the one that makes the
+    // compiler a driver: `write_bytes` puts the image on the disk, and the Karat program needs
+    // no shell to do it (`docs/01 § 19`, `12 § 8.11`).
     let a0 = arg(0);
+    let out = arg(1);
     let mut src = "";
     if len(a0) > 0 {
         src = read_file(a0);
@@ -3291,13 +3495,13 @@ fn main() {
     } else {
         src = read_stdin();
         if len(src) == 0 {
-            eprintln!("usage: karatn src.krt > out.exe   (or: karatn < src.krt > out.exe)");
+            eprintln!("usage: karatn src.krt out.exe   (or: karatn src.krt > out.exe)");
             return;
         }
     }
     let S = zeros(S_CAP + 64);
     let C = zeros(524288);
-    let M = zeros(2097152);
+    let M = bytes(2097152);
 
     emit_kput_i64(S, C);
     emit_kwbyte(S, C);
@@ -3306,6 +3510,9 @@ fn main() {
     emit_kwstr(S, C);
     emit_kreadfile(S, C);
     emit_karg(S, C);
+    emit_kbytes(S, C);
+    emit_ksetbyte(S, C);
+    emit_kwbytes(S, C);
     S[S_NLBL] = LBL_FIRST;
     if !scan_fns(src, S) {
         fail(S);
@@ -3334,9 +3541,18 @@ fn main() {
         return;
     }
     let total = build(src, S, C, M);
+    // A path name on the command line means "write the image there"; no path means the stream,
+    // which is what every caller before this had.
+    if len(out) > 0 {
+        let wrote = write_bytes(out, M, total);
+        if wrote != total {
+            eprintln!("karatn: wrote {} of {} bytes to `{}`", wrote, total, out);
+        }
+        return;
+    }
     let mut i = 0;
     while i < total invariant { i >= 0 } decreases { total - i } {
-        putb(M[i]);
+        putb(byte_at(M, i));
         i += 1;
     }
 }

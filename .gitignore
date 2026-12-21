@@ -23,3 +23,6 @@ bootstrap/karatc/tests/*.err
 
 # A fixture that writes a file, and the file it wrote (see tests/native/n18-file).
 tests/native/*/written.txt
+
+# A fixture that writes a byte buffer, and the buffer it wrote (see tests/native/n19-bytes).
+tests/native/*/bytes.bin

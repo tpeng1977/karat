@@ -17,6 +17,8 @@
 #endif
 
 typedef const char* krt_str;
+/* A byte buffer: `[int64_t count][bytes...]`, the pointer aimed at the count. `docs/01 § 19`. */
+typedef void* krt_bytes;
 
 static void krt_fatal(const char* msg) {
     fflush(stdout);
@@ -539,6 +541,75 @@ static krt_arr krt_arr_lit(const void* src, int64_t n, int64_t esz) {
 #else
 #define krt_assume(c) ((void)0)
 #endif
+
+/* `bytes`: a mutable buffer of `n` bytes, with the count in front of them. The layout is the one
+   the direct backend uses for every object — `[i64 count][bytes]` — so `len` and `byte_at` mean
+   the same thing in both engines and `write_bytes` can hand the same pointer to `fwrite` or to
+   `WriteFile` without a copy (`docs/01 § 19`, `docs/12 § 8.11`). */
+static krt_bytes krt_bytes_new(int64_t n) {
+    int64_t* p;
+    if (n < 0) n = 0;
+    p = (int64_t*)krt_alloc((size_t)n + 16);
+    p[0] = n;
+    return (krt_bytes)p;
+}
+
+static int64_t krt_bytes_len(krt_bytes b) { return ((int64_t*)b)[0]; }
+
+/* A file as bytes, with its real length. `read_file` answers a `krt_str`, which this engine
+   measures with `strlen`, so a file containing a NUL comes back shorter than it is — that is
+   the one thing a binary file always has. This returns the same `[i64 count][bytes]` object as
+   `bytes(n)` and copies the file into it (`docs/01 § 19`). */
+static krt_bytes krt_read_bytes(krt_str path) {
+    FILE* f = fopen(path, "rb");
+    long n;
+    size_t got;
+    krt_bytes b;
+    if (!f) krt_fatal("cannot read the file named by `read_bytes`: open failed");
+    if (fseek(f, 0, SEEK_END) != 0) krt_fatal("cannot seek in the file named by `read_bytes`");
+    n = ftell(f);
+    if (n < 0) krt_fatal("cannot measure the file named by `read_bytes`");
+    rewind(f);
+    b = krt_bytes_new((int64_t)n);
+    got = n ? fread((unsigned char*)b + 8, 1, (size_t)n, f) : 0;
+    fclose(f);
+    ((int64_t*)b)[0] = (int64_t)got;
+    return b;
+}
+
+/* The same `0` outside the buffer that `byte_at` gives for a string, for the same reason: a
+   reader that is still looking for the end of the data must not have to check first. */
+static int64_t krt_bytes_at(krt_bytes b, int64_t i) {
+    if (i < 0 || i >= krt_bytes_len(b)) return 0;
+    return (int64_t)((unsigned char*)b)[8 + i];
+}
+
+/* A store is the other half of the read, and it keeps the read's promise: the same message, the
+   same exit status as `a[i]` (`12 § 8.7`). */
+static void krt_set_byte(krt_bytes b, int64_t i, int64_t v) {
+    int64_t n = krt_bytes_len(b);
+    if (i < 0 || i >= n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)n);
+        exit(70);
+    }
+    ((unsigned char*)b)[8 + i] = (unsigned char)(v & 255);
+}
+
+/* The first `n` bytes of the buffer, or 0 when the path cannot be written. The count is what the
+   caller knows and the buffer does not: an image is usually shorter than the space reserved for
+   it. */
+static int64_t krt_write_bytes(krt_str path, krt_bytes b, int64_t n) {
+    FILE* f = fopen(path, "wb");
+    size_t put;
+    int64_t have = krt_bytes_len(b);
+    if (n < 0) n = 0;
+    if (n > have) n = have;
+    if (!f) return 0;
+    put = n ? fwrite((unsigned char*)b + 8, 1, (size_t)n, f) : 0;
+    if (fclose(f) != 0) return 0;
+    return (int64_t)put;
+}
 
 /* The checked form of `a[i]`: one branch, and a message that names the two numbers. */
 static int64_t krt_get_i64(krt_arr a, int64_t i) {

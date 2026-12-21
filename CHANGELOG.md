@@ -5,7 +5,48 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.23 (this repository state) — a program can write a file, and the third engine has to agree
+## v0.24 — `bytes`, and the compiler writes the file it names
+
+v0.23 ended with a sentence that named the blocker instead of working around it: `karatn` wrote
+its image to stdout because the language had no mutable byte string to hand `write_file`. This
+delivery is that decision, taken and carried through three engines.
+
+- **`bytes` is a type, not only a constructor.** `bytes(n)` gives *n* bytes (`n < 0` is none),
+  `len(b)` is the count, `byte_at(b, i)` is byte `i` (`0` outside, like a `str`),
+  `set_byte(b, i, v)` stores `v & 255` and traps with `E-0700`/70 outside — the `a[i] = v` rule —
+  `write_bytes(path, b, n)` puts the first `n` bytes at a path and answers the count (`0` when the
+  path cannot be created, `n` clamped to `len`), and `read_bytes(path)` reads a whole file with
+  its real length. `bytes` also works as a parameter type, which is what a compiler's `build`
+  function needs.
+- **`read_bytes` was forced by a fixture, not invented.** `n19-bytes` first read its own output
+  back with `read_file` and got `back 2 77 90 0` from the `c` engine against `back 4 77 90 44`
+  from the other two: `krt_str` is measured with `strlen`, so a `0x00` in the middle ends the
+  string there. A binary file always contains one. The fix is a second builtin, not a mask.
+- **`karatn` builds its image in `bytes(2097152)`** (it was `zeros`, eight bytes per byte), writes
+  it with one `write_bytes(out, M, total)` when a second argument names a path, and falls back to
+  the byte-at-a-time pipe form when there is none. `karatn src.krt out.exe` — no shell, no
+  redirection. The compilers it produces do the same, so the fixpoint now includes the writer:
+  stage 1, stage 2, stage 3 and the `c` backend's product are **198,144 bytes, identical**.
+  `bootstrap/karatn.ps1` is **29/29**, with two new assertions on the form that names its output.
+- **Three bugs found by that work, all in `karatn`'s new lowerings**, and each is a comment in the
+  source: `n <= len` written as a `CC_LE` that does not exist (`x_cmp` + `CC_GE` is the form the
+  encoder has), a `mov r, [rbp+disp]` whose ModRM used `mod=01` with a four-byte displacement
+  (stage 1 died on `ff ff ff` inside `.text`; `133 + (r&7)*8` is `mod=10`), and `rt_bytes_new`
+  computing `n + 16` in `RAX` while `VirtualAlloc` reads `RDX` — which only `bytes(0)` could
+  reach. The third is why the fixture tests an empty buffer.
+- `tests/native/n19-bytes` is the fixture: fill, `len`, an out-of-range and a negative `byte_at`,
+  a masked `300`, `write_bytes` with an honest count, with an over-long count (clamped), a
+  `read_bytes` round trip, a path that cannot be created, and `bytes(0)`. `tests/native.ps1` is
+  **19/19** over 89,600 B of image, and the same program through `karat build` prints the same
+  lines.
+- One named deviation: `karatn`'s own `set_byte` traps by exiting 70 with no message, because it
+  carries no `E-0700` printer and its `a[i]` was already unchecked. The two `tools/karat` engines
+  print the line. Same status, different stderr (`12 § 8.11`).
+- `docs/01 § 19` is the normative section; `docs/11 § 4`, `docs/12 § 3`, the parity table in
+  `docs/12 § 8.8` and `docs/12 § 8.11` name what each engine does. `bootstrap/karatc/krt_runtime.h`
+  was regenerated (925 lines) in the same change, because the C runtime changed.
+
+## v0.23 — a program can write a file, and the third engine has to agree
 
 `read_file` existed in all three engines; `write_file` did not exist at all, which meant a Karat
 program could read a source file and not write a result. A compiler's output is the result.

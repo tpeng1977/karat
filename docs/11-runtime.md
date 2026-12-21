@@ -108,6 +108,16 @@ runtime indexes the same byte in the other.
 `rand` is xorshift64*, seeded from the clock, so a demo is reproducible within a run and not
 across runs.
 
+**Byte buffers**, which are what a program that emits binary output writes into (`01 § 19`):
+`bytes(n) -> bytes` (`n` zero bytes; `n < 0` is none), `len(b)` (the count, not `strlen`),
+`byte_at(b, i)` (`0` out of range, like `str`), `set_byte(b, i, v)` (`v & 255`; an index outside
+the buffer is `E-0700` and status 70, like `a[i] = v`), `write_bytes(path, b, n) -> i64` (the
+first `n` bytes, `n` clamped to `len(b)`, `0` when the path cannot be written) and
+`read_bytes(path) -> bytes` (the whole file, with its real length — the reason `read_file` is not
+enough for binary data: a `str` is appended to and measured with `strlen` in the `c` runtime, so a
+file containing a NUL comes back shorter there). `karatn` writes its own images through
+`write_bytes`, which is why `bootstrap/karatn.ps1` can check the form that has no shell in it.
+
 `str`: `len to_string to_upper to_lower trim repeat contains starts_with split parse`.
 `array`: `len push pop clear get join`. `int`/`float`: `to_string to_fixed abs floor`.
 

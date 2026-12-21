@@ -470,6 +470,13 @@ mechanical form of D2: if a construct is in the left column, the right column mu
 | `#[repr(C)]`, `#[repr(bitfields)]` | § 11 |
 | `mode = "proved"`, `backend = …`, `profile = …`, `[[axiom]]` | § 8, `04 § 2` |
 
+One row of that table is not in `examples/` and says so rather than being counted as covered:
+`bytes(n)`, `len`, `byte_at`, `set_byte`, `write_bytes`, `read_bytes`, and `bytes` as a parameter
+type (`§ 19`) appear in `tests/native/n19-bytes` and in `bootstrap/karatn/src/main.krt`, which
+writes its own image — the second is a whole compiler built on them, so the construct is exercised
+at a scale no demo would reach, but no crate under `examples/` uses it yet. That is the coverage
+gap this section exists to name.
+
 ## 15. Lexicon
 
 A grammar sketch is useless without the tokens it is made of, and "obvious" lexical rules are
@@ -576,4 +583,68 @@ from this document; "pending" means the rule is intended but a document cannot y
 Two rules of hygiene for this table. A row may move from *pending* to *pinned* without notice,
 because pinning is always compatible. A row may never move the other way without an edition
 bump, because a program that compiled on a pinned rule must keep compiling.
+
+## 19. Byte buffers: `bytes`
+
+§ 11 answers what a number is and § 2 answers who may write a place. Neither answers a simpler
+question a compiler asks on its first day: how does a program hold *n* bytes it intends to fill?
+`zeros(n)` gives an `[i64]` of *n words* — eight bytes per element, one byte per eight, and no
+way to write the other seven. A `str` is immutable and measured with `strlen`, so it stops at the
+first NUL. An image is binary, so it contains NULs, and a linker writes it one byte at a time.
+
+`bytes` is that type. It is a first-class type name, not only a constructor, so a function that
+fills a buffer can take one:
+
+```karat
+fn emit(out: bytes) {
+    set_byte(out, 0, 77);      // 'M'
+    set_byte(out, 1, 90);      // 'Z'
+}
+
+fn main() {
+    let buf = bytes(4);        // four zero bytes
+    emit(buf);
+    println!("{} {} {}", len(buf), byte_at(buf, 0), byte_at(buf, 3));   // 4 77 0
+    let n = write_bytes("out.bin", buf, 2);                             // 2
+}
+```
+
+The six operations, and nothing else:
+
+| Form | Answer | Off the end |
+|---|---|---|
+| `bytes(n)` | a buffer of `n` zero bytes; `n < 0` is no bytes | — |
+| `len(b)` | how many bytes it holds | — |
+| `byte_at(b, i)` | byte `i`, as a number | `0`, the answer `byte_at` gives on a `str` |
+| `set_byte(b, i, v)` | `()`, storing `v & 255` | `E-0700`, status 70 — the `a[i] = v` rule |
+| `write_bytes(path, b, n)` | bytes written, or `0` if the path cannot be created | `n` is clamped to `len(b)` |
+| `read_bytes(path)` | the whole file as a buffer; `0` bytes if it cannot be opened | — |
+
+Four decisions worth stating, because each one could have gone the other way.
+
+**A read is total, a write is checked.** `byte_at` answers `0` outside the buffer for the same
+reason it does on a `str`: a scanner looking for the end of its data must not have to check
+first, and `0` is the byte that ends every text file. A store cannot be total — there is no
+"the value you meant to write, approximately" — so it is the same obligation `a[i] = v` carries,
+with the same message and the same status.
+
+**Nothing grows.** `bytes(n)` fixes the length for the life of the buffer, exactly as `zeros(n)`
+does and for the same reason (`12 § 8.7`): a length that can change is a length no bounds proof
+may rely on. A buffer that needs to grow is a second buffer.
+
+**`v` is masked, not trapped.** `set_byte(b, i, 300)` writes 44. The value is a *byte*, and the
+mask is how the whole language says "the low eight bits"; a trap here would make every caller
+prove a bound the type already states.
+
+**The count is the caller's, not the buffer's.** `write_bytes` takes `n` because the thing that
+fills a buffer knows how much of it is real: an image is written into a reservation larger than
+itself, and the reservation's length is not its length. Asking for more than is there is not an
+error — it writes what is there and says so in the answer, which is the same stance `write_file`
+takes on a path it cannot open.
+
+The layout is not specified in this document, because no program may depend on it. In both
+engines it is `[i64 count][bytes]`, the pointer aimed at the count, which is why `len` and
+`byte_at` are one load and one byte load in each and why `write_bytes` hands the same pointer to
+`fwrite` or to `WriteFile` without a copy (`12 § 3`).
+
 

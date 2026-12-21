@@ -71,20 +71,23 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,416 lines)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (799 lines)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (925 lines)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
-                       argument names (or stdin when there is none) and writes the image to
-                       stdout, so `karatn src.krt > out.exe` (3,342 lines)
+                       argument names (or stdin when there is none) and writes the image to the
+                       path a second argument names, or to stdout when there is none, so both
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (3,558 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)
 bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtures, the argument
-                       form writing the same image as the pipe, every image a
-                       PE32+ that runs and prints what was written down, bad source refused twice
+                       form writing the same image as the pipe, the compiler writing its own image
+                       to a path it opens (and the compiler built from that image writing it again),
+                       every image a PE32+ that runs and prints what was written down, bad source
+                       refused twice
 bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
 bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
 bootstrap/census.ps1   the statement diff: 260 functions, 3,234 statements, 0 mismatches
@@ -94,7 +97,7 @@ tests/native.ps1       the eighth gate: for every crate under tests/native, inte
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
-  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,491 lines)
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,593 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
   src/native.rs        the direct backend: AST -> x86-64 -> PE32+, with a runtime made of
@@ -103,7 +106,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (3,852 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (4,020 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -156,7 +159,7 @@ cargo run --release -- build --emit-runtime ../../bootstrap/karatc/krt_runtime.h
 
 # the direct backend (docs/12 § 8.9): bytes, no C — and the three-way gate
 cargo run --release -- native ../../tests/native/n10-primes --run
-pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 13 fixtures
+pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 19 fixtures
 
 # audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
 pwsh ../../tests/proofs.ps1 -Fuzz 60
@@ -192,9 +195,11 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `27/27` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `29/29` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
-named as an argument produces the same image as the same source on the pipe, six fixtures are
+named as an argument produces the same image as the same source on the pipe, the compiler *writes
+that image to a path it opens itself* and the compiler built from that image writes the same one
+again (no shell anywhere in the chain), six fixtures are
 identical from three stages and print what was written down, one fixture reads a 14-byte file it
 was given by name and prints two arguments, bad source is refused at both
 stages, and the same compiler built by the *other* backend (`karat build`, C + `cc`) writes the
@@ -255,20 +260,21 @@ and its binary prints one sum from `seq`, `par_run` and `gpu_run`; `build exampl
 twelve threads and 3 ms on the GPU (`docs/12 § 9`). If your run disagrees with this paragraph, one of
 the two is wrong — say which in your change.
 
-## Baseline, re-measured 2026-12-21, after `karatn` became a driver
+## Baseline, re-measured 2026-12-21, after `karatn` became a driver and then a writer
 
 `bootstrap/karatn` now opens the file its argument names, so the fixpoint no longer needs a shell
 to feed it. `check examples vendor
 bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**; `bootstrap/diff.ps1` reports
-**42 files / 66,226 tokens / 0 mismatches**, `bootstrap/shape.ps1` **42 files / 515 items / 0
-mismatches**, `bootstrap/census.ps1` **42 files / 405 functions / 5,679 statements / 0
+**42 files / 67,962 tokens / 0 mismatches**, `bootstrap/shape.ps1` **42 files / 529 items / 0
+mismatches**, `bootstrap/census.ps1` **42 files / 409 functions / 5,838 statements / 0
 mismatches** (the counts rose because `bootstrap/karatn`'s own source and fixtures are in the
 census — now including `args-file.krt` — and because `skip_balanced` no longer counts a `>>` in a
 body as two closers: five items
 of `karatn/src/main.krt` had been invisible, `12 § 8.11`); `bootstrap/selfhost.ps1` reports the C
-fixpoint and 4/4; `bootstrap/karatn.ps1` reports **27/27** with stage 0 at 171,520 B (native) and
-353,039 B (C), stages 1 and 2 and the argument-form build all at 182,784 B and identical byte for
-byte; `tests/native.ps1` reports **18/18** agreeing three ways;
+fixpoint and 4/4; `bootstrap/karatn.ps1` reports **29/29** with stage 0 at 185,344 B (native) and
+356,972 B (C), stages 1, 2, 3 and the argument-form build all at 198,144 B and identical byte for
+byte, the same 198,144 B whichever of the two stage-0 builds wrote it; `tests/native.ps1` reports
+**19/19** agreeing three ways over 89,600 B of image;
 `tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures; `tests/run.ps1` 6/6. `read_stdin`
 is a builtin in all
 three engines now (`12 § 8.11`), and the `c` backend's version switches `stdin` to binary mode:
@@ -276,7 +282,11 @@ without it the same 524-byte source arrived as 523 bytes and `karat run` and the
 disagreed about `len`. Three more kernel32 imports (`CreateFileA`, `CloseHandle`,
 `GetCommandLineA`) moved `ILT_SIZE` 48 → 72 and the hint/name block 68 → 114 bytes, and `arg(0)`
 in the direct backend now means the first argument the user typed — it used to be the program's
-own path, which the evaluator and the `c` backend had always disagreed with.
+own path, which the evaluator and the `c` backend had always disagreed with. Then `bytes`
+(`docs/01 § 19`) let the compiler write its own image: `karatn src.krt out.exe`, no shell, no
+redirection, the same 198,144 bytes as the pipe form and as the compiler built from them. Two
+`tools/karat` engines print `error[E-0700]` on a `set_byte` past the end and exit 70; `karatn`'s
+own lowering exits 70 and prints nothing, a named deviation in `12 § 8.11`.
 
 
 ## Hard rules

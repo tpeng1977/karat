@@ -1,0 +1,27 @@
+// A buffer of bytes, written a byte at a time and handed to a file — the shape a compiler's
+// output takes (`docs/01 § 19`). The five operations are `bytes`, `len`, `byte_at`, `set_byte`
+// and `write_bytes`; nothing here grows, and nothing here reads `out` back through a text lens,
+// because an image is full of NULs and `strlen` would stop at the first one.
+//
+// The reading side is checked too: `byte_at` past the end is 0, not a trap, and `write_bytes`
+// answers 0 for a path that cannot be created rather than refusing to run.
+fn fill(buf: bytes, k: i64) {
+    set_byte(buf, 0, 77);            // 'M'
+    set_byte(buf, 1, k);
+    set_byte(buf, 2, 0);             // a NUL, on purpose: this is binary, not text
+    set_byte(buf, 3, 300);           // masked to 44: a byte is the low eight bits
+}
+
+fn main() {
+    let buf = bytes(4);
+    fill(buf, 90);
+    println!("len {} at {} {} {} {}", len(buf), byte_at(buf, 0), byte_at(buf, 1), byte_at(buf, 2), byte_at(buf, 3));
+    println!("past {} neg {}", byte_at(buf, 9), byte_at(buf, 0 - 1));
+    println!("wrote {}", write_bytes("bytes.bin", buf, 4));
+    println!("clamped {}", write_bytes("bytes.bin", buf, 99));
+    let back = read_bytes("bytes.bin");
+    println!("back {} {} {} {}", len(back), byte_at(back, 0), byte_at(back, 1), byte_at(back, 3));
+    println!("none {}", write_bytes("no-such-dir/x.bin", buf, 4));
+    let empty = bytes(0);
+    println!("empty {} first {}", len(empty), byte_at(empty, 0));
+}

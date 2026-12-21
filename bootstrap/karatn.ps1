@@ -55,8 +55,19 @@ function CompileByPath($compiler, $src, $tag) {
     return $exe
 }
 
-function SameBytes($a, $b) {
-    $x = [IO.File]::ReadAllBytes($a); $y = [IO.File]::ReadAllBytes($b)
+# Run one compiler the way a driver is used *and* let it open its own output: two arguments, no
+# redirection at all. This is the form that needs `bytes` and `write_bytes` — a program that
+# constructs a binary image in memory and puts it on the disk itself (docs/01 § 19).
+function CompileToPath($compiler, $src, $tag) {
+    $exe = Join-Path $work "$tag.exe"
+    $err = Join-Path $work "$tag.err"
+    if (Test-Path $exe) { Remove-Item $exe }
+    $p = Start-Process $compiler -ArgumentList ('"' + $src + '" "' + $exe + '"') -RedirectStandardOutput (Join-Path $work "$tag.stdout") -RedirectStandardError $err -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    return $exe
+}
+
+function SameBytes($a, $b) {    $x = [IO.File]::ReadAllBytes($a); $y = [IO.File]::ReadAllBytes($b)
     if ($x.Length -ne $y.Length) { return $false }
     for ($i = 0; $i -lt $x.Length; $i++) { if ($x[$i] -ne $y[$i]) { return $false } }
     return $true
@@ -87,6 +98,17 @@ Say ($l1 -gt 4096 -and (SameBytes $s1 $s2)) "fixpoint: stage1 == stage2, $l1 B b
 #     lowered differently.
 $p1 = CompileByPath $s1 $own 'stage1-path'
 Say ($l1 -gt 4096 -and (SameBytes $p1 $s1)) ("driver form: karatn src.krt wrote $((Get-Item $p1).Length) B, the same as the pipe")
+
+# 2d. The driver form with no shell in it at all: `karatn src.krt out.exe`, where the compiler
+#     opens the output itself. That path did not exist until the language had a mutable byte
+#     buffer, because an image is 200 KB of binary and every type Karat had was either a text
+#     string (measured with `strlen`, so it stops at the first NUL) or an `[i64]` (eight bytes per
+#     byte). Three routines and five builtins later, the compiler writes its own file
+#     (docs/01 § 19, 12 § 8.11).
+$p2 = CompileToPath $s1 $own 'stage1-wrote'
+Say ($l1 -gt 4096 -and (Test-Path $p2) -and (SameBytes $p2 $s1)) ("self-written image: karatn src.krt out.exe wrote $((Get-Item $p2).Length) B, byte for byte")
+$p3 = CompileToPath $p2 $own 'stage2-wrote'
+Say ($l1 -gt 4096 -and (Test-Path $p3) -and (SameBytes $p3 $s1)) ("and again: the compiler that wrote that image writes the same one ($((Get-Item $p3).Length) B)")
 
 # 3. The same compiler through the other backend. `karat build` lowers the same source to C and
 #    calls `cc`; if the compiler's own codegen leaked into the bytes it writes, the two builds of

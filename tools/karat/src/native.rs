@@ -476,12 +476,20 @@ fn builtin_ty(name: &str) -> Option<Ty> {
     match name {
         "len" | "byte_at" => Some(Ty::Int),
         "read_file" => Some(Ty::Str),
+        "read_bytes" => Some(Ty::Arr),
         "write_file" => Some(Ty::Int),
         "read_stdin" => Some(Ty::Str),
         "arg" => Some(Ty::Str),
         "substr" => Some(Ty::Str),
         "zeros" => Some(Ty::Arr),
         "write_byte" => Some(Ty::Unit),
+        // A byte buffer is a third kind of object here, not a fourth kind of value: it is
+        // `[i64 count][bytes]` like a string and an array, so `len` and `byte_at` already mean
+        // what they mean for both (`docs/01 § 19`). Only allocation, the store and the file
+        // write need code of their own.
+        "bytes" => Some(Ty::Arr),
+        "set_byte" => Some(Ty::Unit),
+        "write_bytes" => Some(Ty::Int),
         _ => None,
     }
 }
@@ -579,6 +587,9 @@ struct Usage {
     arg: bool,
     index: bool,
     substr: bool,
+    bytes_new: bool,
+    set_byte: bool,
+    write_bytes: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -872,6 +883,21 @@ impl<'a> Gen<'a> {
                 self.call_rt("rt_read_file");
                 Ok(Ty::Str)
             }
+            "read_bytes" => {
+                // The same object `rt_read_file` builds — `[i64 count][bytes]` with the count
+                // being what was read — read as a buffer rather than as a string. The count was
+                // never `strlen` here, so nothing is lost by taking the other name for it; the
+                // type is what changes, and with it the callers that may touch it.
+                let Some(p) = args.first() else {
+                    return Err(Refused::new("`read_bytes` with no path"));
+                };
+                self.expr(p)?;
+                self.em.mov_rr(RCX, RAX);
+                self.used.read = true;
+                self.used.str = true;
+                self.call_rt("rt_read_file");
+                Ok(Ty::Arr)
+            }
             "write_file" => {
                 let (Some(p), Some(t)) = (args.first(), args.get(1)) else {
                     return Err(Refused::new("`write_file` needs a path and a string"));
@@ -903,6 +929,71 @@ impl<'a> Gen<'a> {
                 self.used.zeros = true;
                 self.call_rt("rt_zeros");
                 Ok(Ty::Arr)
+            }
+            "bytes" => {
+                let Some(n) = args.first() else {
+                    return Err(Refused::new("`bytes` with no length"));
+                };
+                self.expr(n)?;
+                self.em.mov_rr(RCX, RAX);
+                self.used.bytes_new = true;
+                self.call_rt("rt_bytes_new");
+                Ok(Ty::Arr)
+            }
+            "set_byte" => {
+                // `set_byte(b, i, v)`: the store half of `byte_at`, with the same bounds rule as
+                // `a[i] = v` — an index outside the buffer is `E-0700` and status 70, not a
+                // silent write into the page after it.
+                let (Some(b), Some(i), Some(v)) = (args.first(), args.get(1), args.get(2)) else {
+                    return Err(Refused::new("`set_byte` needs a buffer, an index and a value"));
+                };
+                self.expr(b)?;
+                let buf = self.st.temp();
+                self.em.store(RAX, disp(buf));
+                self.expr(i)?;
+                let idx = self.st.temp();
+                self.em.store(RAX, disp(idx));
+                self.expr(v)?;
+                self.em.mov_rr(R8, RAX);
+                self.em.load(RDX, disp(idx));
+                self.em.load(RCX, disp(buf));
+                self.st.drop_temp(idx);
+                self.st.drop_temp(buf);
+                self.used.set_byte = true;
+                self.call_rt("rt_set_byte");
+                Ok(Ty::Unit)
+            }
+            "write_bytes" => {
+                // `write_bytes(path, b, n)`: the first `n` bytes of the buffer. `n` is clamped to
+                // `len(b)` inside the runtime, because an image is usually shorter than the space
+                // reserved for it and asking for more than the buffer holds is not an error to
+                // the caller — it is the count that got written.
+                let (Some(p), Some(b)) = (args.first(), args.get(1)) else {
+                    return Err(Refused::new("`write_bytes` needs a path and a buffer"));
+                };
+                self.expr(p)?;
+                let path = self.st.temp();
+                self.em.store(RAX, disp(path));
+                self.expr(b)?;
+                let buf = self.st.temp();
+                self.em.store(RAX, disp(buf));
+                match args.get(2) {
+                    Some(n) => {
+                        self.expr(n)?;
+                        self.em.mov_rr(R8, RAX);
+                    }
+                    None => {
+                        self.em.load(R8, disp(buf));
+                        self.em.mov_r_indirect(R8, R8);
+                    }
+                }
+                self.em.load(RDX, disp(buf));
+                self.em.load(RCX, disp(path));
+                self.st.drop_temp(buf);
+                self.st.drop_temp(path);
+                self.used.write_bytes = true;
+                self.call_rt("rt_write_bytes");
+                Ok(Ty::Int)
             }
             "arg" => {
                 let Some(i) = args.first() else {
@@ -1448,7 +1539,9 @@ impl<'a> Gen<'a> {
             return Err(Refused::new(format!("the method `{}`", f.name)));
         }
         for (p, t) in f.params.iter().zip(f.param_types.iter()) {
-            if t != "i64" && t != "bool" && t != "usize" && t != "u64" && t != "str" && t != "[i64]" {
+            if t != "i64" && t != "bool" && t != "usize" && t != "u64" && t != "str" && t != "[i64]"
+                && t != "bytes"
+            {
                 return Err(Refused::new(format!("the parameter type `{t}` of `{p}`")));
             }
         }
@@ -1466,6 +1559,11 @@ impl<'a> Gen<'a> {
                 Some("bool") => Ty::Bool,
                 Some("str") => Ty::Str,
                 Some("[i64]") => Ty::Arr,
+                // A `bytes` parameter is a pointer to `[i64 count][bytes]`, which is the same
+                // one word as an array and the same object `len` already reads: the type is
+                // accepted here so a function that fills a buffer can be written in this subset
+                // at all (`docs/01 § 19`).
+                Some("bytes") => Ty::Arr,
                 _ => Ty::Int,
             };
             let slot = self.st.slot(p, ty);
@@ -1839,6 +1937,149 @@ impl<'a> Gen<'a> {
         self.em.ret();
         }
 
+        if self.used.bytes_new {
+            // `rt_bytes_new(rcx = n)` → a buffer of `n` bytes, laid out as every other object
+            // here: `[i64 count][bytes]`, the pointer aimed at the count. `VirtualAlloc` hands
+            // back zeroed pages, so the body is already `n` zero bytes and there is no memset
+            // (`docs/01 § 19`).
+            self.em.label("rt_bytes_new");
+            self.em.push_rbp();
+            self.em.mov_rr(RBP, RSP);
+            self.em.align_stack();
+            self.em.sub_rsp();
+            let at = self.em.code.len() - 4;
+            self.em.code[at..at + 4].copy_from_slice(&64i32.to_le_bytes());
+            self.em.store(RCX, -8); // n, kept for the header
+            // A negative length is zero bytes, not a wild allocation.
+            self.em.xor_rr(RAX, RAX);
+            self.em.cmp_rr(RCX, RAX);
+            let ok = self.next("bn_ok");
+            let have = self.next("bn_have");
+            self.em.jcc(CC_GE, &ok);
+            self.em.store_imm(-8, 0);
+            self.em.label(&ok);
+            self.em.xor_rr(RCX, RCX);
+            self.em.load(RDX, -8);
+            // The size goes in `rdx` because that is the register `VirtualAlloc` reads; computing
+            // it in `rax` and forgetting to move it asked for a zero-byte reservation, which
+            // fails, which is why `bytes(0)` was the case that found this (`docs/01 § 19`).
+            self.em.add_imm8(RDX, 16);
+            self.em.mov_ri64(R8, 0x3000);
+            self.em.mov_ri64(R9, 4);
+            self.em.call_import("VirtualAlloc");
+            self.em.test(RAX);
+            self.em.jcc(CC_NE, &have);
+            // No memory: the program cannot continue, and a buffer of length 0 would make it
+            // carry on writing into nothing. Say so and stop, as `rt_read_file` does.
+            self.em.mov_ri32(RCX, 1);
+            self.em.call_import("ExitProcess");
+            self.em.label(&have);
+            self.em.load(RCX, -8);
+            self.em.mov_disp8_r(RAX, 0, RCX); // [obj] = n
+            self.em.leave();
+            self.em.ret();
+        }
+
+        if self.used.set_byte {
+            // `rt_set_byte(rcx = buffer, rdx = index, r8 = value)`: the store half of `byte_at`,
+            // with the bounds rule of `a[i] = v` — `E-0700` and status 70 off the end, so a
+            // compiler that computes an offset wrong stops instead of corrupting its image.
+            self.em.label("rt_set_byte");
+            self.em.mov_r_indirect(R9, RCX); // [buf] = length
+            self.em.test(RDX);
+            let sok = self.next("sb_ok");
+            let sin = self.next("sb_in");
+            self.em.jcc(CC_GE, &sok);
+            self.em.mov_rr(RCX, RDX);
+            self.em.mov_rr(RDX, R9);
+            self.em.jmp("err_bounds");
+            self.em.label(&sok);
+            self.em.cmp_rr(RDX, R9);
+            self.em.jcc(CC_L, &sin);
+            self.em.mov_rr(RCX, RDX);
+            self.em.mov_rr(RDX, R9);
+            self.em.jmp("err_bounds");
+            self.em.label(&sin);
+            // One byte, not a word: `add rcx, rdx; mov byte [rcx+8], r8b`.
+            self.em.add_rr(RCX, RDX);
+            self.em.raw(&[0x44, 0x88, 0x41, 0x08]); // mov [rcx+8], r8b
+            self.em.xor_rr(RAX, RAX);
+            self.em.ret();
+        }
+
+        if self.used.write_bytes {
+            // `rt_write_bytes(rcx = path, rdx = buffer, r8 = n)` → the count written, or 0 when
+            // the path cannot be created. `n` is clamped to `[buf]`: the caller knows how long
+            // the image is, the buffer knows how much room there was, and asking for more than
+            // it holds is answered with what is there rather than an error.
+            self.em.label("rt_write_bytes");
+            self.em.push_rbp();
+            self.em.mov_rr(RBP, RSP);
+            self.em.align_stack();
+            self.em.sub_rsp();
+            let at = self.em.code.len() - 4;
+            self.em.code[at..at + 4].copy_from_slice(&112i32.to_le_bytes());
+            self.em.store(RCX, -8); // path object
+            self.em.store(RDX, -16); // buffer object
+            self.em.store(R8, -24); // n
+            self.em.mov_r_indirect(R9, RDX); // [buf]
+            self.em.xor_rr(RAX, RAX);
+            self.em.cmp_rr(R8, RAX);
+            let nok = self.next("wb_nok");
+            let clamp_hi = self.next("wb_clamp");
+            let ready = self.next("wb_ready");
+            self.em.jcc(CC_GE, &nok);
+            self.em.store_imm(-24, 0);
+            self.em.jmp(&ready);
+            self.em.label(&nok);
+            self.em.cmp_rr(R8, R9);
+            self.em.jcc(CC_LE, &ready);
+            self.em.label(&clamp_hi);
+            self.em.store(R9, -24);
+            self.em.label(&ready);
+            // CreateFileA(path + 8, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, NORMAL, NULL)
+            self.em.load(RCX, -8);
+            self.em.add_imm8(RCX, 8);
+            self.em.mov_ri64(RDX, 0x4000_0000);
+            self.em.xor_rr(R8, R8);
+            self.em.xor_rr(R9, R9);
+            self.em.store_rsp_imm(32, 2);
+            self.em.store_rsp_imm(40, 0x80);
+            self.em.store_rsp_imm(48, 0);
+            self.em.call_import("CreateFileA");
+            self.em.cmp_imm8(RAX, -1);
+            let zero = self.next("wb_zero");
+            let have = self.next("wb_have");
+            self.em.jcc(CC_NE, &have);
+            self.em.jmp(&zero);
+            self.em.label(&have);
+            self.em.store(RAX, -32); // handle
+            // WriteFile(handle, buf + 8, n, &written, NULL)
+            self.em.mov_rr(RCX, RAX);
+            self.em.load(RDX, -16);
+            self.em.add_imm8(RDX, 8);
+            self.em.load(R8, -24);
+            self.em.lea_rbp(R9, -40);
+            self.em.store_rsp_imm(32, 0);
+            self.em.call_import("WriteFile");
+            self.em.test(RAX);
+            let wrote = self.next("wb_wrote");
+            self.em.jcc(CC_NE, &wrote);
+            self.em.jmp(&zero);
+            self.em.label(&wrote);
+            self.em.load(RCX, -32);
+            self.em.call_import("CloseHandle");
+            self.em.load(RAX, -40);
+            self.em.leave();
+            self.em.ret();
+            self.em.label(&zero);
+            self.em.load(RCX, -32);
+            self.em.call_import("CloseHandle");
+            self.em.xor_rr(RAX, RAX);
+            self.em.leave();
+            self.em.ret();
+        }
+
         if self.used.read_stdin {
             // `rt_read_stdin()` → a string object holding every byte on stdin. One megabyte is
             // the working ceiling and a short read is the length: a compiler that reads its own
@@ -2146,7 +2387,9 @@ impl<'a> Gen<'a> {
         self.em.ret();
         }
 
-        if self.used.index {
+        // `set_byte` needs the trap too, and only the trap: it indexes a byte, not a word, so it
+        // has its own routine below and shares `err_bounds` with `a[i]` (`docs/01 § 19`).
+        if self.used.index || self.used.set_byte {
         self.em.label("rt_index");
         self.em.mov_r_indirect(R8, RCX);
         self.em.test(RDX);
