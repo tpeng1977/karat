@@ -27,9 +27,14 @@
 const SYM: i64 = 16;          // symbol table: count at SYM, entries from SYM + 8
 const SF: i64 = 3088;         // struct table
 const FD: i64 = 3344;         // field table
-const FN: i64 = 4368;         // function table
-const CN: i64 = 5392;         // const table
-const NS: i64 = 5776;         // words in S
+const FN: i64 = 4368;         // function table, five words each: name, return type, owner, file
+const CN: i64 = 5648;         // const table
+const FT: i64 = 6240;         // first line of each input file, one word per file
+const NFILES: i64 = 16;       // how many files one unit may hold
+const NS: i64 = 6256;         // words in S
+const S_SPECW: i64 = 17;      // the width a format slot asked for (`12 § 8.18`)
+const S_SPECA: i64 = 18;      // its alignment
+const S_SPECP: i64 = 19;      // its precision, -1 for none
 
 // token kinds
 const K_ID: i64 = 1;
@@ -56,6 +61,9 @@ const ND_UN: i64 = 13;
 const ND_BIN: i64 = 14;
 const ND_METHOD: i64 = 15;
 const ND_FLIST: i64 = 16;
+const ND_IF: i64 = 17;
+const ND_MATCH: i64 = 18;
+const ND_ARM: i64 = 19;
 
 // types
 const TY_I64: i64 = 1;
@@ -71,6 +79,11 @@ const TY_UNK: i64 = 6;
 const TY_BYTES: i64 = 7;
 const TY_STRUCT: i64 = 1000;
 const TY_ARR: i64 = 2000;
+// `&T` and `&mut T` are one type here: a pointer in C, and the difference between them is a
+// promise the checker keeps, not something the backend has to say. It sits above `TY_ARR`
+// so that every `>= TY_STRUCT` test keeps meaning "an aggregate of known layout", and
+// `ty_c` asks about it first (`12 § 8.14`).
+const TY_REF: i64 = 3000;
 
 // state slots
 const S_LINE: i64 = 1;
@@ -87,6 +100,10 @@ const S_RET: i64 = 11;
 const S_IMPL: i64 = 12;
 const S_NARG: i64 = 13;
 const S_UID: i64 = 14;
+// How many files this unit was built from. A crate is more than one file — `main` plus the
+// path dependencies its manifest names — and the last free slot in the counter block is
+// exactly what the diagnostics need to say which of them a line came from.
+const S_NFILE: i64 = 15;
 
 // ---- bytes -----------------------------------------------------------------------------
 
@@ -168,10 +185,10 @@ fn push_tok(T: [i64], S: [i64], kind: i64, from: i64, to: i64) {
     // that was lexed one-quarter short and then parsed off the end of the table: a
     // trap in place of a diagnostic. `bootstrap/karatn`'s own source is 32,660 tokens,
     // so the cap was the reason `karatc` could not read the other compiler at all.
-    // 65,536 is twice the largest file in this repository, and past it the answer is a
+    // 196,608 is four times the largest crate in this repository, and past it the answer is a
     // sentence and status 65, not a truncated unit.
-    if i >= 65536 {
-        eprintln!("karatc: more than 65,536 tokens in one file");
+    if i >= 196608 {
+        eprintln!("karatc: more than 196,608 tokens in this unit");
         exit(65);
     }
     T[i * 4] = kind;
@@ -385,10 +402,42 @@ fn eat_p(src: str, T: [i64], S: [i64], p: str) -> bool {
     false
 }
 
+/// Which input file a line of the unit came from. The files were read in argument order and
+/// their text was concatenated, so the answer is the last file whose first line is at or
+/// above this line — and its name is `arg(k)`, which costs nothing to ask for.
+fn line_file(S: [i64], line: i64) -> i64 {
+    let n = S[S_NFILE];
+    let mut k = n - 1;
+    if k < 0 {
+        return 0;
+    }
+    while k > 0
+        invariant { 0 <= k && k < n }
+        decreases { k }
+    {
+        if line >= S[FT + k] {
+            break;
+        }
+        k -= 1;
+    }
+    k
+}
+
+/// The line number as a reader of that one file would count it.
+fn line_in(S: [i64], line: i64) -> i64 {
+    line - S[FT + line_file(S, line)]
+}
+
 fn fail(src: str, T: [i64], S: [i64], msg: str) {
     let i = S[S_TOK];
     S[S_NERR] += 1;
-    eprintln!("karatc: line {}: {} (at `{}`)", tk_line(T, i), msg, tk_text(src, T, i));
+    eprintln!(
+        "karatc: {}: line {}: {} (at `{}`)",
+        arg(line_file(S, tk_line(T, i))),
+        line_in(S, tk_line(T, i)),
+        msg,
+        tk_text(src, T, i)
+    );
     // A parser that keeps going after the first error fills every table it
     // owns with nodes for tokens it cannot place, and then indexes past the
     // end of one — a trap, not a diagnostic. Twenty-five errors is enough to
@@ -420,8 +469,9 @@ fn unknown(src: str, T: [i64], S: [i64]) {
     let i = S[S_TOK];
     S[S_NERR] += 1;
     eprintln!(
-        "karatc: line {}: `{}` is not in the subset karatc compiles",
-        tk_line(T, i),
+        "karatc: {}: line {}: `{}` is not in the subset karatc compiles",
+        arg(line_file(S, tk_line(T, i))),
+        line_in(S, tk_line(T, i)),
         tk_text(src, T, i)
     );
 }
@@ -459,10 +509,10 @@ fn node(N: [i64], S: [i64], kind: i64, a: i64, b: i64, c: i64) -> i64 {
     // Returning 0 here used to keep the parser running on a node that does not
     // exist: the two `let`s at the end of `bootstrap/karatn`'s source came out
     // "cannot type this", because their initialisers were built from the empty
-    // node this function had handed back. 131,072 is four times what this
-    // repository's largest file needs, and the overflow is a sentence now.
-    if i >= 131072 {
-        eprintln!("karatc: more than 131,072 nodes in one file");
+    // node this function had handed back. 393,216 is four times what this
+    // repository's largest crate needs, and the overflow is a sentence now.
+    if i >= 393216 {
+        eprintln!("karatc: more than 393,216 nodes in this unit");
         exit(65);
     }
     N[i * 4] = kind;
@@ -540,8 +590,42 @@ fn elem_of(ty: i64) -> i64 {
     TY_UNK
 }
 
+/// The C type a cast goes through: `u8` is `uint8_t`, so `300 as u8` is 44 and not 300. When
+/// the token is not one the compiler knows by width, the type itself decides. A cast with no
+/// token — this compiler writes none — falls back to `ty_c`.
+fn ty_narrow(src: str, T: [i64], S: [i64], tok: i64, ty: i64) {
+    if tok <= 0 {
+        ty_c(src, S, ty);
+        return;
+    }
+    let from = tk_s(T, tok);
+    let to = tk_e(T, tok);
+    if eq_range(src, from, to, "u8") {
+         print!("uint8_t");
+    } else if eq_range(src, from, to, "u16") {
+         print!("uint16_t");
+    } else if eq_range(src, from, to, "u32") {
+         print!("uint32_t");
+    } else if eq_range(src, from, to, "u64") || eq_range(src, from, to, "usize") {
+         print!("uint64_t");
+    } else if eq_range(src, from, to, "i8") {
+         print!("int8_t");
+    } else if eq_range(src, from, to, "i16") {
+         print!("int16_t");
+    } else if eq_range(src, from, to, "i32") {
+         print!("int32_t");
+    } else {
+        ty_c(src, S, ty);
+    }
+}
+
 fn ty_c(src: str, S: [i64], ty: i64) {
-    if ty == TY_I64 {
+    if ty >= TY_REF {
+        // `&T` is `T*`. A reference to a reference has no writer in this language, so one
+        // `*` per level is all this needs to say.
+        ty_c(src, S, ty - TY_REF);
+         print!("*");
+    } else if ty == TY_I64 {
          print!("int64_t");
     } else if ty == TY_F64 {
          print!("double");
@@ -558,13 +642,26 @@ fn ty_c(src: str, S: [i64], ty: i64) {
     } else if ty >= TY_STRUCT {
         let k = ty - TY_STRUCT;
          print!("struct S_");
+        print_pfx(S, S[SF + k * 4 + 3]);
          print!("{}", substr(src, S[SF + k * 4], S[SF + k * 4 + 1]));
     } else {
          print!("int64_t");
     }
 }
 
-fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {
+fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {    if is_pat(src, T, S, "&") {
+        // `&T`, `&mut T`, `&'a T` — the mutability is the checker's business and the
+        // lifetime is erased here, so all three are `TY_REF` over the same inner type.
+        adv(S);
+        if is_id(src, T, S, "mut") {
+            adv(S);
+        }
+        if is_pat(src, T, S, "'") {
+            adv(S);
+            adv(S);
+        }
+        return TY_REF + parse_ty(src, T, S);
+    }
     if is_pat(src, T, S, "[") {
         adv(S);
         let inner = parse_ty(src, T, S);
@@ -646,8 +743,26 @@ fn fn_index(src: str, S: [i64], name: str) -> i64 {
         invariant { 0 <= k && k <= n }
         decreases { n - k }
     {
-        let base = FN + k * 4;
+        let base = FN + k * 5;
         if eq_range(src, S[base], S[base + 1], name) {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+/// The same search with the type it was declared on: `Vec3::zero` and `Rng::zero` are two
+/// functions with one name, and a static call must reach the one its path named.
+fn fn_index_owned(src: str, S: [i64], name: str, owner: i64) -> i64 {
+    let n = S[S_NFN];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        let base = FN + k * 5;
+        if S[base + 3] == owner && eq_range(src, S[base], S[base + 1], name) {
             return k;
         }
         k += 1;
@@ -786,9 +901,10 @@ fn pass_decls(src: str, T: [i64], S: [i64]) {
             S[SF + idx * 4] = tk_s(T, name);
             S[SF + idx * 4 + 1] = tk_e(T, name);
             S[SF + idx * 4 + 2] = -1;
-            S[SF + idx * 4 + 3] = 0;
+            S[SF + idx * 4 + 3] = line_file(S, tk_line(T, name));
             nl(S);
              print!("struct S_");
+            print_pfx(S, line_file(S, tk_line(T, name)));
              print!("{}", tk_text(src, T, name));
              print_char(32); print_char(123);
             expect_p(src, T, S, "{");
@@ -800,6 +916,15 @@ fn pass_decls(src: str, T: [i64], S: [i64]) {
                     adv(S);
                     skip_to(src, T, S, "]");
                     adv(S);
+                }
+                // `pub x: f64` — the visibility is a modifier, not the field's name. Read
+                // literally it became a field called `pub`, and the `:` it then expected sat
+                // one token further right than the one on the line.
+                if is_id(src, T, S, "pub") {
+                    adv(S);
+                    if is_pat(src, T, S, "(") {
+                        skip_block(src, T, S);
+                    }
                 }
                 let f = expect_id(src, T, S);
                 expect_p(src, T, S, ":");
@@ -882,7 +1007,7 @@ fn scan_head(src: str, T: [i64], S: [i64]) {
 }
 
 /// `(<params>)` with `self` first when the function is a method.
-fn print_params(src: str, T: [i64], S: [i64], owner: i64) {
+fn print_params(src: str, T: [i64], S: [i64], owner: i64, decl: i64) {
     expect_p(src, T, S, "(");
     let mut first = true;
     if owner >= 0 {
@@ -909,6 +1034,12 @@ fn print_params(src: str, T: [i64], S: [i64], owner: i64) {
             let p = expect_id(src, T, S);
             expect_p(src, T, S, ":");
             let ty = parse_ty(src, T, S);
+            // A parameter is a name in the body, and its type is what decides whether
+            // `p.x` is `p.x` or `p->x`. Until this line the symbol table began at the
+            // first `let`, so every parameter was `TY_UNK` (`12 § 8.14`).
+            if decl != 0 {
+                declare(src, T, S, p, ty);
+            }
             if !first {
                  print!(", ");
             }
@@ -927,13 +1058,27 @@ fn print_params(src: str, T: [i64], S: [i64], owner: i64) {
     expect_p(src, T, S, ")");
 }
 
-fn print_mangled_name(src: str, T: [i64], S: [i64], owner: i64, name: i64) {
+/// The prefix a name written in file `k` carries in the C this compiler writes. A unit is one
+/// namespace of C, and two crates are allowed to have a `pad_left` each; the root file keeps
+/// the bare name, so a one-file unit — every build of this repository's own compilers — emits
+/// exactly the bytes it emitted before this (`12 § 8.13`).
+fn print_pfx(S: [i64], file: i64) {
+    if file < S[S_NFILE] - 1 {
+         print!("f");
+         print!("{}", file);
+         print!("_");
+    }
+}
+
+fn print_mangled_name(src: str, T: [i64], S: [i64], owner: i64, name: i64, file: i64) {
     if owner >= 0 {
          print!("m_S_");
+        print_pfx(S, S[SF + owner * 4 + 3]);
          print!("{}", substr(src, S[SF + owner * 4], S[SF + owner * 4 + 1]));
          print!("_");
     } else {
          print!("fn_");
+        print_pfx(S, file);
     }
      print!("{}", tk_text(src, T, name));
 }
@@ -982,17 +1127,21 @@ fn pass_protos(src: str, T: [i64], S: [i64]) {
              print!("static ");
             ty_c(src, S, rty);
              print!(" ");
-            print_mangled_name(src, T, S, owner, name);
+            print_mangled_name(src, T, S, owner, name, line_file(S, tk_line(T, name)));
              print!("(");
             S[S_TOK] = name + 1;
-            print_params(src, T, S, owner);
+            print_params(src, T, S, owner, 0);
              print!(");");
             let fi = S[S_NFN];
             S[S_NFN] = fi + 1;
-            S[FN + fi * 4] = tk_s(T, name);
-            S[FN + fi * 4 + 1] = tk_e(T, name);
-            S[FN + fi * 4 + 2] = rty;
-            S[FN + fi * 4 + 3] = owner;
+            S[FN + fi * 5] = tk_s(T, name);
+            S[FN + fi * 5 + 1] = tk_e(T, name);
+            S[FN + fi * 5 + 2] = rty;
+            S[FN + fi * 5 + 3] = owner;
+            // The file a function was written in, because a unit has one C namespace and two
+            // crates may both call a function pad_left. The root file keeps the bare name, so
+            // a one-file unit emits what it always emitted (12 § 8.13).
+            S[FN + fi * 5 + 4] = line_file(S, tk_line(T, name));
             skip_fn_head(src, T, S);
             skip_block(src, T, S);
         } else {
@@ -1073,11 +1222,16 @@ fn unary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
         return node(N, S, ND_UN, op, x, 0);
     }
     if is_pat(src, T, S, "&") {
+        // An address-of, because a `&T` parameter is a pointer on the other side. The
+        // reference used to be dropped here, which was invisible while every parameter was
+        // by value and a type error the moment one was not (`12 § 8.14`).
+        let op = S[S_TOK];
         adv(S);
         if is_id(src, T, S, "mut") {
             adv(S);
         }
-        return unary(N, src, T, S, A);
+        let x = unary(N, src, T, S, A);
+        return node(N, S, ND_UN, op, x, 0);
     }
     postfix(N, src, T, S, A, primary(N, src, T, S, A))
 }
@@ -1085,6 +1239,81 @@ fn unary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
 fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
     let i = S[S_TOK];
     let k = tk_k(T, i);
+    // `if c { a } else { b }` in value position is C's `c ? a : b`. Both arms have to be one
+    // expression each — a block with statements in it is refused by name rather than emitted
+    // as something that is not the program (`12 § 8.16`).
+    if is_id(src, T, S, "if") {
+        adv(S);
+        let cond = expr(N, src, T, S, A);
+        expect_p(src, T, S, "{");
+        let a = expr(N, src, T, S, A);
+        expect_p(src, T, S, "}");
+        if !is_id(src, T, S, "else") {
+            fail(src, T, S, "an `if` used as a value needs `else`");
+        }
+        adv(S);
+        if is_id(src, T, S, "if") {
+            let b = primary(N, src, T, S, A);
+            return node(N, S, ND_IF, cond, a, b);
+        }
+        expect_p(src, T, S, "{");
+        let b = expr(N, src, T, S, A);
+        expect_p(src, T, S, "}");
+        return node(N, S, ND_IF, cond, a, b);
+    }
+    // `match x { 0 => {a} 1 => {b} _ => {c} }` in value position is the ternary chain C has
+    // no syntax for and no need of: `x == 0 ? a : x == 1 ? b : c`. An arm is one expression,
+    // a `_` arm is the default, and a `match` without one is refused rather than given a
+    // value that was never written down (`12 § 8.16`).
+    if is_id(src, T, S, "match") {
+        adv(S);
+        let scrut = expr(N, src, T, S, A);
+        expect_p(src, T, S, "{");
+        let mut head = 0;
+        let mut last = 0;
+        let mut has_default = false;
+        while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+            invariant { 0 <= S[S_TOK] }
+            decreases { 262144 - S[S_TOK] }
+        {
+            let mut pat = -1;
+            if is_id(src, T, S, "_") {
+                adv(S);
+                has_default = true;
+            } else {
+                pat = S[S_TOK];
+                adv(S);
+            }
+            expect_p(src, T, S, "=>");
+            let mut v = 0;
+            if is_pat(src, T, S, "{") {
+                adv(S);
+                v = expr(N, src, T, S, A);
+                expect_p(src, T, S, "}");
+            } else {
+                v = expr(N, src, T, S, A);
+            }
+            let a = node(N, S, ND_ARM, pat, v, 0);
+            if last == 0 {
+                head = a;
+                last = a;
+            } else {
+                // Arms are kept in source order, so a chain can be walked forwards: the
+                // alternative is to build the list backwards and reverse the emitted
+                // conditionals, which reads like a mistake even when it is right.
+                N[last * 4 + 3] = a;
+                last = a;
+            }
+            if !eat_p(src, T, S, ",") {
+                // arms are separated by whitespace as well as by commas
+            }
+        }
+        expect_p(src, T, S, "}");
+        if !has_default {
+            fail(src, T, S, "a `match` used as a value needs a `_` arm");
+        }
+        return node(N, S, ND_MATCH, scrut, head, 0);
+    }
     if k == K_INT {
         adv(S);
         return node(N, S, ND_INT, i, 0, 0);
@@ -1142,6 +1371,22 @@ fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
         let ex = tk_e(T, i);
         let sty = struct_index(src, S, substr(src, sx, ex));
         adv(S);
+        // `Type::name(...)`: a function written on a type, called without a receiver. The
+        // two names go into `a` and the type they belong to into `c` — `c == -1` when the
+        // path names something this compiler has no type for, which is an enum today.
+        if is_pat(src, T, S, "::") {
+            adv(S);
+            let m = expect_id(src, T, S);
+            if is_pat(src, T, S, "(") {
+                adv(S);
+                let args = call_args(N, src, T, S, A, m);
+                if sty == TY_UNK {
+                    return node(N, S, ND_CALL, m, args, -1);
+                }
+                return node(N, S, ND_CALL, m, args, sty - TY_STRUCT + 1);
+            }
+            return node(N, S, ND_CALL, m, 0, -1);
+        }
         if sty != TY_UNK && is_pat(src, T, S, "{") {
             adv(S);
             let mut head = 0;
@@ -1150,8 +1395,17 @@ fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
                 decreases { 262144 - S[S_TOK] }
             {
                 let f = expect_id(src, T, S);
-                expect_p(src, T, S, ":");
-                let v = expr(N, src, T, S, A);
+                // `Vec3 { x, y, z }` is the shorthand for `Vec3 { x: x, y: y, z: z }`, and
+                // it is how every constructor in this repository is written. Written as a
+                // statement and not as `let v = if ..`, because an `if` used as a value is
+                // outside the subset `bootstrap/karatn` compiles, and this file has to be
+                // inside it (`12 § 8.11`).
+                let mut v = 0;
+                if eat_p(src, T, S, ":") {
+                    v = expr(N, src, T, S, A);
+                } else {
+                    v = node(N, S, ND_PATH, f, 0, 0);
+                }
                 head = node(N, S, ND_FLIST, f, v, head);
                 if !eat_p(src, T, S, ",") {
                     break;
@@ -1218,8 +1472,11 @@ fn postfix(N: [i64], src: str, T: [i64], S: [i64], A: [i64], base: i64) -> i64 {
             b = node(N, S, ND_INDEX, b, idx, 0);
         } else if is_id(src, T, S, "as") {
             adv(S);
+            // The token as well as the type: `300 as u8` is 44 because the emitted C casts
+            // through `uint8_t`, and by then the type is just `TY_I64` (`12 § 8.18`).
+            let wt = S[S_TOK];
             let ty = parse_ty(src, T, S);
-            b = node(N, S, ND_CAST, b, ty, 0);
+            b = node(N, S, ND_CAST, b, ty, wt);
         } else {
             return b;
         }
@@ -1303,6 +1560,21 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
     if k == ND_CAST {
         return nd_b(N, n);
     }
+    if k == ND_IF {
+        let t = ty_of(N, src, T, S, nd_b(N, n));
+        if t != TY_UNK {
+            return t;
+        }
+        return ty_of(N, src, T, S, nd_c(N, n));
+    }
+    if k == ND_MATCH {
+        // Every arm of an accepted `match` has the same type, so the first one answers.
+        let arm = nd_b(N, n);
+        if arm != 0 {
+            return ty_of(N, src, T, S, nd_b(N, arm));
+        }
+        return TY_UNK;
+    }
     if k == ND_UN {
         let op = nd_a(N, n);
         if eq_range(src, tk_s(T, op), tk_e(T, op), "!") {
@@ -1337,6 +1609,8 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         if eq_range(src, ms, me, "to_string") || eq_range(src, ms, me, "trim")
             || eq_range(src, ms, me, "to_upper") || eq_range(src, ms, me, "to_lower")
             || eq_range(src, ms, me, "repeat")
+            || eq_range(src, ms, me, "join")
+            || eq_range(src, ms, me, "to_fixed")
         {
             return TY_STR;
         }
@@ -1345,6 +1619,24 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         }
         if eq_range(src, ms, me, "abs") {
             return rt;
+        }
+        // A method the source declares on a struct the source declares: the return type is
+        // in the table `pass_protos` filled, keyed by the type it was written on. Without
+        // this, `self.length()` was `TY_UNK` and the `let` that held it was refused — in
+        // `vendor/math`, which is the first crate any of this had to read (`12 § 8.14`).
+        if is_struct(rt) || rt >= TY_REF {
+            // A statement, not `let own = if ..`: `karatn` compiles this file and has no
+            // `if` used as a value (`12 § 8.11`).
+            let mut own = rt;
+            if rt >= TY_REF {
+                own = rt - TY_REF;
+            }
+            if is_struct(own) {
+                let fi = fn_index_owned(src, S, substr(src, ms, me), own - TY_STRUCT);
+                if fi >= 0 {
+                    return S[FN + fi * 5 + 2];
+                }
+            }
         }
         return TY_UNK;
     }
@@ -1398,9 +1690,23 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         if eq_range(src, s, e, "zeros") {
             return TY_ARR + TY_I64;
         }
+        // `Vec3::zero()` carries the type it was written on in `c`, because the same name can
+        // be a method of two structs. `c == 0` is a plain call, `c == -1` is a path this
+        // compiler could not resolve to a type it knows (`12 § 8.15`).
+        let owner = nd_c(N, n);
+        if owner > 0 {
+            let fi = fn_index_owned(src, S, substr(src, s, e), owner - 1);
+            if fi >= 0 {
+                return S[FN + fi * 5 + 2];
+            }
+            return TY_UNK;
+        }
+        if owner < 0 {
+            return TY_UNK;
+        }
         let fi = fn_index(src, S, substr(src, s, e));
         if fi >= 0 {
-            return S[FN + fi * 4 + 2];
+            return S[FN + fi * 5 + 2];
         }
         return TY_UNK;
     }
@@ -1416,6 +1722,17 @@ fn emit_bin(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     let lt = ty_of(N, src, T, S, nd_b(N, n));
     let rt = ty_of(N, src, T, S, nd_c(N, n));
     let num = lt != TY_F64 && rt != TY_F64;
+    // `+` on two strings is a concatenation, not an addition. It took a `cc` error in
+    // `vendor/cli`'s `pad_left` to say so: `krt_str_repeat(" ", n) + s` was emitted as
+    // `krt_add(char*, char*)`. The types are already known here, so the test is one line.
+    if (lt == TY_STR || rt == TY_STR) && eq_range(src, s, e, "+") {
+         print!("krt_str_concat(");
+        emit(N, src, T, S, A, nd_b(N, n));
+         print!(", ");
+        emit(N, src, T, S, A, nd_c(N, n));
+         print!(")");
+        return;
+    }
     if num && (eq_range(src, s, e, "+") || eq_range(src, s, e, "-") || eq_range(src, s, e, "*")
         || eq_range(src, s, e, "/") || eq_range(src, s, e, "%"))
     {
@@ -1544,6 +1861,13 @@ fn emit_lvalue(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         if nd_k(N, b) == ND_PATH && eq_range(src, tk_s(T, nd_a(N, b)), tk_e(T, nd_a(N, b)), "self") {
              print!("self->");
              print!("{}", tk_text(src, T, f));
+        } else if ty_of(N, src, T, S, b) >= TY_REF {
+            // `o.x` where `o: &Vec3` is `o->x`: a field of a value it points at, not of the
+            // pointer. Without this the reader is handed `(&v).x`, which C rejects.
+             print!("(");
+            emit(N, src, T, S, A, b);
+             print!(")->");
+             print!("{}", tk_text(src, T, f));
         } else {
              print!("(");
             emit(N, src, T, S, A, b);
@@ -1564,6 +1888,30 @@ fn emit_lvalue(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     } else {
          print!("(*karatc_not_an_lvalue)");
     }
+}
+
+/// One arm of a `match` and the rest of the chain: `x == 0 ? a : (rest)`. A `_` arm is the
+/// end of the chain and carries `pat == -1`.
+fn emit_arm(N: [i64], src: str, T: [i64], S: [i64], A: [i64], scrut: i64, arm: i64) {
+    if arm == 0 {
+        // unreachable for a `match` that was accepted: the parser refuses one without `_`
+         print!("0");
+        return;
+    }
+    let pat = nd_a(N, arm);
+    if pat < 0 {
+        emit(N, src, T, S, A, nd_b(N, arm));
+        return;
+    }
+     print!("((");
+    emit(N, src, T, S, A, scrut);
+     print!(") == (");
+    print_num(src, T, pat);
+     print!(")) ? (");
+    emit(N, src, T, S, A, nd_b(N, arm));
+     print!(") : (");
+    emit_arm(N, src, T, S, A, scrut, nd_c(N, arm));
+     print!(")");
 }
 
 fn emit(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
@@ -1592,20 +1940,46 @@ fn emit(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         emit(N, src, T, S, A, nd_b(N, n));
          print!(")");
     } else if k == ND_CAST {
-         print!("((");
-        ty_c(src, S, nd_b(N, n));
-         print!(")");
-        emit(N, src, T, S, A, nd_a(N, n));
-         print!(")");
+        // `as f64` is the one cast whose result is not an `int64_t`: `sum as f64 / count as
+        // f64` divided two integers until this branch existed, and `{:.2}` printed 91.00
+        // where the interpreter printed 91.89 (`12 § 8.18`).
+        if nd_b(N, n) == TY_F64 {
+             print!("((double)(");
+            emit(N, src, T, S, A, nd_a(N, n));
+             print!("))");
+        } else {
+             print!("((int64_t)(");
+            ty_narrow(src, T, S, nd_c(N, n), nd_b(N, n));
+             print!(")");
+            emit(N, src, T, S, A, nd_a(N, n));
+             print!(")");
+        }
     } else if k == ND_ARRAY {
         emit_array(N, src, T, S, A, n);
     } else if k == ND_STRUCT {
         let t = nd_a(N, n);
          print!("((struct S_");
+        let sk = struct_index(src, S, tk_text(src, T, t));
+        if sk >= TY_STRUCT {
+            print_pfx(S, S[SF + (sk - TY_STRUCT) * 4 + 3]);
+        }
          print!("{}", tk_text(src, T, t));
          print_char(41); print_char(123); print_char(32);
         emit_flist(N, src, T, S, A, nd_b(N, n));
          print_char(32); print_char(125); print_char(41);
+    } else if k == ND_MATCH {
+         print!("(");
+        emit_arm(N, src, T, S, A, nd_a(N, n), nd_b(N, n));
+         print!(")");
+    } else if k == ND_IF {
+        // c ? a : b, parenthesised so it can sit inside any operator.
+         print!("(");
+        emit(N, src, T, S, A, nd_a(N, n));
+         print!(") ? (");
+        emit(N, src, T, S, A, nd_b(N, n));
+         print!(") : (");
+        emit(N, src, T, S, A, nd_c(N, n));
+         print!(")");
     } else if k == ND_METHOD {
         emit_method(N, src, T, S, A, n);
     } else if k == ND_CALL {
@@ -1660,8 +2034,20 @@ fn emit_array(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
      print!("))");
 }
 
+/// A number as text, for the places an emitted call needs a literal argument: the byte count
+/// in a diagnostic, the width and alignment of a format slot (`12 § 8.18`). It used to be
+/// `print!("{}", v)`, which was a slot with no argument — the compiler printed nothing where
+/// it meant to print a number, and `println!("  {RULE}")` in a demo came out as four letters.
 fn print_i64(v: i64) {
-     print!("{}", v);
+    if v < 0 {
+        print_char(45);
+        print_i64(0 - v);
+    } else {
+        if v >= 10 {
+            print_i64(v / 10);
+        }
+        print_char(48 + (v % 10));
+    }
 }
 
 /// The digits of a numeric literal without `_` separators and without a type suffix.
@@ -1839,12 +2225,41 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
          print!(")");
         return;
     }
+    let owner = nd_c(N, n);
+    if owner > 0 {
+        // A static call: no receiver, and the name is the type's.
+         print!("m_S_");
+        let k = owner - 1;
+        print_pfx(S, S[SF + k * 4 + 3]);
+         print!("{}", substr(src, S[SF + k * 4], S[SF + k * 4 + 1]));
+         print!("_");
+         print!("{}", substr(src, s, e));
+         print!("(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if owner < 0 {
+        fail(src, T, S, "a path this compiler has no type for");
+         print!("0");
+        return;
+    }
     if krt_builtin_p(src, T, t) {
          print!("krt_");
+         print!("{}", substr(src, s, e));
     } else {
-         print!("fn_");
+        // The prefix belongs to the function's file, not to the caller's: a call in the root
+        // reaches a `fn_pad_left` written in a dependency (`12 § 8.13`).
+        let fi = fn_index_owned(src, S, substr(src, s, e), -1);
+        if fi >= 0 {
+             print!("fn_");
+            print_pfx(S, S[FN + fi * 5 + 4]);
+             print!("{}", substr(src, s, e));
+        } else {
+             print!("fn_");
+             print!("{}", substr(src, s, e));
+        }
     }
-     print!("{}", substr(src, s, e));
      print!("(");
     emit_list(N, src, T, S, A, head);
      print!(")");
@@ -1854,22 +2269,89 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     let m = nd_a(N, n);
     let recv = nd_b(N, n);
     let args = nd_c(N, n);
-    let rt = ty_of(N, src, T, S, recv);
+    let mut rt = ty_of(N, src, T, S, recv);
+    // A method on a `&T` receiver — `n.scale(2.0)` where `n: &Vec3` — is the same call as on
+    // a value, except that the receiver is already an address and must not be taken again:
+    // `&(n)` would be a `struct S_Vec3**` (`12 § 8.14`).
+    let mut by_ref = false;
+    if rt >= TY_REF {
+        rt = rt - TY_REF;
+        by_ref = true;
+    }
     let s = tk_s(T, m);
     let e = tk_e(T, m);
     if is_struct(rt) {
          print!("m_S_");
         let k = rt - TY_STRUCT;
+        print_pfx(S, S[SF + k * 4 + 3]);
          print!("{}", substr(src, S[SF + k * 4], S[SF + k * 4 + 1]));
          print!("_");
          print!("{}", substr(src, s, e));
-         print!("(&(");
-        emit(N, src, T, S, A, recv);
-         print!(")");
+         print!("(");
+        if by_ref {
+             print!("(");
+            emit(N, src, T, S, A, recv);
+             print!(")");
+        } else {
+             print!("(&(");
+            emit(N, src, T, S, A, recv);
+             print!("))");
+        }
         if args != 0 {
              print!(", ");
             emit_list(N, src, T, S, A, args);
         }
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "to_string") {
+        // `n.to_string()` writes a number as text: `krt_i64_str` or `krt_f64_str`, chosen by
+        // the receiver's type. A measurement is not a measurement until it is a column.
+        if rt == TY_F64 {
+             print!("krt_f64_str(");
+        } else if rt == TY_BOOL {
+             print!("krt_bool_str(");
+        } else {
+             print!("krt_i64_str(");
+        }
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "parse") {
+        // `arg(0).parse()` is the one method a command line cannot do without.
+         print!("krt_parse_i64(");
+        emit(N, src, T, S, A, recv);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "to_fixed") {
+         print!("krt_f64_fixed(");
+        emit(N, src, T, S, A, recv);
+         print!(", ");
+        emit_list(N, src, T, S, A, args);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "join") {
+        // `words.join(" -> ")` over a `[str]`: the runtime's join takes the array's pointer
+        // and length, which is the shape every `[T]` already has as `krt_arr`.
+         print!("krt_join((const char* const*)(");
+        emit(N, src, T, S, A, recv);
+         print!(").p, (int64_t)(");
+        emit(N, src, T, S, A, recv);
+         print!(").n, ");
+        emit_list(N, src, T, S, A, args);
+         print!(")");
+        return;
+    }
+    if eq_range(src, s, e, "repeat") {
+        // `" ".repeat(n)` — a method on a `str` and a function in the runtime, because a rule
+        // and a padded column are both built out of one.
+         print!("krt_str_repeat(");
+        emit(N, src, T, S, A, recv);
+         print!(", ");
+        emit_list(N, src, T, S, A, args);
          print!(")");
         return;
     }
@@ -2048,7 +2530,7 @@ fn stmt(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
         block(N, src, T, S, A);
         return;
     }
-    if is_id(src, T, S, "match") || is_id(src, T, S, "enum") || is_id(src, T, S, "trait") {
+    if is_id(src, T, S, "enum") || is_id(src, T, S, "trait") {
         unknown(src, T, S);
         skip_to(src, T, S, "{");
         skip_block(src, T, S);
@@ -2305,6 +2787,11 @@ fn assert_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
 
 /// `println!("..", e, ..)`: the format string decides where the arguments go, and each argument
 /// is printed by the helper for its type. The argument nodes go on `A` in source order.
+///
+/// A slot is `{}`, `{name}`, or either with a spec after a colon: `{:>8}`, `{:<12}`, `{:.3}`,
+/// `{x:>4}`. `{{` and `}}` are braces, not slots. That is the whole of `12 § 8.18`, and it is
+/// the whole of what `karat run` implements, because a demo that prints a table has to print
+/// the same table from either engine.
 fn fmt_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     let is_ln = is_id(src, T, S, "println");
     let is_err = is_id(src, T, S, "eprintln");
@@ -2317,6 +2804,20 @@ fn fmt_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
         return;
     }
     adv(S);
+    // `println!()` is a blank line, and a demo is mostly blank lines (`12 § 8.18`).
+    if is_pat(src, T, S, ")") {
+        adv(S);
+        expect_p(src, T, S, ";");
+        if is_ln {
+            nl(S);
+            if is_err {
+                 print!("fputc('\\n', stderr);");
+            } else {
+                 print!("fputc('\\n', stdout);");
+            }
+        }
+        return;
+    }
     let f = S[S_TOK];
     if tk_k(T, f) != K_STR {
         fail(src, T, S, "a format string was expected");
@@ -2337,30 +2838,91 @@ fn fmt_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     }
     expect_p(src, T, S, ")");
     expect_p(src, T, S, ";");
-    let s = tk_s(T, f);
-    let e = tk_e(T, f);
-    let mut chunk = s + 1;
-    let mut i = s + 1;
+    let s = tk_s(T, f) + 1;
+    let e = tk_e(T, f) - 1;
+    let mut chunk = s;
+    let mut i = s;
     let mut k = base;
-    while i < e - 1
+    let mut positional = 0;
+    while i < e
         invariant { s <= i && i <= e }
         decreases { e - i }
     {
-        if at(src, i) == 123 && i + 1 < e && at(src, i + 1) == 125 {
+        let b = at(src, i);
+        if b == 123 && i + 1 < e && at(src, i + 1) == 123 {
             chunk_text(src, chunk, i, is_err);
-            if k < S[S_NARG] {
-                emit_arg(N, src, T, S, A, A[k], is_err);
-                k += 1;
-            } else {
-                fail(src, T, S, "a `{}` with no argument");
-            }
+            chunk_char(123, is_err);
             i += 2;
+            chunk = i;
+        } else if b == 125 && i + 1 < e && at(src, i + 1) == 125 {
+            chunk_text(src, chunk, i, is_err);
+            chunk_char(125, is_err);
+            i += 2;
+            chunk = i;
+        } else if b == 123 {
+            let mut j = i + 1;
+            while j < e && at(src, j) != 125
+                invariant { i < j && j <= e }
+                decreases { e - j }
+            {
+                j += 1;
+            }
+            if j >= e {
+                fail(src, T, S, "unterminated `{` in a format string");
+                return;
+            }
+            chunk_text(src, chunk, i, is_err);
+            // `{key:spec}`; without a colon the whole body is the key, and an empty key is the
+            // next argument (`12 § 8.18`).
+            let mut cp = i + 1;
+            while cp < j && at(src, cp) != 58
+                invariant { i < cp && cp <= j }
+                decreases { j - cp }
+            {
+                cp += 1;
+            }
+            let mut sp = j;
+            let mut se = j;
+            if cp < j {
+                sp = cp + 1;
+                se = j;
+            }
+            fmt_spec(src, S, sp, se);
+            let width = S[S_SPECW];
+            let align = S[S_SPECA];
+            let prec = S[S_SPECP];
+            if fmt_named(src, i + 1, cp) {
+                emit_named(src, T, S, i + 1, cp, is_err, width, align, prec);
+            } else {
+                let mut idx = positional;
+                if cp > i + 1 {
+                    let mut v = 0;
+                    let mut d = i + 1;
+                    while d < cp
+                        invariant { i < d && d <= cp }
+                        decreases { cp - d }
+                    {
+                        v = v * 10 + (at(src, d) - 48);
+                        d += 1;
+                    }
+                    idx = v;
+                }
+                positional = positional + 1;
+                k += 1;
+                if base + idx < S[S_NARG] {
+                    emit_arg(N, src, T, S, A, A[base + idx], is_err, width, align, prec);
+                } else {
+                    fail(src, T, S, "a `{}` with no argument");
+                    return;
+                }
+            }
+            i = j + 1;
             chunk = i;
         } else {
             i += 1;
         }
     }
-    chunk_text(src, chunk, e - 1, is_err);
+    chunk_text(src, chunk, e, is_err);
     S[S_NARG] = base;
     if is_ln {
         nl(S);
@@ -2370,6 +2932,73 @@ fn fmt_stmt(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
              print!("fputc('\\n', stdout);");
         }
     }
+}
+
+/// Is the text between `from` and `to` a name and not a spec? `{:<12}` and `{:>8}` and `{:.3}`
+/// are specs; `{row}` and `{LIMIT}` are names.
+fn fmt_named(src: str, from: i64, to: i64) -> bool {
+    if to <= from {
+        return false;
+    }
+    if is_digit(at(src, from)) {
+        return false;
+    }
+    let mut i = from;
+    while i < to
+        invariant { from <= i && i <= to }
+        decreases { to - i }
+    {
+        let b = at(src, i);
+        if !is_alnum(b) && b != 95 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `width`, `align`, `prec` out of a spec: `>8`, `<12`, `^6`, `.3`, `>10.2`. They land in
+/// `S[S_SPECW]`, `S[S_SPECA]`, `S[S_SPECP]`, because this compiler has no tuple to return.
+fn fmt_spec(src: str, S: [i64], from: i64, to: i64) {
+    let mut align = 0;
+    let mut p = from;
+    if p < to {
+        let b = at(src, p);
+        if b == 60 {
+            align = 1;
+            p += 1;
+        } else if b == 62 {
+            align = 2;
+            p += 1;
+        } else if b == 94 {
+            align = 3;
+            p += 1;
+        }
+    }
+    let mut width = 0;
+    while p < to && is_digit(at(src, p))
+        invariant { from <= p && p <= to }
+        decreases { to - p }
+    {
+        width = width * 10 + (at(src, p) - 48);
+        p += 1;
+    }
+    let mut prec = -1;
+    if p < to && at(src, p) == 46 {
+        p += 1;
+        let mut d = 0;
+        while p < to && is_digit(at(src, p))
+            invariant { from <= p && p <= to }
+            decreases { to - p }
+        {
+            d = d * 10 + (at(src, p) - 48);
+            p += 1;
+        }
+        prec = d;
+    }
+    S[S_SPECW] = width;
+    S[S_SPECA] = align;
+    S[S_SPECP] = prec;
 }
 
 fn chunk_text(src: str, from: i64, to: i64, err: bool) {
@@ -2386,43 +3015,102 @@ fn chunk_text(src: str, from: i64, to: i64, err: bool) {
     }
 }
 
-fn emit_arg(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64, err: bool) {
-    let mut tail = ", 0, 0);";
-    let mut head = "krt_put_i64(";
-    let ty = ty_of(N, src, T, S, n);
-    // `eprintln!` puts its text on stderr; the argument printers have to follow it there, or a
-    // diagnostic gets its numbers in the output and its words in the log.
+/// One character of text a format string escapes: `{{` is a brace, not a slot (`12 § 8.18`).
+fn chunk_char(b: i64, err: bool) {
+    nl_at(8);
+     print!("fputc(");
+     print!("{}", b);
     if err {
-        tail = ", 0, 0, stderr);";
-        head = "krt_put_i64_f(";
+         print!(", stderr);");
+    } else {
+         print!(", stdout);");
     }
+}
+
+/// The head of the printer for a value of `ty`: stdout by default, stderr for a diagnostic.
+fn put_head(ty: i64, err: bool) {
     if ty == TY_STR {
         if err {
-            head = "krt_put_s_f(";
+             print!("krt_put_s_f(");
         } else {
-            head = "krt_put_s(";
+             print!("krt_put_s(");
         }
     } else if ty == TY_F64 {
         if err {
-            head = "krt_put_f64_f(";
-            tail = ", 0, 0, -1, stderr);";
+             print!("krt_put_f64_f(");
         } else {
-            head = "krt_put_f64(";
-            tail = ", 0, 0, -1);";
+             print!("krt_put_f64(");
         }
     } else if ty == TY_BOOL {
         if err {
-            head = "krt_put_s_f(krt_bool_str(";
-            tail = "), 0, 0, stderr);";
+             print!("krt_put_s_f(krt_bool_str(");
         } else {
-            head = "krt_put_s(krt_bool_str(";
-            tail = "), 0, 0);";
+             print!("krt_put_s(krt_bool_str(");
+        }
+    } else {
+        if err {
+             print!("krt_put_i64_f(");
+        } else {
+             print!("krt_put_i64(");
         }
     }
+}
+
+/// The rest of that call: the width, the alignment, the precision when the type takes one.
+/// `align` is 0 for the type's own default, 1 left, 2 right, 3 centre; `prec` is -1 for none.
+fn put_tail(ty: i64, err: bool, width: i64, align: i64, prec: i64) {
+    if ty == TY_BOOL {
+         print!(")");
+    }
+     print!(", ");
+    print_i64(width);
+     print!(", ");
+    print_i64(align);
+    if ty == TY_F64 {
+         print!(", ");
+        print_i64(prec);
+    }
+    if err {
+         print!(", stderr);");
+    } else {
+         print!(");");
+    }
+}
+
+fn emit_arg(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64, err: bool, width: i64, align: i64, prec: i64) {
+    let ty = ty_of(N, src, T, S, n);
     nl_at(8);
-    print!("{}", head);
+    put_head(ty, err);
     emit(N, src, T, S, A, n);
-    print!("{}", tail);
+    put_tail(ty, err, width, align, prec);
+}
+
+/// `{name}` — a slot that reads a name from the caller's scope or from the unit's constants,
+/// the way `karat run` does (`12 § 8.18`). The name is a range inside the literal, so it is not
+/// a token and cannot be an expression node: its type comes from the symbol table and its C
+/// spelling from the same rule a path uses (`C_` for a constant).
+fn emit_named(src: str, T: [i64], S: [i64], ks: i64, ke: i64, err: bool, width: i64, align: i64, prec: i64) {
+    let nm = substr(src, ks, ke);
+    let mut ty = lookup(src, S, nm);
+    let mut is_const = false;
+    if ty == TY_UNK {
+        let ci = const_index(src, S, nm);
+        if ci >= 0 {
+            ty = S[CN + ci * 3 + 2];
+            is_const = true;
+        }
+    }
+    if ty == TY_UNK {
+        print!("/* unknown slot */0");
+        return;
+    }
+    nl_at(8);
+    put_head(ty, err);
+    if is_const {
+         print!("C_");
+    }
+     print!("{}", nm);
+    put_tail(ty, err, width, align, prec);
 }
 
 // ---- pass 2: bodies --------------------------------------------------------------------
@@ -2450,6 +3138,8 @@ fn fn_body(N: [i64], src: str, T: [i64], S: [i64], A: [i64], name: i64, owner: i
             let p = expect_id(src, T, S);
             expect_p(src, T, S, ":");
             let ty = parse_ty(src, T, S);
+            // This is the definition, so the parameter is a name from here on — it is what
+            // makes `p.x` on a `&S` a `p->x` (`12 § 8.14`).
             declare(src, T, S, p, ty);
             if eat_p(src, T, S, ",") {
                 // next
@@ -2523,10 +3213,10 @@ fn pass_bodies(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
              print!("static ");
             ty_c(src, S, rty);
              print!(" ");
-            print_mangled_name(src, T, S, owner, name);
+            print_mangled_name(src, T, S, owner, name, line_file(S, tk_line(T, name)));
              print!("(");
             S[S_TOK] = name + 1;
-            print_params(src, T, S, owner);
+            print_params(src, T, S, owner, 1);
              print!(") ");
             fn_body(N, src, T, S, A, name, owner);
         } else {
@@ -2569,20 +3259,58 @@ fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     }
 }
 
+fn line_count(s: str) -> i64 {
+    let n = len(s);
+    let mut i = 0;
+    let mut c = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        if at(s, i) == 10 {
+            c += 1;
+        }
+        i += 1;
+    }
+    c
+}
+
 fn main() {
-    // `arg(0)` is the first argument a user typed, and `""` when there is none. `args()`
-    // returns a `[str]`, which the direct backend does not lower (`12 § 8.8`) — and this
-    // compiler needs exactly one argument, so asking for it by name is the whole interface.
-    let path = arg(0);
-    if len(path) == 0 {
-        println!("usage: karatc <file.krt>");
+    // A unit is one or more files, read in argument order: the earlier ones are what the
+    // last one imports. `karatc vendor/math/src/math.krt examples/physics/src/main.krt` is a
+    // crate with no manifest in the way, and the one-file form every earlier gate used is
+    // the same code with one argument (`12 § 8.13`).
+    let first = arg(0);
+    if len(first) == 0 {
+        println!("usage: karatc <imported.krt> ... <root.krt>");
         return;
     }
-    let src = read_file(path);
-    let mut T = zeros(262144);
-    let mut N = zeros(524288);
-    let mut S = zeros(5776);
+    // A crate is bigger than the largest single file, so the caps grew with the unit:
+    // 196,608 tokens and 393,216 nodes is four times the biggest crate in this repository.
+    let mut T = zeros(786432);
+    let mut N = zeros(1572864);
+    let mut S = zeros(NS);
     let mut A = zeros(4096);
+    // The unit is one string, so a token offset is an offset in the same text and no pass
+    // has to know which file a token came from — which is why concatenation is the whole
+    // mechanism. `+` on two strings is a concatenation in every engine (`12 § 8.11`).
+    let mut src = "";
+    let mut line0 = 0;
+    let mut k = 0;
+    while k < NFILES && len(arg(k)) > 0
+        invariant { 0 <= k && k <= NFILES }
+        decreases { NFILES - k }
+    {
+        let one = read_file(arg(k));
+        S[FT + k] = line0;
+        src = src + one;
+        // A file whose last line is not newline-terminated must not glue its last token
+        // onto the next file's first one.
+        src = src + "\n";
+        line0 = line0 + line_count(one) + 1;
+        k += 1;
+    }
+    S[S_NFILE] = k;
     lex(src, T, S);
     compile(src, T, S, N, A);
 }

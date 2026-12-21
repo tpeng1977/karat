@@ -2829,7 +2829,7 @@ fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
     loop invariant { S[S_POS] >= 0 } {
         let p = skipws(src, S[S_POS]);
         let c = byte_at(src, p);
-        if c != 42 && c != 47 {
+        if c != 42 && c != 47 && c != 37 {
             break;
         }
         S[S_POS] = p + 1;
@@ -2856,6 +2856,19 @@ fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
             tb(S, C, 72);
             tb(S, C, 247);
             tb(S, C, 249);           // idiv rcx
+        }
+        if c == 37 {
+            // `a % b`: the same `idiv`, whose remainder is the half the quotient throws away
+            // — `mov rax, rdx`. Until this branch existed the subset had no modulo, and a
+            // compiler written in the subset could not print a decimal number (`12 § 8.11`).
+            tb(S, C, 72);
+            tb(S, C, 153);           // cqo
+            tb(S, C, 72);
+            tb(S, C, 247);
+            tb(S, C, 249);           // idiv rcx
+            tb(S, C, 72);
+            tb(S, C, 137);           // mov r/m64, r64
+            tb(S, C, 208);           // ... rax <- rdx
         }
     }
     true

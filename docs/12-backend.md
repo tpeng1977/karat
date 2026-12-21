@@ -1417,6 +1417,102 @@ stopping` and exit 65, because a parser that keeps going after the first error f
 owns with nodes for tokens it cannot place. That is also why `gpu-kernel` and `net-service` left
 `agree.ps1`'s "too slow to compare" list: they are refused early now, and a refusal is a result.
 
+### 8.13 One unit, several files: what `karatc` learned in v0.40
+
+`karatc` used to read one file. A crate is not one file: every crate outside `bootstrap/` says
+`use vendor/math` or `use vendor/cli`, so a compiler that cannot put two files in one translation
+unit cannot compile a single example it was written to serve. The command is the unit, in dependency
+order, root last:
+
+```
+karatc vendor/math/src/lib.krt vendor/cli/src/lib.krt examples/physics/src/main.krt
+```
+
+Inside the compiler this cost five things that are each small and each load-bearing:
+
+| what | how |
+|---|---|
+| the text | `src = src + one + "\n"` per file, so one string is one unit and every existing scanner reads it unchanged |
+| per-file line numbers | `FT[k]` is the first line of file `k`, `S[S_NFILE]` the count, and `line_file`/`line_in` turn a line back into `<path>: line N` — a diagnostic in the wrong file reads as a bug in the other one |
+| one C namespace | `print_pfx`: a name written in a non-root file is emitted `f<k>_<name>`, and the root file keeps the bare name, so **a one-file unit emits exactly the bytes it emitted before**. That is why the fixpoint in `8.11` still holds byte for byte |
+| the file of a declaration | `FN` grew from four words to five (the fifth is the file), `SF`'s fourth word stopped being a placeholder and became the file, and `emit_call` looks up the *callee's* file to decide its prefix — not the caller's |
+| capacity | the tables are sized for the unit rather than for the file: 196,608 tokens, 393,216 nodes, 16 files |
+
+The measured result is gate 13 (`bootstrap/subset.ps1`): `examples/index` and `examples/cli-demo`
+are compiled by `karatc`, linked by `cc`, run, and compared with `karat run` — identical exit
+status, and identical stdout once the wall-clock numbers are masked, including the width of every
+column in the table the demo prints. Ten other crates are refused by name with the reason, and the
+gate checks that each is still refused: a boundary that is a row in a script cannot quietly move.
+
+### 8.14 `&T`, `&mut T`, and a receiver that is already an address
+
+The static pass reads a reference as `TY_REF + inner` — a distinct tag above `TY_ARR` so that
+`>= TY_ARR` keeps meaning "has a layout" and `is_struct` stays a test on the underlying type. Three
+consequences reach the emitted C: `&x` is emitted as `&(x)` rather than dropped; a field of a
+reference is `o->f` and not `(*o).f`; and a method called on a reference does not take the address
+again (`&(n)` would be a `struct S_Vec3**`). Fields of a parameter are declared into the symbol
+table by `print_params(..., decl)` so that `self.x` and `v.x` agree on whether `x` exists.
+
+### 8.15 `Type::name(...)`: a path with an owner
+
+`Vec3::zero()` and `Rng::zero()` are two functions with one name. `primary` recognises
+`ident :: ident (`, resolves the owner to a struct index, and stores `owner + 1` in the call node's
+`c` — `0` means "a plain call", `-1` means "a path this compiler has no type for", and the emitter
+says so in one line instead of guessing. `fn_index_owned(src, S, name, owner)` is the lookup, and the
+emitted name is `m_S_<Type>_<name>`.
+
+### 8.16 `if` and `match` as values
+
+`if c { a } else { b }` becomes `(c) ? (a) : (b)` and an `else if` chain nests, which is why the
+closing parenthesis is printed once — the first version printed two and `cc` reported `expected ';'
+before ')'` at the end of `fn_classify`. A `match` is a chain of conditional expressions: the arms
+are linked in source order, `_` is recorded as pattern `-1`, and an arm with no pattern ends the
+chain. A `match` the parser accepts always has a `_`, so the chain always terminates; one without
+it is refused where it is written rather than emitted as a `0` that would be a number in some other
+type's clothing.
+
+### 8.17 String methods, and the one place `+` is not addition
+
+`.repeat(n)` is `krt_str_repeat`, `.join(sep)` is `krt_join` over the array's pointer and length,
+`.to_string()` picks `krt_i64_str`, `krt_f64_str` or `krt_bool_str` from the receiver's type, and
+`.to_fixed(n)` is `krt_f64_fixed`. `+` on two strings is `krt_str_concat`: the first version emitted
+`krt_add(char*, char*)` because `emit_bin` had one `+` for every type, and `cc`'s complaint was the
+only thing that noticed.
+
+### 8.18 A format slot is a small language, and it has to agree with the interpreter
+
+`{}`, `{name}`, `{:>8}`, `{:<12}`, `{:.3}`, `{x:>4}`, `{{` and `}}` are what `karat run`
+implements (`11`), so they are what `karatc` must implement, or a demo prints two different tables
+from two engines. The rules, each of which was a wrong column before it was a rule:
+
+- the body splits at the first `:` into a *key* and a *spec*; an empty key means the next argument,
+  a key of digits means that argument, and a key that is all letters, digits and `_` (and does not
+  start with a digit) is a **name**, read from the symbol table or from the unit's constants and
+  emitted `C_<name>` for a constant.
+- the spec is `align` (`<` 1, `>` 2, `^` 3, else the type's own default), then `width`, then `.prec`.
+  They are printed as literal numbers, which is why `print_i64` exists and why it used to be
+  `print!("{}", v)` — a slot with no argument, printing nothing where a number was meant. That one
+  line is why `{RULE}` came out as four letters in `cli-demo`'s table before it was fixed.
+- `{:.2}` needs the *value* to be a `double`. `sum as f64 / count as f64` was emitted as
+  `((int64_t)(int64_t)(sum)) / ...` and printed `91.00` where the interpreter printed `91.89`, so a
+  cast whose target is `f64` is emitted `((double)(v))` and every other cast goes through the narrow
+  type the source wrote: `300 as u8` is `((int64_t)(uint8_t)(300))` and is 44, which is what the
+  demo's `cast 300 as u8 = 44` line is for.
+
+### 8.19 What `karatn` gained so that this file could stay in its subset
+
+`karatc`'s own source is compiled by `karatn` (`8.11`), so a new construct in `karatc` is a
+requirement on `karatn`. v0.40 added exactly one: `%`. `expr_term` accepted `*` and `/` and stopped,
+and `print_i64`'s `v % 10` — which exists because `print_i64` may not print a number with a format
+slot — made the whole file unparseable in the compiler that has to compile it, at byte 68,994, with
+`cannot parse near byte N (check 0)`. The lowering is the `idiv` the `/` branch already emits plus
+`mov rax, rdx`: the remainder is the half a quotient throws away.
+
+Two if-expressions in `karatc` were rewritten as statements for the same reason, and the reason is
+the rule: `karatn`'s subset has no `if` used as a value, so a file that must be inside that subset
+may not use one. That is a *deviation*, named here rather than hidden — `if` is a value in the
+language (`01`), in `karat run`, in `karat build` and in `karatc`; it is not a value in `karatn`.
+
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:

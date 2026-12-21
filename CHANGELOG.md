@@ -1,3 +1,56 @@
+## v0.40 — the compiler can compile a demo, and the demo prints the same table
+
+`bootstrap/karatc` read one file and lowered one file's worth of the language. Three of the
+fifteen Karat sources in this repository were inside its subset, and all three were compilers. This
+release makes it a compiler for the programs in `examples/` — and the first of them prints a table
+of columns, which turned out to be the hardest part.
+
+**A unit, not a file.** `karatc a.krt b.krt … root.krt` reads every file, concatenates them into one
+translation unit with a `\n` between, and records the first line of each in `FT`. `line_file` and
+`line_in` turn a line back into `<path>: line N`, so a diagnostic names the file the mistake is in.
+One C namespace for several files needs distinct names, so `print_pfx` emits `f<k>_` for a name
+written in a non-root file and nothing for a name written in the root — which means **a one-file unit
+emits exactly the bytes it emitted before**, and the fixpoint in `12 § 8.11` survives byte for byte.
+`FN` grew from four words to five (name, return type, owner, **file**), `SF`'s fourth word became the
+file, and `emit_call` prefixes with the *callee's* file.
+
+**The static pass grew the shapes a demo is written in.** `&T` / `&mut T` as `TY_REF + inner` (with
+`o->f`, `&(x)` and a receiver that is already an address); `Type::name(..)` with the owner in the call
+node's `c`; `if` and `match` as values; `pub` fields; `Vec3 { x, y, z }` shorthand; `println!()` with
+no format string; `.repeat`, `.join`, `.to_string`, `.to_fixed`, `.parse`; `+` on two strings as
+`krt_str_concat`.
+
+**The format slot, which is where the columns were wrong.** `{}`, `{name}`, `{:>8}`, `{:<12}`,
+`{:.3}`, `{x:>4}`, `{{`, `}}` — the interpreter's whole little language (`11`), because two engines
+that print different tables are two engines that disagree. Each wrong column was a bug with a name:
+`print_i64` was `print!("{}", v)`, a slot with no argument, so `{RULE}` in a demo came out as five
+letters; `{:.2}` on `91.89` printed `91.00` because `x as f64` was emitted as an `int64_t` cast;
+`300 as u8` printed 300 because the cast's width was in the type and the type had already forgotten
+it. The fixes are a real `print_i64`, `((double)(v))` for a cast whose target is `f64`, and
+`ty_narrow` for every other cast, which asks the *token* the source wrote.
+
+**`karatn` gained `%`.** `karatc`'s source is compiled by `karatn`, so `print_i64`'s `v % 10` made
+the whole file unparseable at byte 68,994 with `cannot parse near byte N (check 0)`. `expr_term`
+accepted `*` and `/`; the modulo is the same `idiv` with `mov rax, rdx` after it, and the remainder
+is the half the quotient throws away. Two `if`-expressions in `karatc` became statements for the same
+reason — `if` used as a value is a named deviation of `karatn`'s subset (`12 § 8.19`), not a hole.
+
+**Gate 13, `bootstrap/subset.ps1`.** For every crate it lists, assemble the unit, run `karatc`, hand
+the C to `cc`, run the binary, and compare with `karat run`: same exit status, and the same stdout
+once wall-clock numbers are masked. It also asserts that each crate *not* in the table is still
+refused, with the reason written beside it, because a boundary that is a row in a script cannot
+quietly move. Today: `index` and `cli-demo` compile and agree line for line, 37 lines of `cli-demo`
+including every column of its table; `physics` (`out.push`), `raytracer`/`gui-demo`/`gui-app`
+(`vendor/ui` has no bodies), `http-demo` (`str.split`), `accel`/`compute`/`gpu-kernel` (the device
+path) and `hello-os`/`net-service` (`vendor/core`, `vendor/net`) are refused by name.
+
+Numbers this state: `karatc` 3,316 lines, 104 fn, 353 KB, C for itself 325,281 B (FNV `9B04E316039B9192`),
+C for `karatn` 163,148 B; ladder 6/6 with `karatc` as machine code at 216,576 B and the same
+163,148 B of C out of it; `karatn` 4,860 lines, 263,680 B, image 316,416 B, 52/52; `diff` 44 files /
+82,476 tokens, `shape` 633 items, `census` 450 functions / 7,238 statements, 0 mismatches; check
+20 crates / 22 files / 0 errors, 446 functions, 253 goals; run 6/6; agree 19 checks / 0 failures;
+native 23/23; proofs 108 comparisons / 0 failures; bench inside every ceiling.
+
 ## v0.39.1 — a `const` is an item, wherever it is written
 
 The last Open item in `docs/00-task.md` was written down as "a constant in an argument list, in one

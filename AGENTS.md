@@ -184,7 +184,7 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All twelve gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All thirteen gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/` and `bootstrap/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `tests/agree.ps1` must report 0 failures, because it is the only check that runs the *two builds of
 the same compiler* over inputs that are not that compiler's own source — same exit status, same
@@ -225,7 +225,10 @@ backend except at rung 0: `karat build karatc`, then `karatc` writes the C for `
 compiler that writes the same image, the compiler as machine code, and R60-01 recorded as a known
 defect with its measured shape.
 
-`tests/bench.ps1` must report every kernel
+`bootstrap/subset.ps1` must report every crate it lists compiled by `karatc`, linked by `cc`, run, and
+printing what `karat run` prints once the wall-clock numbers are masked, and every crate it does
+*not* list still refused by name with the reason beside it — because the boundary of the subset is a
+row in a script, and a row can be moved on purpose and not by accident. `tests/bench.ps1` must report every kernel
 agreeing and every ratio inside its recorded value — it builds four crates two ways, compares the
 two engines' answers, takes the minimum of five runs and reads `bench/baseline.txt`, because it is
 the only check that the *speed* of the direct backend is a number in this repository rather than a
@@ -595,3 +598,58 @@ identical from the pipe, from an argument, from the compiler's own file write an
 `bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → **162,788 B** of C → one `cc -O2` → 345,856 B
 → a 315,904 B image → the same 315,904 B from the compiler that image is → 179,200 B `karatc` as
 machine code → the same 162,788 B of C from it.
+
+## Baseline, re-measured 2026-12-21, after `karatc` learned to read a unit
+
+`bootstrap/karatc` reads a **unit** now — `karatc a.krt b.krt … root.krt`, dependencies first, root
+last — because every crate outside `bootstrap/` says `use vendor/math` or `use vendor/cli` and a
+compiler that cannot put two files in one translation unit cannot compile one example it exists to
+serve. One C namespace needs distinct names, so a name written in a non-root file is emitted
+`f<k>_<name>` and the root file keeps the bare name: **a one-file unit emits exactly the bytes it
+emitted before**, and the fixpoint below survived byte for byte. `FN` grew from four words to five
+(the fifth is the file), `SF`'s fourth word became the file, and `emit_call` prefixes with the
+callee's file rather than the caller's.
+
+The static pass grew the shapes a demo is written in: `&T`/`&mut T` as `TY_REF + inner` (`o->f`,
+`&(x)`, and a receiver that is already an address), `Type::name(..)` with the owner in the call
+node, `if` and `match` as values, `pub` fields, `Vec3 { x, y, z }` shorthand, `println!()` with no
+format string, `.repeat`/`.join`/`.to_string`/`.to_fixed`/`.parse`, `+` on two strings, and the whole
+format-slot language `{} {name} {:>8} {:<12} {:.3} {x:>4} {{ }}` — because two engines that print
+different tables disagree.
+
+Three of those were wrong columns with names. `print_i64` was `print!("{}", v)`, a slot with no
+argument, so `{RULE}` in a demo came out as five letters. `{:.2}` on 91.89 printed `91.00` because
+`x as f64` was emitted as an `int64_t` cast. `300 as u8` printed 300 because the cast's width was in
+the type and the type had already forgotten it. The fixes are a real `print_i64`, `((double)(v))`
+for a `f64` target, and `ty_narrow` for every other cast, which asks the token the source wrote.
+
+`karatn` gained `%`: `karatc`'s source is compiled by `karatn`, and `print_i64`'s `v % 10` made the
+whole file unparseable at byte 68,994 with `cannot parse near byte N (check 0)` — `expr_term`
+accepted `*` and `/` and stopped. The modulo is the same `idiv` plus `mov rax, rdx`. Two
+`if`-expressions in `karatc` became statements for the same reason: `if` used as a value is a named
+deviation of `karatn`'s subset (`12 § 8.19`), not a hole in the language.
+
+Gate 13 is `bootstrap/subset.ps1`: for every crate it lists, assemble the unit, run `karatc`, hand
+the C to `cc`, run the binary, and compare with `karat run` — same exit status, and the same stdout
+once the wall-clock numbers are masked. It also asserts that every crate *not* in the table is still
+refused, with the reason written beside it.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 446
+functions, 253 goals; `diff` **44 files / 82,476 tokens / 0**; `shape` **633 items / 0**; `census`
+**450 functions / 7,238 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0
+failures (5 crates inside `karatc`'s subset, 10 refused with a named error); `tests/native.ps1`
+**23/23** over 309,760 B of image; `tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures;
+`tests/bench.ps1` inside every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **325,281 B**
+(`stage2.c == stage1.c`, FNV-1a `9B04E316039B9192`) and 4/4; `bootstrap/karatn.ps1` **52/52** with
+stage 0 at **263,680 B** (148 fn, 259,661 B of x86-64, 77 strings) and the fixpoint at **316,416 B**
+from the pipe, from an argument, from the compiler's own file write and from the C route;
+`bootstrap/ladder.ps1` **6/6** — 361,833 B `karatc` → **163,148 B** of C for `karatn` → one `cc -O2`
+→ 345,856 B → a 316,416 B image → the same 316,416 B from the compiler that image is → **216,576 B**
+`karatc` as machine code → the same 163,148 B of C out of it; `bootstrap/subset.ps1` 2/2 crates
+compiled and identical to `karat run` (`index`, `cli-demo` — 37 lines including every column of its
+table), 10 refused by name.
+
+`karatc` is 3,316 lines and 104 functions; `karatn` is 4,860 lines and 148 functions. Four Karat
+sources are inside `karatc`'s subset — `examples/index`, `examples/cli-demo`, and the two compilers
+themselves — and the eleven other crates under `examples/` are refused by name, each with the
+construct that refuses it and the section that explains it.

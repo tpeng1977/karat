@@ -1385,3 +1385,28 @@ parser" was written by someone who had already found the workaround and describe
 half hour it took to close started with reproducing it — and the reproduction immediately named the
 declaration order, because the offending name was declared 200 lines below its use and the file is
 read once.
+
+## Pass 64 — the compiler that could not compile a table
+
+The question a user asks about `karatc` is not "does it reproduce itself" — gate 12 answers that —
+but "can it compile my program". This pass is the first one that measured that on the programs in
+`examples/` and let the answer set the work, rather than the other way round.
+
+| id | file | finding | disposition |
+|---|---|---|---|
+| R64-01 | `bootstrap/karatc/src/main.krt` (`main`, `lex`, `line_file`) | One file was one unit, and every crate `examples/` holds says `use vendor/math` or `use vendor/cli`. The unit is now the command line: `karatc a.krt … root.krt`, `\n` between files, `FT` recording each file's first line, and a diagnostic that names `<path>: line N` rather than a line in a concatenation. | fixed |
+| R64-02 | `bootstrap/karatc/src/main.krt` (`print_pfx`, `print_mangled_name`, `emit_call`) | One C namespace, several files, and two crates may each have a `pad_left` — the first multi-file attempt died on `redefinition of 'fn_pad_left'`. A name from a non-root file is emitted `f<k>_<name>`; the root keeps the bare name, so a one-file unit emits the same bytes as before and the fixpoint in `8.11` did not move. `FN` gained a fifth word (the file) and `emit_call` asks the *callee's* file, not the caller's. | fixed |
+| R64-03 | `bootstrap/karatc/src/main.krt` (`print_i64`) | `fn print_i64(v: i64) { print!("{}", v); }` — a format slot with no argument. It printed nothing wherever the compiler meant to print a number, which is why `println!("  {RULE}")` in `cli-demo` produced five letters and why nobody had noticed: this compiler emits C and reports errors, and neither path had ever printed a number with it. Now a real digit loop, because a slot with no argument is not a printer. | fixed |
+| R64-04 | `bootstrap/karatc/src/main.krt` (`fmt_stmt`, `fmt_spec`, `fmt_named`, `emit_named`) | The format string was `{}` and nothing else. `karat run` implements `{}`, `{name}`, `{:>8}`, `{:<12}`, `{:.3}`, `{x:>4}`, `{{` and `}}`, so every table in a demo printed as its own source text. All of it is implemented, in the interpreter's semantics, down to "a key of digits is that argument" and "a name is looked up in the symbol table, then in the constants, and a constant is spelled `C_`". | fixed |
+| R64-05 | `bootstrap/karatc/src/main.krt` (`ND_CAST`) | `sum as f64 / count as f64` was emitted as two `int64_t` casts, so `{:.2}` printed `91.00` where the interpreter printed `91.89`, and `300 as u8` printed 300. A cast whose target is `f64` is `((double)(v))`; every other cast goes through the narrow type the *token* names (`ty_narrow`), because `ty_c` has already collapsed `u8` to `int64_t`. | fixed |
+| R64-06 | `bootstrap/karatc/src/main.krt` (`emit` for `ND_IF`) | `(c) ? (a) : (b)` printed one parenthesis too many, and `cc` said `expected ';' before ')'` at the end of `fn_classify`. Found by compiling a demo rather than by reading the emitter, which is the argument for gate 13 existing. | fixed |
+| R64-07 | `bootstrap/karatc/src/main.krt` (`emit_method`, `ty_of`) | `words.join(" -> ")` was typed `TY_UNK` and emitted through `krt_put_i64`, so `cc` warned "makes integer from pointer"; `is_prime(n).to_string()` on a `bool` went through `krt_i64_str` and printed `1`/`0` where the interpreter printed `true`/`false`. `join`, `to_fixed` and `parse` are typed and lowered, and `to_string` picks its helper from the receiver's type. | fixed |
+| R64-08 | `bootstrap/karatn/src/main.krt` (`expr_term`), `12 § 8.19` | `karatn` accepted `*` and `/` and stopped, so `print_i64`'s `v % 10` made `karatc`'s whole source unparseable in the compiler that must compile it: `cannot parse near byte 68994 (check 0)`. `%` is the same `idiv` plus `mov rax, rdx`. Two `if`-expressions in `karatc` became statements, and the deviation is written down: `if` is a value everywhere except in `karatn`'s subset. | fixed |
+| R64-09 | `bootstrap/subset.ps1` (new), `AGENTS.md`, `00 § Canonical numbers` | The subset was a claim in prose. Gate 13 assembles a unit per crate, compiles it with `karatc`, links it with `cc`, runs it, and compares with `karat run` — same exit status and the same stdout with wall-clock numbers masked — and asserts that every crate *not* in its table is still refused. 2/2 compiled (`index`, `cli-demo`, 37 lines including every column), 10 refused by name. | fixed |
+| R64-10 | `12 § 8.13`–`8.19`, `CHANGELOG`, `README`, `AGENTS`, `00 § Canonical numbers` | Same-change measurements: `karatc` 3,316 lines / 104 fn / 353 KB, its C for itself 325,281 B (`9B04E316039B9192`), for `karatn` 163,148 B; `karatn` 4,860 lines, 263,680 B, image 316,416 B, 52/52; ladder 6/6 with `karatc` as machine code at 216,576 B writing the same 163,148 B; diff 44 files / 82,476 tokens, shape 633 items, census 450 functions / 7,238 statements, check 20 crates / 22 files / 446 functions / 253 goals. | fixed |
+
+The lesson is R64-03, and it is the oldest one in this log wearing a new coat: **a test that only
+asks whether the compiler reproduces itself cannot see what the compiler prints**. `print_i64` was
+wrong for as long as it existed, through every fixpoint gate, because the emitted C was identical
+either way — the compiler's own output was correct C that printed nothing. What found it was
+compiling a program whose *output* someone had already written down.
