@@ -189,12 +189,14 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `15/15` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `17/17` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, six fixtures are
-identical from three stages and print what was written down, and bad source is refused at both
-stages — because it is the only check that Karat reaches machine code *without* a C compiler, and
-the fixpoint is the only thing that says the language it accepts is the language it is written in
-(`docs/12 § 8.11`). A
+identical from three stages and print what was written down, bad source is refused at both
+stages, and the same compiler built by the *other* backend (`karat build`, C + `cc`) writes the
+same image — because it is the only check that Karat reaches machine code *without* a C compiler,
+that the fixpoint is a property of the language and not of one backend (a text-mode `stdout` wrote
+every `0x0A` byte as `0x0D 0x0A` and nothing else noticed), and that the language it accepts is the
+language it is written in (`docs/12 § 8.11`). A
 non-zero exit with new diagnostics, or a fixture whose codes moved, is a regression unless
 you are changing that diagnostic on purpose, in which case the crate, the expectation and
 the doc line change in the same commit.
@@ -252,13 +254,13 @@ the two is wrong — say which in your change.
 
 The same transcript, after `bootstrap/karatn` became a fixed point: `check examples vendor
 bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**; `bootstrap/diff.ps1` reports
-**40 files / 61,479 tokens / 0 mismatches**, `bootstrap/shape.ps1` **40 files / 461 items / 0
-mismatches**, `bootstrap/census.ps1` **40 files / 374 functions / 5,283 statements / 0
+**40 files / 61,475 tokens / 0 mismatches**, `bootstrap/shape.ps1` **40 files / 459 items / 0
+mismatches**, `bootstrap/census.ps1` **40 files / 374 functions / 5,284 statements / 0
 mismatches** (the counts rose because `bootstrap/karatn`'s own source and fixtures are now in the
 census, and because `skip_balanced` no longer counts a `>>` in a body as two closers — five items
 of `karatn/src/main.krt` had been invisible, `12 § 8.11`); `bootstrap/selfhost.ps1` reports the C
-fixpoint and 4/4; `bootstrap/karatn.ps1` reports **15/15** with stage 0 at 137,216 B and stages 1
-and 2 both at 144,896 B, byte-identical; `tests/native.ps1` reports **17/17** agreeing three ways;
+fixpoint and 4/4; `bootstrap/karatn.ps1` reports **17/17** with stage 0 at 137,216 B (native) and
+334,882 B (C), stages 1 and 2 both at 144,896 B, and both backends' images identical; `tests/native.ps1` reports **17/17** agreeing three ways;
 `tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures. `read_stdin` is a builtin in all
 three engines now (`12 § 8.11`), and the `c` backend's version switches `stdin` to binary mode:
 without it the same 524-byte source arrived as 523 bytes and `karat run` and the emitted binary

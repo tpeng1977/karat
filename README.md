@@ -33,9 +33,12 @@ what it refuses.
 subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src >
 out.exe`, one file in, one executable out. `karat native` builds it (137,216 bytes); it compiles
 its own 2,700-line source into a 144,896-byte image; that image compiles the same source into the
-same 144,896 bytes, **byte for byte**. `bootstrap/karatn.ps1` takes the fixpoint and then
+same 144,896 bytes, **byte for byte**. `karat build` (C, then `cc`) builds the same compiler and
+that one writes the same 144,896 bytes too — the fixpoint is a property of the language, not of one
+backend, and comparing the two is how a text-mode `stdout` that wrote `0x0D` before every `0x0A`
+(and silently corrupted every image) was found. `bootstrap/karatn.ps1` takes both fixpoints and then
 compiles six fixtures with all three stages, runs each image and compares the output with what was
-written down before the run: **15/15** (`12 § 8.11`).
+written down before the run: **17/17** (`12 § 8.11`).
 
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,

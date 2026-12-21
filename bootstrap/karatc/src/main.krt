@@ -2382,6 +2382,10 @@ fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     S[S_TOK] = 0;
     pass_bodies(src, T, S, N, A);
      print!("\n\nint main(int argc, char** argv) "); print_char(123);
+     // The same line `cgen.rs` emits in `main`. It is not decoration: without it stage 2 runs in
+     // text mode, so the `.c` it writes comes back with a CR before every LF and the fixpoint
+     // breaks by 2,869 bytes. A program that writes an image must write bytes (`12 § 8.11`).
+     print!("\n    krt_binary_stdout();");
      print!("\n    krt_args_v.p = (const void*)(argv + 1);");
      print!("\n    krt_args_v.n = argc > 0 ? argc - 1 : 0;");
      print!("\n    fn_main();");

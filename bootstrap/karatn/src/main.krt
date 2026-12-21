@@ -64,8 +64,10 @@ const S_NFN = 14;      // functions defined so far
 const S_NLOOP = 15;    // loops entered, and not yet left
 const S_NCONST = 17;   // named numbers known at compile time
 
-const S_CONST = 127040; // 2 words per constant: packed name, value
-const S_CAP = 128064;   // one past the last region: the state array must be at least this
+// The state array's regions again, here because the scanner tables read better next to the
+// counters that index them. Declared once, above: a second `const S_CONST` used to live here,
+// which `karat check` accepted and C rejected with two `C_S_CONST` definitions — the first
+// reason this file could not be compiled by the `c` backend (`12 § 8.11`).
 
 const LBL_KPUT = 1;    // the number printer, emitted once
 const LBL_WBYTE = 2;   // one byte to stdout

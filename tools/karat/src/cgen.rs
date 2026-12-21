@@ -1700,6 +1700,7 @@ impl Cg {
         match self.fn_ret(m)? {
             Ty::Unit => {
                 self.line("int main(int argc, char** argv) {");
+                self.line("    krt_binary_stdout();");
                 self.line("    krt_args_v.p = (const void*)(argv + 1);");
                 self.line("    krt_args_v.n = argc > 0 ? argc - 1 : 0;");
                 self.line("    fn_main();");
@@ -3661,7 +3662,21 @@ static int64_t krt_byte_at(krt_str s, int64_t i) {
 
 /* `write_byte(b)`: one raw byte to stdout, the low eight bits of `b`. A `str` here is a C
    string of text, so this is the only door out for bytes that are not UTF-8 — an image, a
-   compressed stream, a protocol hello. It pairs with `byte_at`, which reads one. */
+   compressed stream, a protocol hello. It pairs with `byte_at`, which reads one. The stream is
+   binary, which `main` arranged: in text mode the CRT writes 0x0D before every 0x0A, so a
+   program emitting a PE image emitted one with a stray byte before every newline in `.text`
+   and every offset after it moved — the images `karat build bootstrap/karatn` produced were
+   2,049 bytes where 2,048 were meant, and nothing said so (`12 § 8.11`). */
+static void krt_binary_stdout(void) {
+#if defined(_WIN32)
+    static int done = 0;
+    if (!done) {
+        _setmode(_fileno(stdout), _O_BINARY);
+        done = 1;
+    }
+#endif
+}
+
 static int64_t krt_write_byte(int64_t b) {
     fputc((int)(b & 255), stdout);
     return 0;

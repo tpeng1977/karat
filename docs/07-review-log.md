@@ -1082,3 +1082,15 @@ Not done: `read_file`, `arg`, `eprintln!`, and multi-`{}` format strings. All I/
 | R40-07 | `read_stdin` | It was a `native` builtin only, which `12 § 8.8`'s parity rule does not allow. Now in the evaluator, the `c` backend (`krt_read_stdin`, with `_setmode(_fileno(stdin), _O_BINARY)`) and the direct backend; all three return 524 bytes for the same 524-byte pipe. | fixed |
 | R40-08 | `AGENTS.md` | The gate count was eight when there were nine. `bootstrap/karatn.ps1` is named, with what it is the only check of. | fixed |
 | R40-09 | `bootstrap/karatn` | It reads one file from stdin and writes one image to stdout: no `open`, no separate compilation, no linker. Recorded as the shape of the tool rather than described as a compiler driver. | moved |
+
+### Pass 41 — the fixpoint, checked by the other backend
+
+| id | where | what | disposition |
+|---|---|---|---|
+| R41-01 | `tools/karat/src/cgen.rs` | `write_byte` was `fputc` on a text-mode `stdout`, so on Windows every `0x0A` byte came out as `0x0D 0x0A`. A program that emits an image emitted a corrupt one, silently: 2,048 bytes became 2,049 and every offset after the first newline byte had moved. `main` calls `krt_binary_stdout()` now, and the `c` backend writes the bytes the evaluator and the direct backend write. | fixed |
+| R41-02 | `bootstrap/karatc` | Its generated `int main` did not call `krt_binary_stdout`, so stage 2 ran in text mode and wrote its own `.c` back with CRLF — a fixpoint failure of 2,869 bytes that only appeared once stage 1 became binary. The line is emitted by karatc itself, so both stages write it. | fixed |
+| R41-03 | `bootstrap/karatn/src/main.krt` | `const S_CONST` and `const S_CAP` were declared twice. `karat check` accepted it; C rejected it with two definitions of the same symbol. Recorded where the second pair used to be. | fixed |
+| R41-04 | `bootstrap/karatn.ps1` | 17 checks now, not 15: the compiler is built by `karat native` **and** by `karat build`, and the two images must match byte for byte. A fixpoint is a statement about one compiler; it cannot see corruption on the way out, and this check is what saw it. | fixed |
+| R41-05 | `12 § 8.11` | The section says what the two-backend check is for and what it found, and the closing claim names the dependency it no longer has: two backends reach the same fixpoint from the same source. | kept |
+| R41-06 | `00 § Canonical numbers` | `stage1.c` 93,804 → 91,013 bytes (the 2,869 CRs are gone), and the direct-fixpoint row carries the `karat build` image comparison. | fixed |
+| R41-07 | `bootstrap/karatn` | Still a stdin filter: it has no `open`, no arguments, no warnings, no separate compilation. Written down in `12 § 8.11` as the shape of the tool, not as a compiler driver. | moved |

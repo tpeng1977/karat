@@ -8,6 +8,8 @@
 #   1. build stage 0 with the direct backend (`karat native`) — the Rust front end, no C, no cc;
 #   2. stage 0 compiles its own source into stage 1, and stage 1 compiles the same source into
 #      stage 2; stage 1 must equal stage 2 byte for byte (the fixpoint, docs/12 § 8.11);
+#   2b. the same compiler built by the other backend (karat build, C + cc) must write the
+#      same image — the fixpoint is a property of the language, not of one backend's codegen;
 #   3. on every example, all three compilers must produce the *same* image, byte for byte — a
 #      fixpoint would also hold if the compiler were consistently wrong, so the images are also
 #      checked against what the example is supposed to print, run through the interpreter
@@ -64,7 +66,18 @@ $s2 = Compile $s1 $own 'stage2'
 $l1 = (Get-Item $s1).Length; $l2 = (Get-Item $s2).Length
 Say ($l1 -gt 4096 -and (SameBytes $s1 $s2)) "fixpoint: stage1 == stage2, $l1 B byte for byte"
 
-# 3 and 4. Every example: three compilers agree, the image is a PE32+, and it prints the text.
+# 3. The same compiler through the other backend. `karat build` lowers the same source to C and
+#    calls `cc`; if the compiler's own codegen leaked into the bytes it writes, the two builds of
+#    karatn would disagree on the image for the same input. They agreed only after the `c`
+#    backend's stdout became binary: in text mode every 0x0A came out as 0x0D 0x0A, so a
+#    2,048-byte image was 2,049 bytes and every offset after the first newline had moved.
+$c0 = Join-Path $work 'karatn-c.exe'
+& $karat build $crate --out $c0 | Out-Null
+Say ($LASTEXITCODE -eq 0 -and (Test-Path $c0)) ('stage 0 (C backend): karat build built karatn-c.exe (' + (Get-Item $c0).Length + ' B)')
+$c1 = Compile $c0 $own 'stage1-c'
+Say ($l1 -gt 4096 -and (SameBytes $c1 $s1)) ("two backends, one image: both wrote $((Get-Item $c1).Length) B, byte for byte")
+
+# 4 and 5. Every example: three compilers agree, the image is a PE32+, and it prints the text.
 $expected = @{
     'empty'   = ''
     'strings' = "hello from karatn`nno newline here`nand a tab:`there`na quote: `", a backslash: \, a nul next: `0 end.`n"
@@ -120,4 +133,4 @@ Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 1 refused it too, 
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 15/15'
+Write-Host 'karatn: 17/17'

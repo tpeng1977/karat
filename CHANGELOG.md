@@ -5,7 +5,33 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.19 (this repository state) — the fixpoint: `karatn` compiles `karatn`
+## v0.20 (this repository state) — the fixpoint does not depend on one backend
+
+v0.19 showed that `karatn` reproduces itself. That is a statement about *one* compiler writing
+the same bytes twice, and it cannot see a backend that corrupts bytes on the way out. This
+delivery compiles the same compiler with **both** backends and compares the images:
+
+```
+karat native bootstrap/karatn   -> 137,216 B   -> k0  -> image 144,896 B
+karat build  bootstrap/karatn   -> 334,882 B   -> c0  -> image 144,896 B
+                                                   k0's image == c0's image, byte for byte
+```
+
+- **The bug that check found.** `karat build bootstrap/karatn` had never been tried — the file
+  declared `const S_CONST` and `const S_CAP` twice, which `karat check` accepted and `cc`
+  rejected with two `C_S_CONST` definitions. With that fixed, the C-built compiler wrote
+  `empty.krt`'s 2,048-byte image as **2,049 bytes**, and its `.text` had `0x0D` before every
+  `0x0A`: the `c` runtime's `write_byte` used `fputc` on `stdout`, and a Windows text-mode
+  stream inserts a carriage return before every newline. Every offset after the first newline
+  byte had moved. `main` now calls `krt_binary_stdout()` (`_setmode(_fileno(stdout),
+  _O_BINARY)`), which is what the evaluator and the direct backend already did.
+- **`bootstrap/karatc` emits the same line**, or its own fixpoint breaks by 2,869 bytes: stage 2
+  would run in text mode and write its `.c` back with CRLF. `stage1.c` is 91,013 bytes now
+  (93,804 with the CRs), and `bootstrap/selfhost.ps1` is green again.
+- **`bootstrap/karatn.ps1` grew to 17/17** in the process: stage 0 built by `karat native`,
+  stage 0 built by `karat build`, the two images compared, then the fixpoint and the six
+  fixtures as before.
+## v0.19 — the fixpoint: `karatn` compiles `karatn`
 
 `karat native bootstrap/karatn` gives a 137,216-byte compiler; that compiler reads its own
 2,700-line source and writes a 144,896-byte PE32+ image with no C in the path; running *that*

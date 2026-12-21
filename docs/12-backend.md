@@ -1004,13 +1004,28 @@ s1.exe == s2.exe                                 -> byte for byte, all 144,896
 ```
 
 The source is 2,700+ lines of Karat, written in the subset the compiler accepts, and the two
-stage binaries are the same file. `bootstrap/karatn.ps1` is the gate: it builds stage 0, takes the
-fixpoint, then compiles **six** fixtures and requires that stage 0, stage 1 and stage 2 produce
-the *same image* for each — `empty` 2,048 B, `strings` 2,560 B, `expr` 3,072 B, `control`
-4,096 B, `memory` 3,072 B, `shapes` 4,096 B — that every image is PE32+ with `.text` at `0x1000`,
-that each runs and prints exactly the bytes written down in the script, and that two pieces of
-bad source are refused at both stages. **15/15.** The expectations were taken from `karat run`
-first, so the gate is "the three engines agree" rather than "the bytes are whatever we emitted".
+stage binaries are the same file. `bootstrap/karatn.ps1` is the gate: it builds stage 0 with
+`karat native` **and again with `karat build`** (C, then `cc`), requires that both builds of the
+compiler write the *same* image for the same source, takes the fixpoint, then compiles **six**
+fixtures and requires that stage 0, stage 1 and stage 2 produce the *same image* for each —
+`empty` 2,048 B, `strings` 2,560 B, `expr` 3,072 B, `control` 4,096 B, `memory` 3,072 B,
+`shapes` 4,096 B — that every image is PE32+ with `.text` at `0x1000`, that each runs and prints
+exactly the bytes written down in the script, and that two pieces of bad source are refused at
+both stages. **17/17.** The expectations were taken from `karat run` first, so the gate is "the
+three engines agree" rather than "the bytes are whatever we emitted".
+
+**The two-backend check is not ceremony.** Before it existed, `karat build bootstrap/karatn`
+produced a compiler that wrote `empty.krt`'s image as 2,049 bytes instead of 2,048, and the
+image's `.text` had a `0x0D` before every `0x0A` — the C runtime's `write_byte` used `fputc` on
+`stdout`, and on Windows a text-mode stream inserts a carriage return before every newline. The
+fixpoint held perfectly in the native chain throughout, because the native backend writes with
+`WriteFile` and never translated anything: a fixpoint is a statement about *one* compiler
+reproducing itself, and it cannot see a backend that corrupts the bytes on the way out. What
+caught it was compiling the same compiler twice, with two backends, and comparing the images.
+`main` now calls `krt_binary_stdout()` and both builds write 144,896 bytes, identical. The
+general lesson is in `§ 8.6`'s shape: a deleted check is only safe if something independent says
+so, and a fixpoint is only interesting if the bytes it fixes are the bytes another path also
+produces.
 
 Four bugs stood between 8.10 and that table, and all four were found the same way — plant an
 `eprintln!` in the compiler's own source, rebuild with `karat native`, run the same input, and see
@@ -1030,13 +1045,20 @@ expression position — which the compiler's own source does, and the six fixtur
 `shapes` was written to. A bootstrap catches the class of bug that a test suite written by the same
 author does not.
 
+A fifth defect belongs on that list even though it is not in `karatn`: the source declared
+`const S_CONST` and `const S_CAP` twice, which `karat check` accepted and C rejected with two
+`C_S_CONST` definitions. It is why `karat build bootstrap/karatn` had never been tried, and trying
+that is what produced the two-backend check above — and, through it, the CRLF bug in the `c`
+runtime. A build path nobody has taken is a build path with an unknown number of bugs in it.
+
 **What is still not self-hosted.** `karatn` reads one file from stdin and writes one image to
 stdout; it does not open files, so `bootstrap/karatn.ps1` is what supplies the source. It has no
 way to report a *warning*, only `S[S_ERR]` and a message; no separate compilation; no
 `bootstrap/karatn`-written linker. And it is not the last stage: `bootstrap/karatc` (§ 7.3) is
 still the compiler that the C path uses, and `tools/karat` is still the compiler that builds
 `karatn`. The claim this section makes is narrow and measured: **the language can compile itself
-to machine code, directly, and the result is a fixed point after one stage.**
+to machine code, directly, and the result is a fixed point after one stage — a fixpoint that two
+different backends reach from the same source, byte for byte.**
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
