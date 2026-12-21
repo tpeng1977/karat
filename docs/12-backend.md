@@ -1340,16 +1340,24 @@ one direction worked: `karatn` read `karatc`'s source and printed 95,478 bytes o
 directions are open now, and the number that matters is not either compiler's size:
 
 ```
-karatc karatn/src/main.krt            -> 156,070 B of C, exit 0
-cc -O2 (that C)                       -> a working karatn
-that karatn karatn/src/main.krt out   -> 303,104 B, equal to the native karatn's image
-out out/src/main.krt out2             -> 303,104 B again, equal to the first
+karatc karatn/src/main.krt            -> 156,358 B of C, exit 0
+cc -O2 (that C)                       -> a working karatn, 343,076 B
+that karatn karatn/src/main.krt out   -> 303,616 B, equal to the native karatn's image
+out out/src/main.krt out2             -> 303,616 B again, equal to the first
+that karatn karatc/src/main.krt k     -> 179,200 B of machine-code karatc
+k karatn/src/main.krt                 -> the same 156,358 B of C as the first line
 ```
 
 So one C compile is enough to get from a compiler written in Karat to a compiler written in Karat
 that reproduces itself. The Rust backend is needed to build the *first* `karatc` — it is not needed
 to build anything after it. `tests/agree.ps1` runs the middle two lines as its "ladder" checks, so
 the claim is a gate and not a paragraph.
+
+The sixth line above is the one that took until v0.38. `karatn` compiles `karatc` to 179,200 B of
+machine code, and that binary writes C for `karatn` — the same 156,358 B the C route writes. Until
+R61-01 it wrote the right bytes and then died, because the arena's magic word was emitted as
+`mov dword [rax]` (`C7 00`) where the comment said `[rcx]`; the one-byte finding and the
+thirteen-line Python debugger that produced it are in `07` Pass 61.
 
 **What the trap was.** Five defects, and four of them are the same species: a table sized from the
 only file that had ever been put through it.
@@ -1606,3 +1614,4 @@ The order is fixed, because the wrong order is how benchmarks become decoration:
 5. **Re-record the baseline in the same commit** that changes the code, and say in the changelog
    which requirement moved and by how much. A baseline recorded later is a baseline recorded
    against a tree nobody has.
+

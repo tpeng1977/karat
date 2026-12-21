@@ -87,7 +87,9 @@ $sources += @(
 # answer from the C route and the *recorded* wrong one from the direct route; if either half changes
 # the row goes red, which is how a known defect gets closed rather than forgotten.
 $known = @{
-    'karatn' = 'the direct-built karatc writes the same C and then exits 0xC0000005 (R60-01)'
+    # Empty as of v0.38. It held `karatn`: the direct-built `karatc` wrote the same C and then
+    # exited 0xC0000005, which was R60-01 and turned out to be one byte of `ModRM` in the arena's
+    # init rung (R61-01). A future entry is written `'<crate>' = '<what it does instead>'`.
 }
 $knownHit = 0
 

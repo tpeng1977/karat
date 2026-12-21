@@ -6,16 +6,16 @@
 > risk**: nothing in this repository is a promise of correctness, and none of it should be
 > pointed at data, code or machines you cannot afford to lose.
 
-> **The one known defect, stated here rather than buried.** `karatn` — the compiler written in
-> Karat that emits an executable image directly, with no C compiler in the path — compiles
-> `bootstrap/karatc` to a working 179,200 B compiler, and that compiler writes the *same*
-> 156,070 B of C for `karatn`'s source as the C route does, and then exits `0xC0000005`; about one
-> run in three it dies partway through the output instead, at a different byte each time, and under
-> a debugger it exits normally. `docs/07-review-log.md` R60-01 has every number and the three
-> plans, `docs/00-task.md § Open` has the decision it is waiting on, and both `tests/agree.ps1` and
-> `bootstrap/ladder.ps1` measure it on every run so it cannot quietly become "fixed". Everything
-> else in the ladder — one C compile, no Rust after rung 0, the compiler reproducing itself byte
-> for byte — passes.
+> **How the one crash in the ladder was found, because the method matters more than the fix.**
+> `bootstrap/ladder.ps1` rung 5b kept dying with `0xC0000005` after writing the right bytes, at a
+> different byte each run, and never under `gdb`. A 13-line Python script that launches the image
+> under `DEBUG_ONLY_THIS_PROCESS` reported one instruction and one address every time:
+> `rip=0x140001B3B write addr=0x0` — the allocator had returned null and the caller stored through
+> it. The allocator returned null because it was out of address space, and it was out of address
+> space because one byte of machine code said `C7 00` (`mov dword [rax]`) where the comment said
+> `mov dword [rcx]`: the arena's magic word went into the first four bytes of the chunk instead of
+> into the header, so every allocation re-initialised the arena with another 256 MiB it never gave
+> back. One byte, found by making the crash say where it was. `docs/07-review-log.md` R61-01.
 # Karat
 
 A systems language and toolchain that tries to keep three things that have never been kept
@@ -39,15 +39,16 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.37 has two compilers written in Karat that each compile the other, and a gate that proves it without Rust.** Each compiles
+Status: **v0.38 is self-hosted: one C compile, no Rust after it, and the compiler reproduces itself byte for byte.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
-read as well as on a store. `karatc` reads `karatn`'s 32,660-token source and prints 156,070 bytes
-of C for it; `karatn` compiles `karatc` into 95,478 bytes of C. **That C, compiled once by `cc`,
-is a `karatn` that produces the same 303,104-byte image as the native one** — so one C compile is
+read as well as on a store. `karatc` reads `karatn`'s source and prints 156,358 bytes
+of C for it; `karatn` compiles `karatc` into 95,478 bytes of C, and compiles `karatc` into 179,200
+bytes of machine code. **That C, compiled once by `cc`, is a `karatn` that produces the same
+303,616-byte image as the native one** — so one C compile is
 enough to get from a Karat-written compiler to a self-reproducing Karat compiler, and the Rust
-backend is needed only for the first `karatc` (`tests/agree.ps1`, the "ladder" checks). Between
+backend is needed only for the first `karatc` (`tests/agree.ps1` and `bootstrap/ladder.ps1`). Between
 them: concatenation with `+` and comparison with `==` in an image as in the evaluator, a
 parameter's declared type deciding what the value is — a `str` parameter formats as text, is one
 byte under `s[i]` and concatenates with `+`, a `[i64]` parameter is indexed as elements — `bytes`
@@ -318,4 +319,5 @@ Two consequences worth stating plainly:
   the right to train on it.
 
 Contributions are offered under the same terms; there is no CLA and no copyright assignment.
+
 

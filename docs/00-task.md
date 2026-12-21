@@ -344,36 +344,28 @@ Options:    (a) Leave the raw-byte encoding and treat the new front end as the t
             compiler that is not yet the bootstrap compiler.
 Blocked by: nothing but a decision.
 
-### Open — the compiler the direct backend built exits `0xC0000005` after writing the right bytes
+### Closed in v0.38 — the compiler the direct backend built, and the byte that made it crash
 
-Facts:      `bootstrap/ladder.ps1` rungs 0–5 pass: `karat build karatc` (346,168 B) →
-            `karatc` writes 156,070 B of C for `bootstrap/karatn` → `cc -O2` → `karatn2`
-            (343,076 B) → `karatn2` writes a 303,104 B image → that image writes the same
-            303,104 B → it also compiles `karatc` to 179,200 B of machine code, identical to what
-            the native `karatn` writes. Rung 5b: that 179,200 B `karatc` compiles `karatn`'s
-            source to 156,070 B of C — the same bytes the C-route `karatc` writes — and exits
-            `-1073741819` (`0xC0000005`). About one run in three it dies partway through the
-            output instead, at a different byte each time (25,138 … 97,825 observed), and under
-            `gdb` it exits normally, so the fault is either a write inside a region the process
-            may touch only when `stdout` shape or address layout differs, or a stack that grows
-            past its 8 MiB reserve only when `stdout` is a file handle.
-Tried:      (a) Long `||` chains as the suspect — a probe (`%TEMP%\orch2`) with the same shape as
-            `karatc`'s builtin classifier, eight calls across three chains, gives `1 2 3 0 3 1 3 0`
-            from both engines; not the cause. (b) The C route is unaffected: same source, same
-            156,070 B, exit 0 — so it is the direct backend's *code generation for karatc's own
-            source*, not `karatc`'s logic. (c) `gdb -batch -ex run` exits normally, so the fault
-            does not reproduce under a debugger and the obvious breakpoint-on-write plan has to
-            start from a core dump instead.
-Options:    (a) Find it with a guard page: `karatn` would have to emit an arena that ends in an
-            unmapped page, which costs one `VirtualAlloc` (reserve, commit all but the last page),
-            and then the faulting address names the array that ran off — cost: a change to the
-            memory model of every image, so it wants its own pass; (b) `PageHeap` on the binary
-            (`gflags /p /enable`) turns the first out-of-bounds write into an immediate fault with
-            the address — cost: a machine-wide debug setting, none in the repo, and it is the
-            cheapest next step; (c) treat it as blocked until a Linux port, where `valgrind` and
-            `-fsanitize=address` are one flag — cost: none here, and the ladder's rungs 0–5 stand
-            on their own until then.
-Blocked by: a decision between (a) and (b), and both are a pass of their own.
+Facts:      The ladder's rungs 0–5 pass and rung 5b passes with them: `karatn` compiles
+            `bootstrap/karatc` to 179,200 B of machine code, and that binary writes the same
+            156,358 B of C for `karatn`'s source as the C-route `karatc` — and exits 0.
+Root cause: `emit_kalloc`'s init rung wrote the arena's magic word with `C7 00`, which is
+            `mov dword [rax]`, not `[rcx]`: the magic went into the first four bytes of the new
+            chunk, the header never carried it, so **every** allocation re-ran the init rung and
+            leaked a 256 MiB `VirtualAlloc`. `karatc` allocates a string per identifier as it
+            emits; it exhausted the commit charge, the allocator returned 0, and the caller stored
+            through it (`rip=0x140001B3B write addr=0x0`, identical every run).
+How it was found: `gdb` exited normally and Windows Error Reporting logged nothing, so a 13-line
+            Python `ctypes` debugger (`DEBUG_ONLY_THIS_PROCESS`, child `stdout` on a file handle)
+            printed the faulting instruction, the faulting address, the faulting frame's five
+            words and the arena header. `dst=0` with `srcLen=95 from=91 to=92` said the allocator
+            had failed; `magic=0x2CDF0` — the file's own first word — said the magic had been
+            written somewhere else.
+Also fixed:  the slow path now exits 70 instead of returning 0, so an exhausted address space
+            names itself instead of becoming a wild write three frames away (R61-02).
+Guards:     `bootstrap/ladder.ps1` rung 5b is a hard claim again (6/6, no known-defect entry), and
+            `tests/agree.ps1` grew the third verdict — `known` — that R60-02 added, which is now
+            empty.
 ## Definition of done for any change
 
 1. `karat check` green on `examples/`.
@@ -500,5 +492,6 @@ position, which most of the examples use; (2) `Enum::Variant` paths and struct/e
 which `gui-demo` uses 250 times; (3) `push` and the other builtin methods, which need a growth
 helper in `krt_runtime.h` and a lowering for `xs.push(v)` as a statement. Those three are what
 separate "the two compilers compile each other" from "the examples run on either".
+
 
 

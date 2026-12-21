@@ -89,20 +89,14 @@ $p3 = Start-Process -FilePath $img1 -ArgumentList @($karatcSrc, $karatcImg) -NoN
 $p3.WaitForExit()
 Say ($p3.ExitCode -eq 0 -and (Bytes $karatcImg) -gt 100000) `
     ("stage 5: karatc as machine code, " + (Bytes $karatcImg) + " bytes")
-# And that binary should write the same C as the C-route karatc for the same input. It does —
-# byte for byte — and then exits 0xC0000005, and sometimes dies a fraction of the way through the
-# output instead. R60-01; the gate reports it as a known defect and goes red only if its shape
-# changes. Everything above this line is what the ladder claims.
+# And that binary must write the same C as the C-route karatc for the same input. Until v0.38 it
+# wrote the right bytes and then exited 0xC0000005, because the arena's magic word was being
+# written into the chunk instead of into the header (R61-01); this rung is the check that found
+# that, so it stays a hard claim.
 $kcK = Join-Path $work 'karatn-by-karatc.c'
 $c3 = Compile $karatcImg $karatnSrc $kcK
-if ($c3 -eq 0 -and (Same $kcK $kc)) {
-    Say $true ("stage 5b: it writes the same C as the C-route karatc (" + (Bytes $kcK) + " bytes)")
-} elseif ((Same $kcK $kc) -or (Bytes $kcK) -lt (Bytes $kc)) {
-    Write-Host ("  known stage 5b: it wrote " + (Bytes $kcK) + " of " + (Bytes $kc) +
-        " bytes and exited " + $c3 + " — R60-01")
-} else {
-    Say $false "stage 5b: neither the same C nor the recorded defect"
-}
+Say ($c3 -eq 0 -and (Same $kcK $kc)) `
+    ("stage 5b: it writes the same C as the C-route karatc (" + (Bytes $kcK) + " bytes)")
 
 if (-not $Keep) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
 else { Write-Host "ladder: kept $work" }
@@ -110,6 +104,7 @@ else { Write-Host "ladder: kept $work" }
 Write-Host ""
 if ($bad -ne 0) { Write-Host "ladder: $bad failure(s)"; exit 1 }
 Write-Host "ladder: 6/6 — one C compile, no Rust after stage 0, and the compiler reproduces itself"
+
 
 
 

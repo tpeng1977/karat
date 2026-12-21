@@ -507,7 +507,7 @@ which is the one failure this project cannot recover from.
 
 
 
-## Baseline, re-measured 2026-12-21, after `karatc` learned to read `karatn`
+## Baseline, re-measured 2026-12-21, after the arena learned to remember itself
 
 `karat native` no longer emits `call rt_add`-style routines for `+ - *`, `a[i]`, `byte_at` or
 `set_byte` (R55-01..03); `karatn` images no longer take one `VirtualAlloc` per string (one 256 MiB
@@ -518,20 +518,20 @@ that had ever been fed to it, which is why it trapped on `karatn`'s source inste
 (R59-01..05).
 
 `check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
-`diff`/`shape`/`census` **42 files / 76,404 tokens / 593 items / 427 functions / 6,644 statements /
+`diff`/`shape`/`census` **42 files / 76,465 tokens / 594 items / 427 functions / 6,650 statements /
 0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` **23/23** over 309,760 B of image;
-`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → 156,070 B of C → one `cc -O2` → 343,076 B → a 303,104 B image → the same 303,104 B from the compiler that image is → 179,200 B `karatc` as machine code, with R60-01 recorded as a known defect.
+`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → 156,358 B of C → one `cc -O2` → 343,076 B → a 303,616 B image → the same 303,616 B from the compiler that image is → 179,200 B `karatc` as machine code → the same 156,358 B of C from it, which is the rung R61-01 had been blocking.
 
 `tests/bench.ps1` four kernels inside their
 ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **95,478 B** and 4/4 (`stage2.c == stage1.c`,
 FNV-1a `981B1AB0E4359A36`); `bootstrap/karatn.ps1` **46/46** — the parameter probe prints `9 4`,
-`param`, `hi! x` from three engines — with stage 0 at **252,416 B** (native, 142 fn, 248,795 B of
-x86-64) and the fixpoint at **303,104 B**, identical from the pipe, from an argument, from the
+`param`, `hi! x` from three engines — with stage 0 at **252,928 B** (native, 142 fn, 249,145 B of
+x86-64) and the fixpoint at **303,616 B**, identical from the pipe, from an argument, from the
 compiler's own file write and from the C route; `tests/agree.ps1` **19 checks / 0 failures**.
 
 `karatc`: 95,478 B of C for itself (C-route binary 346,168 B, stage 2 binary 315,356 B), **156,070 B**
 of C for `bootstrap/karatn`, and `karatn` writes **95,478 B** of C for it — each compiler reads the
-other's source. The ladder closes it: that 156,070 B, compiled once by `cc -O2`, is a `karatn` whose
+other's source. The ladder closes it: that 156,358 B, compiled once by `cc -O2`, is a `karatn` whose
 image is the native one, byte for byte. Three of the fifteen sources in this repository are inside
 `karatc`'s subset (`examples/index`, `bootstrap/karatc`, `bootstrap/karatn`); the other twelve are
 refused by name with exit 65. One finding stays open in `00 § Open`: `{}` prints a boolean as a

@@ -1325,5 +1325,25 @@ compiler built, and its last rung found a defect that every earlier gate was sha
 | R60-01 | `bootstrap/karatn` (image of `bootstrap/karatc`) | `karatn` compiles `karatc` to 179,200 B of machine code, byte for byte what the native `karatn` writes for the same source. That binary compiles `karatn`'s own source to **the same 156,070 B of C** the C-route `karatc` writes, and then exits `0xC0000005`. Roughly one run in three it instead dies partway through the output, at a different byte every time (25,138 / 34,695 / 39,098 / 43,751 / 46,xxx / 77,238 / 80,126 / 97,825 seen), and under `gdb` it exits normally. So the wrong answer is not in the text — the text is right — it is a write that lands somewhere the process is allowed to write while a debugger holds it and is not allowed to write otherwise, or a stack that grows differently once `stdout` is a file. | open; recorded in `tests/agree.ps1` and `bootstrap/ladder.ps1` as a known defect, measured on every run |
 | R60-02 | `tests/agree.ps1` | The gate had two answers — pass or fail — and R60-01 needs three: the C route is right, the direct route is wrong in a *specific* way, and the gate should say so without either hiding it or crying wolf on every run. A `$known` table keyed by crate name keeps the recorded shape of a known defect; a row that drifts from it turns red, which is how the entry gets closed instead of forgotten. Counts, as printed by the run that wrote this line: `19 check(s), 0 failure(s) … 0 known defect(s) reproduced` — this run the intermittent half did not happen, and the row passed outright. | fixed |
 | R60-03 | `bootstrap/ladder.ps1` | Six rungs, five of them claims: 346,168 B `karatc` → 156,070 B C → `cc -O2` → 343,076 B `karatn2` → 303,104 B image → the same 303,104 B from the compiler that image is → 179,200 B `karatc` as machine code. That is one C compile for the whole chain, and Rust appears in it exactly once, at rung 0. | recorded |
+## Pass 61 — one byte of ModRM, and the arena that re-initialised itself every time
 
+R60-01 was reproducible in a way that mattered: the same instruction, the same address, every run.
+Finding that took a Python script rather than a debugger, and what it printed named the bug.
+
+| id | file | finding | disposition |
+|---|---|---|---|
+| R61-01 | `bootstrap/karatn/src/main.krt` (`emit_kalloc`, the init rung) | The arena header's three words live at the front of the image's `.rdata`, and `LBL_ALLOC_INIT` writes them as `mov [rcx+8], rax`, `mov [rcx+16], rdx`, `mov dword [rcx], magic`. The third was written `C7 00` — ModRM `00`, which is `[rax]`, not `[rcx]`; `[rcx]` is `01`. So the magic word landed in the first four bytes of the *chunk*, the header never carried it, and every single allocation took the init rung: one `VirtualAlloc` of 256 MiB, leaked, per string. `karatc` builds a string per identifier and per token while it emits, so it ran the commit charge out and then wrote through the null the allocator finally returned — `rip=0x140001B3B write addr=0x0`, the same two numbers every run. `karatn` never hit it because it builds its output in one `bytes` buffer and allocates far less. | fixed |
+| R61-02 | same (`LBL_ALLOC_SLOW`) | The slow path asked the kernel for exactly the object and returned whatever came back, including 0, which is how an exhausted address space turned into a wild write three frames away. Now a failed `VirtualAlloc` there exits **70** — the same code an index past the end of an array exits with, because it is the same fault: a program that ran out of the thing it was counting on. | fixed |
+| R61-03 | `bootstrap/ladder.ps1` | Rung 5b is a hard claim again instead of a recorded defect: the 179,200 B `karatc` that `karatn` built writes the same **156,358 B** of C for `karatn`'s source as the C-route `karatc`. The ladder is 6/6 with nothing in the known-defect table, and `tests/agree.ps1` is 19 checks / 0 failures / 0 known. | recorded |
+
+How it was found, in one paragraph, because it will be the method next time: `gdb` exited normally,
+`WER` logged nothing, and the crash moved when `stdout` changed shape. A `ctypes` script in Python
+called `CreateProcessW` with `DEBUG_ONLY_THIS_PROCESS`, redirected the child's `stdout` to a file
+handle so the environment matched, and on the first-chance `0xC0000005` printed
+`ExceptionAddress`, the access type, the faulting address, and — through `GetThreadContext` and
+`ReadProcessMemory` — five words of the faulting frame plus the arena header. The frame said
+`srcLen=95 from=91 to=92 dst=0`: a seventeen-byte allocation had failed. The header said
+`magic=0x2CDF0` — the *file's* first word, not the magic — while `used` and `limit` were live
+pointers into a 256 MiB chunk. That combination is only possible if the magic was written somewhere
+else, and the disassembler showed exactly where.
 

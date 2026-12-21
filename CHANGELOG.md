@@ -1,3 +1,28 @@
+## v0.38 — one byte, and the ladder that is now all claim
+
+Rung 5b of `bootstrap/ladder.ps1` was failing with `0xC0000005` after writing the right bytes, at a
+different byte every run, and never under `gdb`. The fault was one byte of machine code in
+`karatn`'s allocator, emitted as `C7 00` where the comment said `mov dword [rcx], magic`: `C7 00`
+is `mov dword [rax]`. The arena's magic word therefore landed in the first four bytes of the chunk
+instead of in the header, so every allocation took the init rung and leaked a 256 MiB
+`VirtualAlloc`, and `karatc` — which builds a string per identifier while it emits — ran the commit
+charge out and stored through the null the allocator finally returned.
+
+Found with a 13-line Python `ctypes` debugger rather than a debugger suite: `CreateProcessW` with
+`DEBUG_ONLY_THIS_PROCESS`, the child's `stdout` on a file handle so the environment matched, and on
+the first-chance fault `ExceptionAddress`, the access type, the faulting address, the faulting
+frame's five words and the arena header. Every run printed `rip=0x140001B3B write addr=0x0`, and
+the frame said a 17-byte allocation had failed.
+
+Also: `LBL_ALLOC_SLOW` now exits **70** instead of returning 0, so an exhausted address space names
+itself instead of turning into a wild write three frames away.
+
+The ladder is **6/6 with nothing recorded as a known defect**, and `tests/agree.ps1` is 19 checks /
+0 failures / 0 known. Numbers this state: `karatn` 252,928 B (249,145 B of x86-64, 142 functions);
+the C `karatc` writes for `karatn` 156,358 B; `cc -O2` of that C 343,076 B; the image it writes
+303,616 B, identical from both stages; `karatc` as machine code 179,200 B and it writes the same
+156,358 B. `diff` 42 files / 76,465 tokens, `shape` 594 items, `census` 427 functions / 6,650
+statements, all with 0 mismatches.
 ## v0.37.1 — the ladder, and the defect the ladder found
 
 `bootstrap/ladder.ps1` is the twelfth gate and the first one that starts at a Rust-built binary and
@@ -1490,6 +1515,7 @@ compiler needs to read its own source**
 Not recorded. The review log (`docs/07`) is the record of how the documents got here, and it
 is deliberately more detailed than a changelog: a changelog says what shipped, the log says
 what was wrong and why.
+
 
 
 

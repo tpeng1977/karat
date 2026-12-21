@@ -103,6 +103,7 @@ const LBL_BN_DONE = 78;
 const LBL_ALLOC_GROW = 79; // when the arena is full, another chunk
 const LBL_ALLOC_TAIL = 80; // this object's tail word
 const LBL_ALLOC_BAD = 81;  // the previous object's tail word was gone
+const LBL_ALLOC_OOM = 82;  // the kernel refused even a single object
 
 // The arena: one VirtualAlloc of 64 MiB, taken the first time something in the image needs memory,
 // and a bump pointer inside it. Its three words live at the front of the image's writable data —
@@ -1669,7 +1670,12 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     tb(S, C, 81);
     tb(S, C, 16);                    // mov [rcx + 16], rdx — the limit
     tb(S, C, 199);
-    tb(S, C, 0);
+    // `C7 00` is `mov dword [rax]`, and ModRM `01` is `[rcx]`. This byte said `00`, so the magic
+    // word went into the first four bytes of the new chunk instead of into the header: the header
+    // never carried it, every allocation saw "no arena yet", and every allocation asked the kernel
+    // for another 256 MiB it then leaked. A compiler that builds a string per token — `karatc`
+    // does — ran the commit charge out and died writing through a null pointer (R61-01).
+    tb(S, C, 1);
     t32(S, C, ARENA_MAGIC);          // mov dword [rcx], magic
     x_jmp(S, C, LBL_ALLOC_HOT);
     // The chunk is full: take another 256 MiB and keep going. Nothing is ever returned to the
@@ -1706,6 +1712,16 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     x_mov32(S, C, R_8, 12288);
     x_mov32(S, C, R_9, 4);
     call_iat(S, C, 3);               // VirtualAlloc
+    x_test(S, C, R_AX, R_AX);
+    x_jcc(S, C, CC_E, LBL_ALLOC_OOM);
+    x_leave(S, C);
+    // And the kernel had nothing left for even that: 70, the same code an index past the end of an
+    // array exits with, because the fault is the same shape — a program that ran out of the thing
+    // it was counting on. Before this it returned 0 and the caller wrote through it, which is
+    // what made R61-01 look like a wild write instead of an exhausted address space.
+    mark(S, LBL_ALLOC_OOM);
+    x_mov32(S, C, R_CX, 70);
+    call_iat(S, C, 2);               // ExitProcess
     x_leave(S, C);
 }
 fn emit_kput_i64(S: [i64], C: [i64]) {
