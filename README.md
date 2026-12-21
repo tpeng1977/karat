@@ -1,10 +1,10 @@
 > **Warning — read this first.** Karat is a research prototype, and it has **not** been tested
-> rigorously or completely. The gates described below pass on one development machine, over the
-> crates in this repository; nothing here has had an independent audit, a large-scale fuzzing
-> campaign, or a security review, and no part of it has been run in production. Expect wrong
-> answers, silent miscompiles and missing checks. **Use it at your own risk**: nothing in this
-> repository is a promise of correctness, and none of it should be pointed at data, code or
-> machines you cannot afford to lose.
+> rigorously or completely. The nine gates described below, over the crates checked in here, on
+> one development machine, are the *entire* test suite; nothing here has had an independent
+> audit, a large-scale fuzzing campaign, or a security review, and no part of it has been run in
+> production. Expect wrong answers, silent miscompiles and missing checks. **Use it at your own
+> risk**: nothing in this repository is a promise of correctness, and none of it should be
+> pointed at data, code or machines you cannot afford to lose.
 
 # Karat
 
@@ -16,10 +16,11 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.24 has a front end, an executable core, two backends, and a compiler written in
-Karat that compiles itself twice — through C, and straight to machine code — and now takes the
-source it compiles from a filename as well as from a pipe, and writes the image it produced to a
-file it opens itself — no `cc`, no shell.** It parses manifests, tokenizes source, checks structure, inventories every
+Status: **v0.26 has a front end, an executable core, two backends, and a compiler written in
+Karat that compiles itself twice — through C, and straight to machine code — takes the source it
+compiles from a filename as well as from a pipe, writes the image it produced to a file it opens
+itself, and now compiles the other bootstrap compiler with no `cc` anywhere in the chain.** It
+parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
 executable**: the AST is lowered to readable C, and the system C compiler does the last mile
@@ -27,12 +28,13 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **42 files,
-67,962 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 529 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 409 functions, 5,838
+70,473 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 539 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 412 functions, 6,080
 statements, 0 mismatches**).
 
-`bootstrap/karatc` (2,416 lines of Karat) is the compiler itself: it reads a `.krt` file and
-prints C. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
+`bootstrap/karatc` (2,419 lines of Karat) is the compiler itself: it reads a `.krt` file and
+prints C. `karat native` builds it (140,288 bytes, 89 functions) and `karatn` compiles it
+(164,352 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
 compiles the compiler into `stage1.c`, `cc` builds that into stage 2, stage 2 compiles the same
 source into `stage2.c`, and **the two are byte-identical**. Four test programs must print exactly
 what was written down for them before the tool ran. A compiler that reproduces itself and gets
@@ -43,8 +45,8 @@ what it refuses.
 subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src out.exe`, one file in, one executable
 out, with no `cc` and no linker in the path — and no shell either: the compiler builds the image in
 a `bytes` buffer and writes it to the path it was given, because v0.24 gave the language a mutable
-byte buffer (`01 § 19`). `karat native` builds it (186,368 bytes); it compiles its own 3,581-line
-source into a 198,656-byte image; that image compiles the same source into the same 198,656 bytes,
+byte buffer (`01 § 19`). `karat native` builds it (205,824 bytes); it compiles its own 3,902-line
+source into a 246,272-byte image; that image compiles the same source into the same 246,272 bytes,
 **byte for byte** — and so does the compiler built by `karat build` (C, then `cc`), which is how we
 know the fixpoint is a property of the language and not of one backend — and comparing the two is
 also how a text-mode `stdout` that wrote `0x0D` before every `0x0A` (and silently corrupted every
@@ -52,7 +54,10 @@ image) was found. `bootstrap/karatn.ps1` takes both fixpoints, checks the image 
 with its own two hands against the image it writes to a pipe, and then compiles six fixtures with
 all three stages, runs each image and compares the output with what was written down before the
 run, plus one image that reads five bytes from the pipe and counts their newlines, one that reads a
-14-byte file it was handed by name and prints the two arguments it was given, refuses bad source with status 65 and an unwritable path with 73: **30/30** (`12 § 8.11`).
+14-byte file it was handed by name and prints the two arguments it was given, refuses bad source with status 65 and an unwritable path with 73, and — the last five checks —
+compiles `bootstrap/karatc` and requires the C it writes to be byte-identical to the C the
+C-built `karatc` writes, on a fixture and on its own source, with `cc` reproducing that C through
+the build: **35/35** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.
@@ -60,7 +65,7 @@ cannot be created — `0`.
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
 three kernel32 imports, a runtime made of instructions. `hello` is 3,584 bytes and takes 0.1 ms;
-nineteen programs in `tests/native` are checked three ways each — interpreter, machine code, and
+twenty-two programs in `tests/native` are checked three ways each — interpreter, machine code, and
 the answer written down before either ran (`12 § 8.9`).
 
 ```
@@ -136,7 +141,7 @@ pwsh ../../bootstrap/diff.ps1            # the Karat-written lexer and the Rust 
 pwsh ../../bootstrap/shape.ps1           # … and agree on every item, in source order
 pwsh ../../bootstrap/census.ps1          # … and agree on every statement, class by class
 pwsh ../../bootstrap/selfhost.ps1         # the Karat compiler reproduces itself, byte for byte
-pwsh ../../bootstrap/karatn.ps1          # … and the one with no C in it does too: 30/30
+pwsh ../../bootstrap/karatn.ps1          # … and the one with no C in it does too: 35/35
 pwsh ../../tests/native.ps1              # interpreter == machine code == written-down answer
 pwsh ../../tests/proofs.ps1 -Fuzz 60     # the deleted overflow checks, re-tested by -ftrapv
 cargo run --release -- build ../../examples/cli-demo --run
