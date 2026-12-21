@@ -1,0 +1,19 @@
+// `{}` writes a boolean as a word, and a boolean reaches the printer four ways: a comparison
+// written where it is printed, a name bound to one, a call that answers `-> bool`, and `!`.
+// An image used to print `1` for all four, because an image has one printer for numbers and
+// the kind table had no entry for a boolean (`12 § 8.11`, `01 § 19`).
+fn bigger(a: i64, b: i64) -> bool {
+    a > b
+}
+
+fn main() {
+    let a = 3;
+    let b = 7;
+    let ok = a < b;
+    let no = a == b;
+    println!("{} {} {}", ok, no, !ok);
+    println!("{} {}", bigger(b, a), bigger(a, b));
+    print!("{}", a > 100);
+    println!(" {}", 1 == 1);
+    println!("{} {}", a + b, ok);
+}

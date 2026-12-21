@@ -133,9 +133,10 @@ $expected = @{
     'control' = "55`n5050`n18`nnegative`nzero`npositive`n012!`n"
     'memory'  = "5`n30`n16`n5`n101`nA`n"
     'shapes'  = "3 0 428 428 431`n"
+    'bool'    = "true false false`ntrue false`nfalse true`n10 true`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

@@ -537,3 +537,37 @@ image is the native one, byte for byte. Three of the fifteen sources in this rep
 refused by name with exit 65. One finding stays open in `00 § Open`: `{}` prints a boolean as a
 number in an image.
 
+## Baseline, re-measured 2026-12-21, after an image learned to print `true`
+
+The last node of the "the interpreter and the compiler disagree" tree: `println!("{}", a == b)`
+printed `true` from `karat run` and `1` from an image. `karatc` had emitted `krt_bool_str(...)` all
+along, so the open item was wrong about one half of what it claimed — the difference was `karatn`'s
+alone. It has a third kind now (`KIND_BOOL`, `S_SFLAG`), a printer `LBL_KBOOL` that assembles `true`
+or `false` in its own frame, and `expr_is_bool`, which decides from four sources: the literals and
+`!x`; the kind a `let` recorded; a function declared `-> bool` (`S_FN`'s fourth word is `1` for `str`,
+`2` for `bool`, `ret_kind`/`fn_ret_bool`); and a comparison at the piece's own bracket depth.
+`expr_term` also reads `0x`/`0X` now, because the printer that writes `0x65757274` broke the fixpoint
+with `check 61`: this compiler was the only one in the tree without radix prefixes.
+
+Two bugs, both of the same species — a scanner that stopped too late. The comparison scan did not
+stop at `;`, so `let a = 3;` read on to `let ok = a < 5;`, marked `a` a boolean, and printed
+`true true` where the interpreter printed `10 3`; and the hex literal was read as `0` followed by a
+name.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff`/`shape`/`census` **43 files / 77,937 tokens / 606 items / 435 functions / 6,803 statements /
+0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` **23/23** over 309,760 B of image;
+`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `tests/bench.ps1` four kernels inside
+their ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **95,478 B** and 4/4; `tests/agree.ps1`
+**19 checks / 0 failures**.
+
+`bootstrap/karatn.ps1` **49/49** — the new fixture is `examples/bool.krt`, six ways to reach a
+boolean printed from stage 0, stage 1 and stage 2, 6,144 B of image and 47 B of output, expectation
+taken from `karat run` first — with stage 0 at **263,168 B** (native, 148 fn, 259,202 B of x86-64,
+77 strings) and the fixpoint at **315,904 B**, identical from the pipe, from an argument, from the
+compiler's own file write and from the C route.
+
+`bootstrap/ladder.ps1` **6/6** — 346,168 B `karatc` → **162,960 B** of C → one `cc -O2` → 345,801 B
+→ a 315,904 B image → the same 315,904 B from the compiler that image is → 179,200 B `karatc` as
+machine code → the same 162,960 B of C from it. `00 § Open` no longer holds a boolean item.
+

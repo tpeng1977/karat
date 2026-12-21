@@ -39,14 +39,14 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.38 is self-hosted: one C compile, no Rust after it, and the compiler reproduces itself byte for byte.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
+Status: **v0.39 is self-hosted: one C compile, no Rust after it, and the compiler reproduces itself byte for byte.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
-read as well as on a store. `karatc` reads `karatn`'s source and prints 156,358 bytes
+read as well as on a store. `karatc` reads `karatn`'s source and prints 162,960 bytes
 of C for it; `karatn` compiles `karatc` into 95,478 bytes of C, and compiles `karatc` into 179,200
 bytes of machine code. **That C, compiled once by `cc`, is a `karatn` that produces the same
-303,616-byte image as the native one** — so one C compile is
+315,904-byte image as the native one** — so one C compile is
 enough to get from a Karat-written compiler to a self-reproducing Karat compiler, and the Rust
 backend is needed only for the first `karatc` (`tests/agree.ps1` and `bootstrap/ladder.ps1`). Between
 them: concatenation with `+` and comparison with `==` in an image as in the evaluator, a
@@ -55,7 +55,8 @@ byte under `s[i]` and concatenates with `+`, a `[i64]` parameter is indexed as e
 as its own type, `& | ^ << >>` at Rust's precedence, every string allocated out of one arena
 instead of one `VirtualAlloc` per string, and `+ - *`, `a[i]`, `byte_at`, `set_byte` lowered to
 instructions instead of calls into itself, with `/ d` by a literal turned into a magic number it
-certifies before using.** It
+certifies before using, and a `bool` printed as `true` or `false` from an image as from the
+evaluator.** It
 parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
@@ -63,9 +64,9 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 (assembly, link). Both paths share one AST, so a program that runs also compiles.
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
-in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **42 files,
-76,404 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **42 files, 593 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **42 files, 427 functions, 6,644
+in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **43 files,
+77,937 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **43 files, 606 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **43 files, 435 functions, 6,803
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,310 lines of Karat) is the compiler itself: it reads a `.krt` file and
@@ -97,7 +98,8 @@ and answers 0 for a `byte_at` outside its buffer, which is the one read the lang
 and — the last five checks —
 compiles `bootstrap/karatc` and requires the C it writes to be byte-identical to the C the
 C-built `karatc` writes, on a fixture and on its own source, with `cc` reproducing that C through
-the build: **46/46** (`12 § 8.11`).
+the build, and compiles a fixture that reaches a `bool` four ways and requires the three stages to
+write the same image and print the same words: **49/49** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.

@@ -119,7 +119,7 @@ crate can take minutes in either build, and a comparison that never finishes pro
 
 **The ladder.** The last three checks close the loop past "the two compilers agree on text": the
 C-route `karatc` writes C for `bootstrap/karatn`, `cc -O2` builds that C into a working `karatn`,
-and the binary it built must write the same 303,616 B image as the native compiler. If it does, one
+and the binary it built must write the same 315,904 B image as the native compiler. If it does, one
 C compile is enough to get from a compiler written in Karat to a self-reproducing one, and the Rust
 backend is needed only for the first `karatc`. The ladder is skipped with a note when `cc` is not on
 `PATH`.

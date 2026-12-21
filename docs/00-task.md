@@ -420,21 +420,37 @@ in v0.33 removed that, and the marking then cost nothing: the fixpoint is still 
 byte from stage 1 and stage 2, stage 0 is 252,416 B, and the C for `karatc`'s own source is still
 the C route's 90,734 B.
 
-### Open — `{}` prints a boolean as a number in an image
+### Closed in v0.39 — `{}` prints a boolean as a word in every engine
 
-Facts. `println!("{}", a == b)` prints `true` from `karat run` and `1` from an image `karatn`
-wrote, because an image has one value width and one printer for numbers; the interpreter keeps a
-bool. `karatc` (C route) prints `1` as well, so this is a property of both compiled backends, not
-of the direct one.
+Facts, as they were. `println!("{}", a == b)` printed `true` from `karat run` and `1` from an image
+`karatn` wrote, because an image has one value width and one printer for numbers; the interpreter
+keeps a bool. `karatc` (C route) printed `1` as well, so the open item called it a property of both
+compiled backends. The last clause was wrong: `karatc` had emitted `krt_bool_str(...)` since v0.34
+and the `1` came from the one program that had been checked, not from its lowering.
 
-Tried. Nothing: the gate that compares the three engines folds four comparisons into one number,
-so it compares the decision and not its spelling.
+What was done — option (a), the expensive one, because (b) would have specified a difference away.
+`karatn` has a third kind (`KIND_BOOL`), a printer routine `LBL_KBOOL` that builds `true` or `false`
+in its own frame, and one predicate `expr_is_bool` that answers with four sources: the literals and
+`!x`, the kind a `let` recorded, a function's declared `-> bool` (a new value `2` in `S_FN`'s fourth
+word, `ret_kind`/`fn_ret_bool`), and a comparison at the piece's own bracket depth. `expr_is_str`
+and `expr_is_bool` also both ask, so a string comparison prints as a word and not as a pointer.
 
-Options. (a) Teach the direct backend a bool printer and a bool tag, which needs the kind to travel
-through every expression; (b) leave it and say so in `01 § 19`, since a program that compares two
-numbers and prints the answer is the only case that sees the difference.
+Two findings came out of it, and both were worth the stage. First, the text scan that answers "is
+this piece a comparison" did not stop at `;`, so it read on into the *next* statement: `let a = 3;`
+followed by `let ok = a < 5;` marked `a` as a boolean and a program with no boolean in it printed
+`true true` for `10 3`. A scan over source is a parser and needs the parser's terminators. Second,
+`karatn` could not read a hexadecimal literal at all: `expr_term` took the leading `0` as a complete
+number and refused the `x`, which is why the printer that writes `0x65757274` first broke the
+compiler's own fixpoint. `01 § 3` has radix prefixes, `karatc` has had them since v0.27 and the Rust
+lexer from the start; `karatn` now does too.
 
-Blocked by. A decision about whether `{}` is specified to print a boolean as a word.
+Guards. `bootstrap/karatn/examples/bool.krt` reaches a boolean four ways — a name bound to a
+comparison, `!`, a call declared `-> bool`, and a comparison written where it is printed — and
+`bootstrap/karatn.ps1` requires stage 0, stage 1 and stage 2 to produce the same 6,144-byte image
+and to print the same 47 bytes, which were taken from `karat run` first: **49/49**. `11 § 2`'s
+builtin table now says what a `{}` slot does with a `bool`, because a rule that three engines follow
+by agreement and no document states is a rule that the fourth engine will break.
+
 ### Closed in v0.37 — `karatc` reads `karatn`, and the ladder runs without Rust in it
 
 Everything in the paragraph below was true of v0.36 and is false of v0.37, so it stays as the

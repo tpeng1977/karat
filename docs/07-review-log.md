@@ -1347,3 +1347,23 @@ handle so the environment matched, and on the first-chance `0xC0000005` printed
 pointers into a 256 MiB chunk. That combination is only possible if the magic was written somewhere
 else, and the disassembler showed exactly where.
 
+
+## Pass 62 — a word is a kind, and a scan is a parser
+
+The last item in `00 § Open` of the "the two engines disagree" species, and the first one where the
+item itself was half wrong. Two bugs underneath it, both of them a scanner that stopped too late.
+
+| id | file | finding | disposition |
+|---|---|---|---|
+| R62-01 | `bootstrap/karatn/src/main.krt` (`KIND_BOOL`, `emit_kbool`, `stmt_print`) | `println!("{}", a == b)` printed `true` from `karat run` and `1` from an image. An image has one value width and one printer for numbers, and the kind table had no word for a boolean. There is a third kind now, and a routine `LBL_KBOOL` that builds the four or five bytes at `[rbp-64]` and writes them: no string object, no fixup, one `WriteFile`, the same shape as the trap printer. | fixed |
+| R62-02 | same (`expr_is_bool`, `cmp_is_bool`) | Knowing a boolean when it is printed, where a scanner can see it, has four sources — the literals and `!x`; the kind a `let` recorded; a function declared `-> bool`; a comparison at the piece's own bracket depth. The first three are recorded, the fourth is scanned. `<<` and `>>` are excluded, because a shift answers a number. | fixed |
+| R62-03 | same (`ret_kind`, `fn_ret_bool`, `S_FN`) | `S_FN`'s fourth word was "returns a `str`", a boolean; `bigger(b, a)` printed `1` because of it. It holds `1` for `str`, `2` for `bool`, `0` otherwise, `ret_kind` reads the declaration and `fn_ret_bool` asks the table. One word, two questions, and the second one did not exist until the printer needed it. | fixed |
+| R62-04 | same (`cmp_is_bool`) | The scan stopped at the comma and the closing bracket and **not** at `;`, so `let a = 3;` read on into `let ok = a < 5;`, found `<`, and marked `a` a boolean: `println!("{} {}", a + b, ok)` printed `true true` where the interpreter printed `10 true`, and a program with no boolean in it at all was wrong. Two probes, differing only by the presence of a boolean `let`, put the boundary in one minute. | fixed |
+| R62-05 | same (`expr_term`) | `0x` was a literal this compiler could not read: `expr_term` took the leading `0` as a complete number and refused the `x`. The new printer writes `t32(S, C, 0x65757274)`, so `karatn` refused its own source with `cannot parse near byte 67592 (check 61)` and the fixpoint came back as `0 B`. `01 § 3` has radix prefixes, `karatc` has had them since v0.27 and the Rust lexer from the start; `expr_term` reads `0x`/`0X` now. | fixed |
+| R62-06 | `bootstrap/karatn/examples/bool.krt`, `bootstrap/karatn.ps1` | New fixture and three checks: a name bound to a comparison, `!`, a call declared `-> bool` and a comparison written in the slot, printed from stage 0, stage 1 and stage 2 — the same 6,144 B image, the same 47 B of output, the expectation taken from `karat run` first. 46/46 → **49/49**. | fixed |
+| R62-07 | `11 § 2`, `12 § 8.11`, `00 § Open`, `CHANGELOG`, `README`, `AGENTS` | The rule stated where a program's behaviour is specified rather than only where it is implemented, and the numbers measured in the same change: 43 files / 77,937 tokens / 606 items / 435 functions / 6,803 statements, stage 0 263,168 B (native, 148 fn, 259,202 B of x86-64, 77 strings), the fixpoint 315,904 B, `karatc`'s C for `karatn` 162,960 B, `cc -O2` 345,801 B, `karatc` as machine code 179,200 B unmoved, `main.krt` 4,843 lines, 49/49. | fixed |
+
+The lesson is R62-04, not R62-01. Adding a kind was mechanical; the part that was wrong for ten
+minutes was a loop that read source text and decided when to stop, and it stopped where the author's
+first test stopped rather than where the grammar stops. Any scan over source is a parser: it needs
+the terminators of the construct it is scanning, or it will read the next statement and answer for it.

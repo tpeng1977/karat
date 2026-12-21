@@ -54,7 +54,7 @@ reaches `user32`/`gdi32` through `extern "system"` declarations it writes itself
 | `as` casts to `u8..u64`, `i8..i64`, `f32/f64`, `usize` | yes | yes | integer casts mask to the target width (`300 as u8 == 44`) |
 | bitwise `& \| ^ << >>` | yes | yes | on `i64`; a shift count is masked to 0–63 |
 | `unsafe(reason: "…")` blocks | yes | yes | the reason is read and dropped: it is `check`'s evidence, not `run`'s |
-| `println!` `print!` `eprintln!` `format!` `vec!` `assert!` `assert_eq!` `panic!` | yes | yes | `{}`, `{name}`, `{:>10}`, `{:<12}`, `{:^9}`, `{:.2}` |
+| `println!` `print!` `eprintln!` `format!` `vec!` `assert!` `assert_eq!` `panic!` | yes | yes | `{}`, `{name}`, `{:>10}`, `{:<12}`, `{:^9}`, `{:.2}`; a `{}` slot prints a `bool` as `true` or `false` in every engine (`12 § 8.11`) |
 
 Anything else is a parse error, not silence: the parser skips only the *items* in the third
 row, because those are declaration forms whose meaning lives in the checker. In particular

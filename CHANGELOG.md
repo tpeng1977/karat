@@ -1,3 +1,37 @@
+## v0.39 — `true` is a word in an image, and `0x` is a literal
+
+The last open item of the "the interpreter and the compiler disagree" class: `println!("{}", a == b)`
+printed `true` from `karat run` and `1` from an image `karatn` wrote. `karatc` had emitted
+`krt_bool_str(...)` all along — the open item's claim that the C route printed `1` was a claim about
+one program, not about its lowering.
+
+So `karatn` learned to print a boolean, which meant it had to know one when it saw one. A third kind
+(`KIND_BOOL`), a routine `LBL_KBOOL` that builds `true` or `false` in its own frame (four or five
+bytes at `[rbp-64]`, a length, one `WriteFile`, no string object and no fixup), and one predicate
+`expr_is_bool` with four sources: the literals and `!x`; the kind a `let` recorded; a function's
+declared `-> bool`, which is a new value in `S_FN`'s fourth word (`ret_kind` decides it, `fn_ret_bool`
+asks it); and a comparison at the piece's own bracket depth, found by scanning for `==`, `!=`, `<`,
+`>`, `<=`, `>=` and excluding `<<`/`>>`.
+
+Two bugs came out of it. The text scan did not stop at `;`, so `let a = 3;` read on into the next
+line, found the `<` of `let ok = a < 5;`, and marked `a` as a boolean: a program with no boolean in it
+printed `true true` where the interpreter printed `10 3`. And `karatn` could not read a hexadecimal
+literal — `expr_term` took the leading `0` as a complete number and refused the `x` — which is why the
+new printer, written as `t32(S, C, 0x65757274)`, first broke the compiler's own fixpoint with
+`cannot parse near byte 67592 (check 61)`. `01 § 3` has radix prefixes; `karatc` has had them since
+v0.27 and the Rust lexer from the start. `expr_term` reads `0x`/`0X` now.
+
+Guards. `bootstrap/karatn/examples/bool.krt` reaches a boolean four ways and the gate requires stage
+0, stage 1 and stage 2 to write the same 6,144-byte image and print the same 47 bytes, taken from
+`karat run` first: `bootstrap/karatn.ps1` is **49/49**. `11 § 2` states the rule.
+
+This state's numbers: `karatn` 263,168 B (259,202 B of x86-64, 148 functions, 77 strings); the C
+`karatc` writes for `karatn` 162,960 B; `cc -O2` of that C 345,801 B; the image it writes 315,904 B,
+identical from the native build, from the C route, from the pipe, from an argument and from the
+compiler's own file write; `karatc` as machine code 179,200 B and it writes the same 162,960 B.
+`diff` 43 files / 77,937 tokens, `shape` 606 items, `census` 435 functions / 6,803 statements, all
+with 0 mismatches. Ladder 6/6, agree 19 checks / 0 failures, native 23/23, selfhost fixpoint + 4/4,
+proofs 0 failures, bench inside its baseline.
 ## v0.38 — one byte, and the ladder that is now all claim
 
 Rung 5b of `bootstrap/ladder.ps1` was failing with `0xC0000005` after writing the right bytes, at a
