@@ -5,7 +5,22 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.20 (this repository state) — the fixpoint does not depend on one backend
+## v0.21 (this repository state) — an image compiled by `karatn` reads the pipe
+
+The fixpoint rests on one fact that had only ever been exercised by the compiler itself:
+`karatn` reads its own source from stdin. Nothing checked that a *generated* image does the same,
+so a compiler whose `read_stdin` lowering was wrong could still reproduce itself, because it
+would be wrong the same way at every stage.
+
+- **`bootstrap/karatn/examples/stdin-echo.krt`** — reads stdin, prints `len {}`, then counts the
+  newlines in it. Five bytes (`a\nbc\n`) must give `len 5` and `newlines 2`. The expectation was
+  taken from `karat run` first, then from the `karatn`-built image, and only then written into
+  the gate.
+- **`bootstrap/karatn.ps1` is 18/18**: the new check compiles the fixture with stage 0, runs the
+  image with the five bytes redirected in, and compares stdout byte for byte.
+- Nothing else changed; the fixpoint is still 144,896 bytes from both backends.
+
+## v0.20 — the fixpoint does not depend on one backend
 
 v0.19 showed that `karatn` reproduces itself. That is a statement about *one* compiler writing
 the same bytes twice, and it cannot see a backend that corrupts bytes on the way out. This

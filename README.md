@@ -17,8 +17,8 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **40 files,
-61,479 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **40 files, 461 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **40 files, 374 functions, 5,283
+61,561 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **41 files, 460 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **41 files, 375 functions, 5,294
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,416 lines of Karat) is the compiler itself: it reads a `.krt` file and
@@ -38,7 +38,7 @@ that one writes the same 144,896 bytes too — the fixpoint is a property of the
 backend, and comparing the two is how a text-mode `stdout` that wrote `0x0D` before every `0x0A`
 (and silently corrupted every image) was found. `bootstrap/karatn.ps1` takes both fixpoints and then
 compiles six fixtures with all three stages, runs each image and compares the output with what was
-written down before the run: **17/17** (`12 § 8.11`).
+written down before the run, plus one image that reads five bytes from the pipe and counts their\nnewlines: **18/18** (`12 § 8.11`).
 
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,

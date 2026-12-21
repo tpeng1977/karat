@@ -1094,3 +1094,10 @@ Not done: `read_file`, `arg`, `eprintln!`, and multi-`{}` format strings. All I/
 | R41-05 | `12 § 8.11` | The section says what the two-backend check is for and what it found, and the closing claim names the dependency it no longer has: two backends reach the same fixpoint from the same source. | kept |
 | R41-06 | `00 § Canonical numbers` | `stage1.c` 93,804 → 91,013 bytes (the 2,869 CRs are gone), and the direct-fixpoint row carries the `karat build` image comparison. | fixed |
 | R41-07 | `bootstrap/karatn` | Still a stdin filter: it has no `open`, no arguments, no warnings, no separate compilation. Written down in `12 § 8.11` as the shape of the tool, not as a compiler driver. | moved |
+## Pass 42 — the mechanism the fixpoint stands on, checked from the other side
+
+| id | where | what | disposition |
+|---|---|---|---|
+| R42-01 | `bootstrap/karatn/examples/stdin-echo.krt` | The fixpoint only ever proved `karatn` reads its own source from stdin; a `read_stdin` lowering that was wrong in the same way at every stage would still reproduce itself byte for byte. A fixture now reads five bytes through the generated image and counts the newlines in them. | fixed |
+| R42-02 | `bootstrap/karatn.ps1` | 17/17 → 18/18: the new check compiles the fixture with stage 0, redirects the five bytes in, and compares stdout byte for byte against the expectation `karat run` printed first. | fixed |
+| R42-03 | `12 § 8.11`, `00 § Canonical numbers`, `README`, `AGENTS` | The gate count and the sentence that describes what it takes move together, as `00 § Canonical numbers` requires. | fixed |

@@ -1011,7 +1011,10 @@ fixtures and requires that stage 0, stage 1 and stage 2 produce the *same image*
 `empty` 2,048 B, `strings` 2,560 B, `expr` 3,072 B, `control` 4,096 B, `memory` 3,072 B,
 `shapes` 4,096 B — that every image is PE32+ with `.text` at `0x1000`, that each runs and prints
 exactly the bytes written down in the script, and that two pieces of bad source are refused at
-both stages. **17/17.** The expectations were taken from `karat run` first, so the gate is "the
+both stages. A seventh fixture, `stdin-echo`, is then compiled and run with five bytes on the
+pipe (`a\nbc\n`) and must print `len 5` and `newlines 2` — the fixpoint rests on `karatn` reading
+its own source from stdin, and that is the same mechanism seen from the generated side.
+**18/18.** The expectations were taken from `karat run` first, so the gate is "the
 three engines agree" rather than "the bytes are whatever we emitted".
 
 **The two-backend check is not ceremony.** Before it existed, `karat build bootstrap/karatn`

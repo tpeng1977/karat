@@ -1,0 +1,22 @@
+// Images produced by `bootstrap/karatn` read the pipe, which is the one thing the fixpoint rests
+// on: `karatn` reads its own source from stdin, so a compiler that could not read stdin could not
+// compile itself. This fixture exercises that from the *generated* side — the image reads five
+// bytes and says how many of them were newlines — and it is checked by `bootstrap/karatn.ps1`
+// with the bytes written down there (`12 § 8.11`).
+fn main() {
+    let s = read_stdin();
+    let n = len(s);
+    println!("len {}", n);
+    let mut k = 0;
+    let mut count = 0;
+    while k < n
+        invariant { k >= 0 }
+        decreases { n - k }
+    {
+        if byte_at(s, k) == 10 {
+            count += 1;
+        }
+        k += 1;
+    }
+    println!("newlines {}", count);
+}

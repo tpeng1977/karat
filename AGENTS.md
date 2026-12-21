@@ -189,7 +189,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `17/17` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `18/18` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, six fixtures are
 identical from three stages and print what was written down, bad source is refused at both
 stages, and the same compiler built by the *other* backend (`karat build`, C + `cc`) writes the
@@ -254,12 +254,12 @@ the two is wrong — say which in your change.
 
 The same transcript, after `bootstrap/karatn` became a fixed point: `check examples vendor
 bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**; `bootstrap/diff.ps1` reports
-**40 files / 61,475 tokens / 0 mismatches**, `bootstrap/shape.ps1` **40 files / 459 items / 0
-mismatches**, `bootstrap/census.ps1` **40 files / 374 functions / 5,284 statements / 0
+**41 files / 61,561 tokens / 0 mismatches**, `bootstrap/shape.ps1` **41 files / 460 items / 0
+mismatches**, `bootstrap/census.ps1` **41 files / 375 functions / 5,294 statements / 0
 mismatches** (the counts rose because `bootstrap/karatn`'s own source and fixtures are now in the
 census, and because `skip_balanced` no longer counts a `>>` in a body as two closers — five items
 of `karatn/src/main.krt` had been invisible, `12 § 8.11`); `bootstrap/selfhost.ps1` reports the C
-fixpoint and 4/4; `bootstrap/karatn.ps1` reports **17/17** with stage 0 at 137,216 B (native) and
+fixpoint and 4/4; `bootstrap/karatn.ps1` reports **18/18** with stage 0 at 137,216 B (native) and
 334,882 B (C), stages 1 and 2 both at 144,896 B, and both backends' images identical; `tests/native.ps1` reports **17/17** agreeing three ways;
 `tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures. `read_stdin` is a builtin in all
 three engines now (`12 § 8.11`), and the `c` backend's version switches `stdin` to binary mode:

@@ -114,7 +114,24 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes')) 
     Say ($r.ExitCode -eq 0 -and $same) ("$name.exe printed $($got.Length) B, byte for byte")
 }
 
-# 5. Refusal. The compiler says which check refused it and writes no image.
+# 5. An image that reads the pipe. `karatn` reads its own source from stdin, so a compiler that
+#    could not read stdin could not compile itself — this checks the same mechanism from the
+#    generated side, on five bytes whose newline count was written down here first.
+$inFile = Join-Path $work 'five.txt'
+[IO.File]::WriteAllBytes($inFile, [Text.Encoding]::UTF8.GetBytes("a`nbc`n"))
+$se = Compile $stage0 (Join-Path $crate 'examples\stdin-echo.krt') 'stdin-echo'
+$seOut = Join-Path $work 'stdin-echo.out'
+$r = Start-Process $se -RedirectStandardInput $inFile -RedirectStandardOutput $seOut -PassThru -NoNewWindow
+if (-not $r.WaitForExit(60000)) { $r.Kill(); throw 'stdin-echo.exe did not finish in 60 s' }
+$got = [IO.File]::ReadAllBytes($seOut)
+$want = [Text.Encoding]::UTF8.GetBytes("len 5`nnewlines 2`n")
+$same = $got.Length -eq $want.Length
+if ($same) {
+    for ($i = 0; $i -lt $got.Length; $i++) { if ($got[$i] -ne $want[$i]) { $same = $false; break } }
+}
+Say ($r.ExitCode -eq 0 -and $same) ("stdin-echo.exe read 5 B from the pipe and printed $($got.Length) B, byte for byte")
+
+# 6. Refusal. The compiler says which check refused it and writes no image.
 $badSrc = Join-Path $work 'bad.krt'
 Set-Content -Path $badSrc -Value "fn main() { x = 1; }" -NoNewline -Encoding utf8
 $badExe = Join-Path $work 'bad.exe'
@@ -133,4 +150,4 @@ Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 1 refused it too, 
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 17/17'
+Write-Host 'karatn: 18/18'
