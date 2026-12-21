@@ -476,6 +476,7 @@ fn builtin_ty(name: &str) -> Option<Ty> {
     match name {
         "len" | "byte_at" => Some(Ty::Int),
         "read_file" => Some(Ty::Str),
+        "read_stdin" => Some(Ty::Str),
         "arg" => Some(Ty::Str),
         "substr" => Some(Ty::Str),
         "zeros" => Some(Ty::Arr),
@@ -571,6 +572,7 @@ struct Gen<'a> {
 struct Usage {
     str: bool,
     read: bool,
+    read_stdin: bool,
     zeros: bool,
     arg: bool,
     index: bool,
@@ -866,6 +868,12 @@ impl<'a> Gen<'a> {
                 self.used.read = true;
                 self.used.str = true;
                 self.call_rt("rt_read_file");
+                Ok(Ty::Str)
+            }
+            "read_stdin" => {
+                self.used.read_stdin = true;
+                self.used.str = true;
+                self.call_rt("rt_read_stdin");
                 Ok(Ty::Str)
             }
             "zeros" => {
@@ -1751,6 +1759,50 @@ impl<'a> Gen<'a> {
         self.em.mov_ri32(RCX, 1);
         self.em.call_import("ExitProcess");
         self.em.ret();
+        }
+
+        if self.used.read_stdin {
+            // `rt_read_stdin()` → a string object holding every byte on stdin. One megabyte is
+            // the working ceiling and a short read is the length: a compiler that reads its own
+            // source through this never needs more, and a larger stream is a refusal, not a
+            // truncation. GetStdHandle(-10) is stdin; ReadFile needs a handle, not a stream.
+            self.em.label("rt_read_stdin");
+            self.em.push_rbp();
+            self.em.mov_rr(RBP, RSP);
+            self.em.align_stack();
+            self.em.sub_rsp();
+            let at = self.em.code.len() - 4;
+            self.em.code[at..at + 4].copy_from_slice(&64i32.to_le_bytes());
+            self.em.xor_rr(RCX, RCX);
+            self.em.mov_ri64(RDX, 1_048_576 + 16);
+            self.em.mov_ri64(R8, 0x3000);
+            self.em.mov_ri64(R9, 4);
+            self.em.call_import("VirtualAlloc");
+            self.em.store(RAX, -8); // object
+            self.em.mov_ri32(RCX, -10);
+            self.em.call_import("GetStdHandle");
+            self.em.store(RAX, -16); // stdin
+            self.em.mov_rr(RCX, RAX);
+            self.em.load(RDX, -8);
+            self.em.add_imm8(RDX, 8);
+            self.em.mov_ri64(R8, 1_048_576);
+            self.em.lea_rbp(R9, -24);
+            self.em.store_rsp_imm(32, 0);
+            self.em.store_rsp_imm(40, 0);
+            self.em.call_import("ReadFile");
+            self.em.load(RCX, -8);
+            self.em.load(RDX, -24);
+            self.em.mov_disp8_r(RCX, 0, RDX); // [obj] = bytes read
+            // A NUL past the last byte, so what was read can be handed to anything that wants
+            // a C string; `byte_at` still stops at the length word.
+            self.em.load(RCX, -8);
+            self.em.add_rr(RCX, RDX);
+            self.em.add_imm8(RCX, 8);
+            self.em.xor_rr(RAX, RAX);
+            self.em.mov_byte_indirect(RCX, RAX);
+            self.em.load(RAX, -8);
+            self.em.leave();
+            self.em.ret();
         }
 
         if self.used.zeros {

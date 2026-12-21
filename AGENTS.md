@@ -73,8 +73,15 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (2,416 lines)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (799 lines)
   tests/               four programs whose output is checked in beside them as `.expected`
+bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
+                       executable subset, written in that subset, emitting x86-64 and PE32+
+  src/main.krt         lexer + parser + encoder + linker for the subset; reads its source on
+                       stdin and writes the image to stdout, so `karatn src > out.exe` (2,700+ lines)
+  examples/            six fixtures plus stdin-echo, each compiled by stages 0, 1 and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)
+bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtures, every image a
+                       PE32+ that runs and prints what was written down, bad source refused twice
 bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
 bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
 bootstrap/census.ps1   the statement diff: 260 functions, 3,234 statements, 0 mismatches
@@ -168,8 +175,8 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All eight gates must be green. `karat check` must exit 0 on every crate under `examples/` and
-`vendor/`; `tests/run.ps1` must report every fixture failing exactly as specified;
+All nine gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+`vendor/` and `bootstrap/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `bootstrap/diff.ps1` must report 0 mismatches, because it is the only check that the Karat
 front end and the Rust front end agree on what a token is; `bootstrap/shape.ps1` and
 `bootstrap/census.ps1` must report 0 mismatches for the same reason one level up — items, then
@@ -182,7 +189,12 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. A
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `15/15` — the
+compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, six fixtures are
+identical from three stages and print what was written down, and bad source is refused at both
+stages — because it is the only check that Karat reaches machine code *without* a C compiler, and
+the fixpoint is the only thing that says the language it accepts is the language it is written in
+(`docs/12 § 8.11`). A
 non-zero exit with new diagnostics, or a fixture whose codes moved, is a regression unless
 you are changing that diagnostic on purpose, in which case the crate, the expectation and
 the doc line change in the same commit.
@@ -235,6 +247,22 @@ and its binary prints one sum from `seq`, `par_run` and `gpu_run`; `build exampl
 (6 cores / 12 threads, RTX 3060 Laptop) 200,000,000 elements take 236 ms on one core, 47 ms on
 twelve threads and 3 ms on the GPU (`docs/12 § 9`). If your run disagrees with this paragraph, one of
 the two is wrong — say which in your change.
+
+## Baseline, re-measured 2026-12-21
+
+The same transcript, after `bootstrap/karatn` became a fixed point: `check examples vendor
+bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**; `bootstrap/diff.ps1` reports
+**40 files / 61,479 tokens / 0 mismatches**, `bootstrap/shape.ps1` **40 files / 461 items / 0
+mismatches**, `bootstrap/census.ps1` **40 files / 374 functions / 5,283 statements / 0
+mismatches** (the counts rose because `bootstrap/karatn`'s own source and fixtures are now in the
+census, and because `skip_balanced` no longer counts a `>>` in a body as two closers — five items
+of `karatn/src/main.krt` had been invisible, `12 § 8.11`); `bootstrap/selfhost.ps1` reports the C
+fixpoint and 4/4; `bootstrap/karatn.ps1` reports **15/15** with stage 0 at 137,216 B and stages 1
+and 2 both at 144,896 B, byte-identical; `tests/native.ps1` reports **17/17** agreeing three ways;
+`tests/proofs.ps1 -Fuzz 30` reports 108 comparisons / 0 failures. `read_stdin` is a builtin in all
+three engines now (`12 § 8.11`), and the `c` backend's version switches `stdin` to binary mode:
+without it the same 524-byte source arrived as 523 bytes and `karat run` and the emitted binary
+disagreed about `len`.
 
 
 ## Hard rules

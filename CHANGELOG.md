@@ -5,6 +5,32 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
+## v0.19 (this repository state) — the fixpoint: `karatn` compiles `karatn`
+
+`karat native bootstrap/karatn` gives a 137,216-byte compiler; that compiler reads its own
+2,700-line source and writes a 144,896-byte PE32+ image with no C in the path; running *that*
+image on the same source writes the same 144,896 bytes, byte for byte. Stage 1 equals stage 2,
+which is what makes "Karat compiles Karat" a measurement rather than a diagram.
+
+- **`bootstrap/karatn.ps1`** is now a ninth gate and takes the compiler's own interface: source
+  on stdin, image on stdout. Fifteen checks — stage 0 built, the fixpoint, six fixtures compiled
+  three ways (stage 0, 1, 2) to the same image, PE32+ headers, each fixture run and compared
+  byte for byte against an expectation taken from `karat run`, and two pieces of bad source
+  refused at both stages. Prints `karatn: 15/15`.
+- **Four bugs**, each found by planting an `eprintln!` and reading which line printed last:
+  the array index was scaled by 1 instead of 8 (`0x10` SIB byte on the `[i64]` path, so only
+  constant indices — folded into the displacement — read the right word); `return` in `main`
+  emitted `leave; ret` and returned into the PE entry stub, where this box's injected sandbox
+  DLL blocks forever (`S_INMAIN` now routes it to `ExitProcess(0)`); statement dispatch treated
+  any `[` as the start of `a[i] = v`, so `a[0] & 255` as a tail expression was a parse error
+  (`index_store_at` requires a lone `=` after the brackets); `sym_find` scanned forward, so a
+  block's own `let` read the outer variable's slot (newest-first now).
+- **`bootstrap/lexer`'s item grammar** counted `>>` as two closers in *every* balanced group, so
+  a `>>` inside a function body ended the body early and swallowed the item after it — five
+  functions were missing from the item census of `bootstrap/karatn/src/main.krt`, which is why
+  `bootstrap/shape.ps1` had been red. `skip_balanced` applies that rule only inside `<..>`.
+- **`read_stdin`** is a builtin in `tools/karat` (`native.rs` and `interp.rs`), because the
+  compiler has to read its input from a pipe and the subset has no `open`.
 ## v0.17 — karatn gains memory: `[i64]`, `str` values, and five builtins
 
 A Karat value that is not a number is a pointer at machine level, and both shapes share one
@@ -129,7 +155,7 @@ refused with a check number and no image. `karat check` on 20 crates stays 0/0, 
 What this does not do yet: branches, loops, functions other than `main`, calls, arrays, and
 `str` values. `karatn` still cannot compile `karatn`; that is the next delivery, and it needs
 exactly those four things.
-## v0.14 (this repository state)
+## v0.14
 
 **A compiler for Karat, written in Karat, and the byte channel it needed**
 

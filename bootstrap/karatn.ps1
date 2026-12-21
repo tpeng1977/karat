@@ -1,13 +1,19 @@
 # language: PowerShell
-# Gate 9: the Karat-written compiler.
+# Gate 9: the Karat-written compiler, and its self-hosting fixpoint.
 #
-# `bootstrap/karatn` is a compiler for a small language, written in Karat. This gate proves it
-# is a compiler and not a mock:
+# `bootstrap/karatn` is a compiler written in Karat that emits x86-64 and a PE32+ image with no C
+# and no `cc` behind it. This gate proves it is a compiler, not a mock, and that it can compile
+# itself:
 #
-#   1. build it with the direct backend — no C, no cc;
-#   2. compile each example, and check the image is a PE32+ console executable;
-#   3. run each image, and compare its bytes with the text the example should print;
-#   4. check that source it cannot parse is refused, with an exit code and no image.
+#   1. build stage 0 with the direct backend (`karat native`) — the Rust front end, no C, no cc;
+#   2. stage 0 compiles its own source into stage 1, and stage 1 compiles the same source into
+#      stage 2; stage 1 must equal stage 2 byte for byte (the fixpoint, docs/12 § 8.11);
+#   3. on every example, all three compilers must produce the *same* image, byte for byte — a
+#      fixpoint would also hold if the compiler were consistently wrong, so the images are also
+#      checked against what the example is supposed to print, run through the interpreter
+#      (`karat run`) and written down here before the tool was run;
+#   4. each image is a PE32+ console executable and prints exactly the bytes the example asks for;
+#   5. source it cannot parse is refused, with a diagnostic on stderr and no image.
 #
 # The images are produced one byte at a time through `write_byte`, so the comparison is on bytes
 # and not on lines: `print!` must not grow a newline, and `\t` must be 0x09.
@@ -26,40 +32,66 @@ function Say($ok, $what) {
 }
 $bad = 0
 
+# Run one compiler with the source on stdin and the image on stdout. Returns the image path.
+function Compile($compiler, $src, $tag) {
+    $exe = Join-Path $work "$tag.exe"
+    $err = Join-Path $work "$tag.err"
+    $p = Start-Process $compiler -RedirectStandardInput $src -RedirectStandardOutput $exe -RedirectStandardError $err -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    return $exe
+}
+
+function SameBytes($a, $b) {
+    $x = [IO.File]::ReadAllBytes($a); $y = [IO.File]::ReadAllBytes($b)
+    if ($x.Length -ne $y.Length) { return $false }
+    for ($i = 0; $i -lt $x.Length; $i++) { if ($x[$i] -ne $y[$i]) { return $false } }
+    return $true
+}
+
 Write-Host 'karatn: a compiler for Karat, written in Karat'
 
 if (-not (Test-Path $karat)) { throw "no $karat — run cargo build --release in tools/karat" }
 
-# 1. The compiler itself, through the direct backend.
-$karatn = Join-Path $work 'karatn.exe'
-& $karat native $crate --out $karatn | Out-Null
-Say ($LASTEXITCODE -eq 0 -and (Test-Path $karatn)) ('karat native built ' + (Split-Path -Leaf $karatn) + ' (' + (Get-Item $karatn).Length + ' B)')
+# 1. Stage 0: the compiler through the direct backend.
+$stage0 = Join-Path $work 'karatn.exe'
+& $karat native $crate --out $stage0 | Out-Null
+Say ($LASTEXITCODE -eq 0 -and (Test-Path $stage0)) ('stage 0: karat native built karatn.exe (' + (Get-Item $stage0).Length + ' B)')
 
-# 2 and 3. Each example: compile, check the image, run it, compare the bytes.
+# 2. The fixpoint: stage 1 and stage 2 are the same file.
+$own = Join-Path $crate 'src\main.krt'
+$s1 = Compile $stage0 $own 'stage1'
+$s2 = Compile $s1 $own 'stage2'
+$l1 = (Get-Item $s1).Length; $l2 = (Get-Item $s2).Length
+Say ($l1 -gt 4096 -and (SameBytes $s1 $s2)) "fixpoint: stage1 == stage2, $l1 B byte for byte"
+
+# 3 and 4. Every example: three compilers agree, the image is a PE32+, and it prints the text.
 $expected = @{
     'empty'   = ''
     'strings' = "hello from karatn`nno newline here`nand a tab:`there`na quote: `", a backslash: \, a nul next: `0 end.`n"
     'expr'    = "42`n67`n-7`n0`n-10`n14`n"
     'control' = "55`n5050`n18`nnegative`nzero`npositive`n012!`n"
     'memory'  = "5`n30`n16`n5`n101`nA`n"
+    'shapes'  = "3 0 428 428 431`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes')) {
     $src = Join-Path $crate "examples\$name.krt"
-    $exe = Join-Path $work "$name.exe"
-    $out = Join-Path $work "$name.out"
-    $err = Join-Path $work "$name.err"
-    $p = Start-Process $karatn -ArgumentList $src -RedirectStandardOutput $exe -RedirectStandardError $err -PassThru -NoNewWindow
-    $p.WaitForExit()
-    $img = [IO.File]::ReadAllBytes($exe)
+    $a = Compile $stage0 $src "$name.s0"
+    $b = Compile $s1 $src "$name.s1"
+    $c = Compile $s2 $src "$name.s2"
+    Say ((Get-Item $a).Length -gt 512 -and (SameBytes $a $b) -and (SameBytes $a $c)) ("$name.krt: stage0 == stage1 == stage2 (" + (Get-Item $a).Length + ' B)')
+
+    $img = [IO.File]::ReadAllBytes($a)
     $isPe = $img.Length -ge 0x200 -and $img[0] -eq 0x4D -and $img[1] -eq 0x5A -and $img[0x40] -eq 0x50 -and $img[0x41] -eq 0x45
     $machine = [BitConverter]::ToUInt16($img, 0x44)
     $entry = [BitConverter]::ToUInt32($img, 0x58 + 16)
     $subsys = [BitConverter]::ToUInt16($img, 0x58 + 68)
-    Say ($isPe -and $machine -eq 0x8664 -and $entry -ge 0x1000 -and $entry -lt 0x2000 -and $subsys -eq 3) ("$name.krt → $($img.Length) B PE32+ (.text at 0x$($entry.ToString('x')), console)")
+    $imgsize = [BitConverter]::ToUInt32($img, 0x58 + 56)
+    Say ($isPe -and $machine -eq 0x8664 -and $entry -ge 0x1000 -and $entry -lt $imgsize -and $subsys -eq 3) ("$name.exe → $($img.Length) B PE32+ (entry at 0x$($entry.ToString('x')), console)")
 
-    $r = Start-Process $exe -RedirectStandardOutput $out -PassThru -NoNewWindow
-    $r.WaitForExit()
+    $out = Join-Path $work "$name.out"
+    $r = Start-Process $a -RedirectStandardOutput $out -PassThru -NoNewWindow
+    if (-not $r.WaitForExit(60000)) { $r.Kill(); throw "$name.exe did not finish in 60 s" }
     $got = [IO.File]::ReadAllBytes($out)
     $want = [Text.Encoding]::UTF8.GetBytes($expected[$name])
     $same = $got.Length -eq $want.Length
@@ -69,17 +101,23 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory')) {
     Say ($r.ExitCode -eq 0 -and $same) ("$name.exe printed $($got.Length) B, byte for byte")
 }
 
-# 4. Refusal. The compiler says which check refused it and writes no image.
+# 5. Refusal. The compiler says which check refused it and writes no image.
 $badSrc = Join-Path $work 'bad.krt'
 Set-Content -Path $badSrc -Value "fn main() { x = 1; }" -NoNewline -Encoding utf8
 $badExe = Join-Path $work 'bad.exe'
 $badErr = Join-Path $work 'bad.err'
-$p = Start-Process $karatn -ArgumentList $badSrc -RedirectStandardOutput $badExe -RedirectStandardError $badErr -PassThru -NoNewWindow
-$p.WaitForExit()
+$p = Start-Process $stage0 -RedirectStandardInput $badSrc -RedirectStandardOutput $badExe -RedirectStandardError $badErr -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'bad.krt: the compiler did not finish in 30 s' }
 $said = (Get-Content $badErr -Raw).Trim()
 $empty = (Get-Item $badExe).Length -eq 0
-Say ($said -like 'karatn: cannot parse*' -and $empty) ("refused an undeclared name, wrote no image: `"$said`"")
+Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 0 refused an undeclared name, wrote no image: `"$said`"")
+
+$p = Start-Process $s1 -RedirectStandardInput $badSrc -RedirectStandardOutput (Join-Path $work 'bad2.exe') -RedirectStandardError (Join-Path $work 'bad2.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'bad.krt: stage 1 did not finish in 30 s' }
+$said = (Get-Content (Join-Path $work 'bad2.err') -Raw).Trim()
+$empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
+Say ($said -like 'karatn: cannot parse*' -and $empty) ("stage 1 refused it too, wrote no image: `"$said`"")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad check(s) failed"; exit 1 }
-Write-Host 'karatn: 8/8'
+Write-Host 'karatn: 15/15'

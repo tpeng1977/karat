@@ -95,7 +95,10 @@ A tiny evaluator that pretended to implement `01` would be a lie. What it actual
 ## 4. Builtins
 
 Functions: `len abs sqrt sin cos tan atan2 floor ceil round pow min max now_ms sleep_ms rand`,
-plus the four a front end needs: `read_file(path) -> str`, `byte_at(s, i) -> i64` (`0` out of
+plus the five a front end needs: `read_file(path) -> str`, `read_stdin() -> str` (every byte on
+the pipe, and the bytes are **not** newline-translated: the `c` backend switches `stdin` to binary
+mode for it, because a 524-byte source that arrives as 523 makes two engines disagree about
+`len`, `12 § 8.11`), `byte_at(s, i) -> i64` (`0` out of
 range), `substr(s, from, to) -> str` (byte offsets, clamped: the bytes a front end saw when it
 found a name), `args() -> [str]` (`argv[1..]`, so `karat run <crate> -- …` reaches the program).
 `len(str)` is **bytes**, matching the C runtime's `strlen`, so an offset computed from one

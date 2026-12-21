@@ -483,6 +483,17 @@ impl Interp {
                     Err(e) => err(format!("cannot read `{path}`: {e}")),
                 }
             }
+            // The same bytes `read_file` would give, from the pipe: what a compiler that is handed
+            // its source on stdin needs, and the one builtin `bootstrap/karatn` could not be
+            // written without (`12 § 8.11`).
+            "read_stdin" => {
+                use std::io::Read as _;
+                let mut s = String::new();
+                match std::io::stdin().read_to_string(&mut s) {
+                    Ok(_) => Ok(Value::Str(Rc::new(s))),
+                    Err(e) => err(format!("cannot read stdin: {e}")),
+                }
+            }
             "byte_at" => {
                 let Value::Str(s) = &a0 else {
                     return err(format!("`byte_at` needs a string, found {}", a0.type_name()));

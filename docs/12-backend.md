@@ -991,6 +991,53 @@ a mistake: the interpreter and the backend are separate code, and the expectatio
 a shared misreading of the language from passing both. It is the eighth gate; it prints one row
 per fixture with the image size, which is also how the table above was measured.
 
+### 8.11 The fixpoint: `karatn` compiles `karatn`
+
+A compiler that compiles a subset is a curiosity until it compiles itself. Measured on
+2026-12-21, on the development laptop, with no C compiler in the chain:
+
+```
+karat native bootstrap/karatn                    -> 137,216 B, 93 fn, 133,881 B of x86-64, 56 strings
+karatn        < src/main.krt > s1.exe            -> 144,896 B, stderr empty, exit 0
+s1.exe        < src/main.krt > s2.exe            -> 144,896 B, stderr empty, exit 0
+s1.exe == s2.exe                                 -> byte for byte, all 144,896
+```
+
+The source is 2,700+ lines of Karat, written in the subset the compiler accepts, and the two
+stage binaries are the same file. `bootstrap/karatn.ps1` is the gate: it builds stage 0, takes the
+fixpoint, then compiles **six** fixtures and requires that stage 0, stage 1 and stage 2 produce
+the *same image* for each — `empty` 2,048 B, `strings` 2,560 B, `expr` 3,072 B, `control`
+4,096 B, `memory` 3,072 B, `shapes` 4,096 B — that every image is PE32+ with `.text` at `0x1000`,
+that each runs and prints exactly the bytes written down in the script, and that two pieces of
+bad source are refused at both stages. **15/15.** The expectations were taken from `karat run`
+first, so the gate is "the three engines agree" rather than "the bytes are whatever we emitted".
+
+Four bugs stood between 8.10 and that table, and all four were found the same way — plant an
+`eprintln!` in the compiler's own source, rebuild with `karat native`, run the same input, and see
+which line was the last to print. The subset is too small for a debugger to be worth the trouble;
+a print statement is a one-line change and it survives into the image.
+
+| bug | symptom | what it was |
+|---|---|---|
+| the index scale | a constant index worked, a named one read the wrong word | `index_read` emitted `[base + index*1 + 8]` for a `[i64]`: the scale byte was `0x10` for both `str` (1-byte elements) and `[i64]` (8-byte). `0xD0` when the array is wide, `0x10` when it is a string; the store path the same |
+| `return` from `main` | the process hung with no output and 0% CPU | `return` in `main` emitted `leave; ret`, i.e. returned into the PE entry stub. This box's sandbox injects a DLL into new processes and blocks inside it on that path. `S_INMAIN` is set by `parse_fn`, and `main`'s `return` now emits `xor ecx,ecx; call ExitProcess(0)` |
+| `a[0]` as a tail expression | `check 44` on `a[0] & 255` | statement dispatch treated any `[` as the start of `a[i] = v`. `index_store_at` now walks the brackets and requires a single `=` after them — `==` is not one |
+| a shadowed `let` | a block's own variable read the outer one's slot | `sym_find` scanned forward, so the *first* declaration of a name won. It scans from newest to oldest now, which is what a scope does |
+
+Two of those are the reason the fixpoint is worth having: bug 1 is silent (wrong data), and bug 3
+is a parse-level mistake that only appears once the language being compiled uses array indexing in
+expression position — which the compiler's own source does, and the six fixtures did not until
+`shapes` was written to. A bootstrap catches the class of bug that a test suite written by the same
+author does not.
+
+**What is still not self-hosted.** `karatn` reads one file from stdin and writes one image to
+stdout; it does not open files, so `bootstrap/karatn.ps1` is what supplies the source. It has no
+way to report a *warning*, only `S[S_ERR]` and a message; no separate compilation; no
+`bootstrap/karatn`-written linker. And it is not the last stage: `bootstrap/karatc` (§ 7.3) is
+still the compiler that the C path uses, and `tools/karat` is still the compiler that builds
+`karatn`. The claim this section makes is narrow and measured: **the language can compile itself
+to machine code, directly, and the result is a fixed point after one stage.**
+
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:

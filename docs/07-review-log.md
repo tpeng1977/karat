@@ -1056,7 +1056,7 @@ arrays, no `str` values — so `karatn` cannot compile `karatn` yet.
 | R38-05 | `bootstrap/karatn` | `||` and `&&` do not short-circuit yet: both sides are evaluated and the results or-ed/and-ed as truth values. Recorded here so that a future reader does not mistake it for a decision about the language. | moved |
 
 What this pass does not do: arrays, `str` values, and the compiler's own builtins. Without them
-`karatn` still cannot compile `karatn`, and that is the next delivery.
+`karatn` still cannot compile `karatn`, and that is the next delivery — Pass 40 is that delivery.
 ### Pass 39 — memory, and three bugs about addresses
 
 | id | where | what | disposition |
@@ -1068,3 +1068,17 @@ What this pass does not do: arrays, `str` values, and the compiler's own builtin
 | R39-05 | `bootstrap/karatn` | Values are 64 bits and untyped at run time: `a[i]` on a `str` reads a byte only because `byte_at` says so. The compiler checks nothing. Recorded here rather than described as safe. | moved |
 
 Not done: `read_file`, `arg`, `eprintln!`, and multi-`{}` format strings. All I/O, all next.
+
+### Pass 40 — the fixpoint, and four bugs it found
+
+| id | where | what | disposition |
+|---|---|---|---|
+| R40-01 | `bootstrap/karatn` | The index scale was 1 for both an `[i64]` and a `str`. Only constant indices worked, because they fold into the displacement; every named index read the wrong word. `0xD0` (×8) on the wide path, `0x10` on the byte path, store and load alike. | fixed |
+| R40-02 | `bootstrap/karatn` | `return` in `main` emitted `leave; ret`, i.e. returned into the PE entry stub, where an injected sandbox DLL blocks the process forever. `S_INMAIN` (set by `parse_fn`) routes it to `ExitProcess(0)`. A hang is not a wrong answer, but it is not a diagnostic either. | fixed |
+| R40-03 | `bootstrap/karatn` | Statement dispatch read any `[` as the start of `a[i] = v`, so a tail expression `a[0] & 255` was a parse error at `check 44`. `index_store_at` walks the brackets and requires a single `=` after them — `==` is not one. | fixed |
+| R40-04 | `bootstrap/karatn` | `sym_find` scanned forward, so a block's own `let` bound to the outer variable's slot. Newest-first now, which is what a scope means. | fixed |
+| R40-05 | `bootstrap/lexer` | `skip_balanced` counted `>>` as two closers in *every* group, so a right shift inside a `{ .. }` body ended the body early and swallowed the item after it. Five functions of `karatn/src/main.krt` were missing from the item census and `shape.ps1` had been red since v0.18. The rule applies only inside `<..>`. | fixed |
+| R40-06 | `12 § 8.11` | The fixpoint is stated with its measurements — 137,216 B stage 0, 144,896 B for stages 1 and 2, six fixtures identical from three stages — and with what is *not* self-hosted: no file opening, no warnings, no separate compilation, and `tools/karat` is still what builds `karatn`. | kept |
+| R40-07 | `read_stdin` | It was a `native` builtin only, which `12 § 8.8`'s parity rule does not allow. Now in the evaluator, the `c` backend (`krt_read_stdin`, with `_setmode(_fileno(stdin), _O_BINARY)`) and the direct backend; all three return 524 bytes for the same 524-byte pipe. | fixed |
+| R40-08 | `AGENTS.md` | The gate count was eight when there were nine. `bootstrap/karatn.ps1` is named, with what it is the only check of. | fixed |
+| R40-09 | `bootstrap/karatn` | It reads one file from stdin and writes one image to stdout: no `open`, no separate compilation, no linker. Recorded as the shape of the tool rather than described as a compiler driver. | moved |

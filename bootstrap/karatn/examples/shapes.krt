@@ -1,0 +1,51 @@
+// Shapes the self-compile depends on: a scanner loop with counters in a nested block, a call
+// whose arguments are compound expressions, and `byte_at` on a `str` parameter inside a loop.
+fn count_seg(s: str) -> i64 {
+    let mut np = 0;
+    let mut seg = 0;
+    let mut i = 0;
+    loop invariant { i >= 0 } {
+        let d = byte_at(s, i);
+        if d == 0 {
+            break;
+        }
+        if d == 44 {
+            if seg > 0 {
+                np += 1;
+            }
+            seg = 0;
+            i += 1;
+            continue;
+        }
+        if d != 32 {
+            seg += 1;
+        }
+        i += 1;
+    }
+    if seg > 0 {
+        np += 1;
+    }
+    np
+}
+
+fn mix(a: [i64], b: i64) -> i64 {
+    a[0] & 255
+}
+
+fn call3(a: [i64], C: [i64], v: i64) -> i64 {
+    a[0] = (v & 255) + ((v >> 8) & 255);
+    C[0] = a[0];
+    let t = a[0] + C[0];
+    t
+}
+
+fn main() {
+    let n = count_seg("src: str, S: [i64], v: i64");
+    print!("{} ", n);
+    let a = zeros(16);
+    let C = zeros(16);
+    print!("{} ", mix(a, 7));
+    print!("{} ", call3(a, C, 1234));
+    print!("{} ", a[0] + C[0]);
+    println!("{}", n + a[0] + C[0]);
+}

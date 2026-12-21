@@ -38,6 +38,7 @@ const S_ERR = 8;       // which check refused the input, reported by `fail`
 const S_NSYM = 10;     // variables declared so far
 const S_DEPTH = 11;    // expression temporaries in flight
 const S_MAIN = 12;     // where the entry's code begins
+const S_INMAIN = 18;   // 1 while the body being compiled is `main`: its `return` exits the process
 
 // Each region is sized for a compiler compiling a compiler, not for the fixtures: 8,192
 // symbols, 21,000 fixups, 1,024 functions. A region that overflows would silently overwrite
@@ -69,6 +70,7 @@ const S_CAP = 128064;   // one past the last region: the state array must be at 
 const LBL_KPUT = 1;    // the number printer, emitted once
 const LBL_WBYTE = 2;   // one byte to stdout
 const LBL_ZEROS = 3;   // a zeroed `[i64]` of n elements
+const LBL_RDIN = 4;    // stdin, as a string object
 const LBL_SIG = 91;    // the labels inside the number printer
 const LBL_LOOP = 92;
 const LBL_DONE = 93;
@@ -336,16 +338,21 @@ fn seq(src: str, a: i64, b: i64, pk: i64) -> bool {
 }
 
 /// The frame slot of the name at `[a, b)`, or -1.
+///
+/// The search runs newest first, because `let` inside a block may reuse a name that an outer
+/// block already bound: the body of that block means the inner one. A forward search finds the
+/// outer `c` and the inner `c` then reads what it never wrote — which is how a `while` that
+/// tests its own counter ran 1 MB past the end of the source.
 fn sym_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NSYM];
-    let mut k = 0;
-    while k < n invariant { k >= 0 } decreases { n - k } {
+    let mut k = n - 1;
+    while k >= 0 invariant { k < n } decreases { k + 1 } {
         let s = S[S_SYM + k * 3];
         let e = S[S_SYM + k * 3 + 1];
         if seq(src, a, b, pack(s, e)) {
             return S[S_SYM + k * 3 + 2];
         }
-        k += 1;
+        k -= 1;
     }
     -1
 }
@@ -465,9 +472,10 @@ fn name_is(src: str, a: i64, b: i64, w: str) -> bool {
     deq(src, a, w)
 }
 
-/// `[rax + rdx + 8]` with the index in `rax`: the pointer comes from spill slot `d`.
+/// `[rax + rdx*s + 8]` with the index in `rax`: the pointer comes from spill slot `d`.
 /// A `[i64]` object is `[len][elem...]`, a `str` is `[len][byte...]`, so the offset 8 is the
-/// same for both and `wide` chooses the width of the load.
+/// same for both and `wide` chooses the width of the load — and the scale of the index, which
+/// is 8 for an `i64` array and 1 for a byte string.
 fn index_read(S: [i64], C: [i64], d: i64, wide: i64) {
     tb(S, C, 72);
     tb(S, C, 137);
@@ -481,8 +489,12 @@ fn index_read(S: [i64], C: [i64], d: i64, wide: i64) {
         tb(S, C, 182);               // movzx eax, byte
     }
     tb(S, C, 68);
-    tb(S, C, 16);
-    tb(S, C, 8);                     // [rax + rdx + 8]
+    if wide == 1 {
+        tb(S, C, 208);               // SIB: scale 8 — `[rax + rdx*8 + 8]`, one `i64` per index
+    } else {
+        tb(S, C, 16);                // SIB: scale 1 — `[rax + rdx + 8]`, one byte per index
+    }
+    tb(S, C, 8);
 }
 
 /// Skip a balanced `{ ... }`, for clauses this compiler records but does not check
@@ -680,7 +692,6 @@ fn write_obj(S: [i64], C: [i64], idx: i64, len: i64) {
 /// the prologue's `[rbp-8]` holds stdout and a function's own diagnostics must not mix into an
 /// image that is being written to stdout one byte at a time.
 fn write_errobj(S: [i64], C: [i64], idx: i64, len: i64) {
-    tb(S, C, 72);
     tb(S, C, 185);
     tb(S, C, 244);
     tb(S, C, 255);
@@ -719,6 +730,116 @@ fn write_errobj(S: [i64], C: [i64], idx: i64, len: i64) {
     tb(S, C, 32);
     t32(S, C, 0);
     call_iat(S, C, 1);               // WriteFile
+}
+
+/// `read_stdin()` → a string object holding every byte on stdin: one megabyte from the heap,
+/// `ReadFile` on `GetStdHandle(-10)`, and the byte count as the length word. A compiler that
+/// reads its own source through a pipe needs nothing more, and the NUL past the last byte lets
+/// a stream read this way be handed to anything expecting a C string.
+fn emit_kreadin(S: [i64], C: [i64]) {
+    mark(S, LBL_RDIN);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    tb(S, C, 49);
+    tb(S, C, 201);                   // xor ecx, ecx
+    tb(S, C, 186);
+    t32(S, C, 1048592);              // mov edx, 1MB + 16
+    tb(S, C, 65);
+    tb(S, C, 184);
+    t32(S, C, 12288);                // mov r8d, MEM_COMMIT|MEM_RESERVE
+    tb(S, C, 65);
+    tb(S, C, 185);
+    t32(S, C, 4);                    // mov r9d, PAGE_READWRITE
+    call_iat(S, C, 3);               // VirtualAlloc
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 248);                   // mov [rbp-8], rax — the object
+    tb(S, C, 185);
+    tb(S, C, 246);
+    tb(S, C, 255);
+    tb(S, C, 255);
+    tb(S, C, 255);                   // mov ecx, -10
+    call_iat(S, C, 0);               // GetStdHandle(stdin)
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 240);                   // mov [rbp-16], rax
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 85);
+    tb(S, C, 248);                   // mov rdx, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 194);
+    tb(S, C, 8);                     // add rdx, 8 — past the length word
+    tb(S, C, 65);
+    tb(S, C, 184);
+    t32(S, C, 1048576);              // mov r8d, 1MB
+    tb(S, C, 76);
+    tb(S, C, 141);
+    tb(S, C, 77);
+    tb(S, C, 232);                   // lea r9, [rbp-24] — &written
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 232);
+    t32(S, C, 0);                    // mov qword [rbp-24], 0
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 32);
+    t32(S, C, 0);                    // mov qword [rsp+32], 0 — the fifth argument
+    call_iat(S, C, 4);               // ReadFile
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 69);
+    tb(S, C, 248);                   // mov rax, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 232);                   // mov rcx, [rbp-24] — the byte count
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the length word
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 232);                   // mov rcx, [rbp-24]
+    tb(S, C, 72);
+    tb(S, C, 3);
+    tb(S, C, 193);                   // add rax, rcx
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 192);
+    tb(S, C, 8);                     // add rax, 8
+    tb(S, C, 49);
+    tb(S, C, 210);                   // xor edx, edx
+    tb(S, C, 136);
+    tb(S, C, 16);                    // mov [rax], dl — the NUL
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 69);
+    tb(S, C, 248);                   // mov rax, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 236);                   // mov rsp, rbp
+    tb(S, C, 93);                    // pop rbp
+    tb(S, C, 195);                   // ret
 }
 
 fn epilogue(S: [i64], C: [i64]) {
@@ -1279,7 +1400,8 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
     if !expect(src, S, "(") {
         return false;
     }
-    S[S_DEPTH] = S[S_DEPTH] + 1;
+    let d0 = S[S_DEPTH];
+    S[S_DEPTH] = d0 + 1;
     let base = S[S_NSYM] + S[S_DEPTH];
     let mut n = 0;
     let p = skipws(src, S[S_POS]);
@@ -1287,6 +1409,10 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
         S[S_POS] = p + 1;
     } else {
         loop invariant { S[S_POS] >= 0 } {
+            // A staged argument is live until the call, so the expression that produces the
+            // next one must not scribble over it: each argument moves the temporary base up
+            // past every slot already staged (`base + n`).
+            S[S_DEPTH] = d0 + 1 + n;
             if !expr(src, S, C) {
                 return false;
             }
@@ -1311,7 +1437,7 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
         load_arg(S, C, i);
         i += 1;
     }
-    S[S_DEPTH] = S[S_DEPTH] - 1;
+    S[S_DEPTH] = d0;
     call_l(S, C, lbl);
     true
 }
@@ -1384,6 +1510,16 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     }
     S[S_POS] = e;
     let g = skipws(src, S[S_POS]);
+    if byte_at(src, g) == 40 && name_is(src, p, e, "read_stdin") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        call_l(S, C, LBL_RDIN);
+        return true;
+    }
     if byte_at(src, g) == 40 && name_is(src, p, e, "len") {
         if !expect(src, S, "(") {
             return false;
@@ -1494,6 +1630,31 @@ fn expect(src: str, S: [i64], w: str) -> bool {
     }
     S[S_POS] = p + len(w);
     true
+}
+
+/// Is the `[` at `q` the start of a store (`a[i] = v`)? Skips the balanced brackets and asks
+/// for a lone `=` after them — `a[i] & 255` and `a[i] == 0` are expressions, not stores.
+fn index_store_at(src: str, q: i64) -> bool {
+    let mut i = q;
+    let mut depth = 0;
+    loop invariant { i >= q } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            return false;
+        }
+        if c == 91 {
+            depth += 1;
+        }
+        if c == 93 {
+            depth -= 1;
+            if depth == 0 {
+                let r = skipws(src, i + 1);
+                return byte_at(src, r) == 61 && byte_at(src, r + 1) != 61;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// A name, then `=`, then the value.
@@ -1610,8 +1771,8 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 76);
-        tb(S, C, 16);
-        tb(S, C, 8);                 // mov [rax+rdx+8], rcx
+        tb(S, C, 208);               // mov [rax + rdx*8 + 8], rcx — one `i64` per index
+        tb(S, C, 8);
         if !expect(src, S, ";") {
             S[S_ERR] = 42;
             return false;
@@ -1952,8 +2113,12 @@ fn stmt_return(src: str, S: [i64], C: [i64]) -> bool {
             return false;
         }
     }
-    tb(S, C, 201);                   // leave
-    tb(S, C, 195);                   // ret
+    if S[S_INMAIN] == 1 {
+        epilogue(S, C);              // main has no caller to return to: ExitProcess(0), like the end
+    } else {
+        tb(S, C, 201);               // leave
+        tb(S, C, 195);               // ret
+    }
     expect(src, S, ";")
 }
 
@@ -2043,7 +2208,11 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             let c1 = byte_at(src, q);
             let c2 = byte_at(src, q + 1);
             let compound = c2 == 61 && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47);
-            if c1 == 61 || c1 == 91 || compound {
+            // `a[i]` starts a store only when a lone `=` follows the bracket: `a[i] & 255` is an
+            // expression statement, and reading it as a store was the last thing this compiler
+            // could not compile of its own source.
+            let store = c1 == 91 && index_store_at(src, q);
+            if c1 == 61 || compound || store {
                 if !stmt_assign(src, S, C) {
                     return false;
                 }
@@ -2064,8 +2233,8 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
 // ---- the PE image ---------------------------------------------------------------
 
 const OBJ_BASE = 40;    // past the import descriptor and its terminator
-const ILT_SIZE = 40;    // four imports and a terminator
-const HN_SIZE = 58;     // 16 + 12 + 14 + "VirtualAlloc" 15, each entry on an even offset
+const ILT_SIZE = 48;    // five imports and a terminator
+const HN_SIZE = 68;     // 16 + 12 + 14 + 14 + 12, each entry starting on an even offset
 const DLL_SIZE = 13;    // "kernel32.dll", NUL
 
 fn align(v: i64, a: i64) -> i64 {
@@ -2114,7 +2283,7 @@ fn obj_off(src: str, S: [i64], k: i64) -> i64 {
 }
 
 fn rdata_len(src: str, S: [i64]) -> i64 {
-    obj_off(src, S, S[S_NSTR]) + ILT_SIZE + 32 + HN_SIZE + DLL_SIZE
+    obj_off(src, S, S[S_NSTR]) + ILT_SIZE * 2 + HN_SIZE + DLL_SIZE
 }
 
 /// Build the whole image in `M` and answer its length in bytes.
@@ -2211,10 +2380,12 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     h64(M, base + ilt + 8, rdata_va + hn + 16);
     h64(M, base + ilt + 16, rdata_va + hn + 28);
     h64(M, base + ilt + 24, rdata_va + hn + 42);
+    h64(M, base + ilt + 32, rdata_va + hn + 56);
     h64(M, base + iat, rdata_va + hn);
     h64(M, base + iat + 8, rdata_va + hn + 16);
     h64(M, base + iat + 16, rdata_va + hn + 28);
     h64(M, base + iat + 24, rdata_va + hn + 42);
+    h64(M, base + iat + 32, rdata_va + hn + 56);
     // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
     // each entry starts on an even offset: 16, 12 and 14 bytes, which is `HN_SIZE`.
     h16(M, base + hn, 0);
@@ -2225,6 +2396,8 @@ fn build(src: str, S: [i64], C: [i64], M: [i64]) -> i64 {
     wstr("ExitProcess", M, base + hn + 30);
     h16(M, base + hn + 42, 0);
     wstr("VirtualAlloc", M, base + hn + 44);
+    h16(M, base + hn + 56, 0);
+    wstr("ReadFile", M, base + hn + 58);
     wstr("kernel32.dll", M, base + hn + HN_SIZE);
 
     // Fix the displacements now that `.rdata` has an address and every label has an offset.
@@ -2444,7 +2617,10 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
     mark(S, lbl);
     if is_main {
         S[S_MAIN] = S[S_CODE];
+        S[S_INMAIN] = 1;
         S[16] = 1;
+    } else {
+        S[S_INMAIN] = 0;
     }
     prologue(S, C, FRAME);
     let np = S[S_NSYM];
@@ -2520,14 +2696,12 @@ fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
 }
 
 fn main() {
-    let path = arg(1);
-    if len(path) == 0 {
-        eprintln!("usage: karatn FILE   (writes the image to stdout)");
-        return;
-    }
-    let src = read_file(path);
+    // Stage 2 is a filter: source on stdin, image on stdout. A compiler written in Karat has no
+    // `read_file` of its own yet, and a pipe is the interface that needs the fewest imports —
+    // which is also why the gate feeds it the file rather than naming it.
+    let src = read_stdin();
     if len(src) == 0 {
-        eprintln!("karatn: cannot read {}", path);
+        eprintln!("usage: karatn < source.krt > image.exe");
         return;
     }
     let S = zeros(S_CAP + 64);
@@ -2537,6 +2711,7 @@ fn main() {
     emit_kput_i64(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
+    emit_kreadin(S, C);
     S[S_NLBL] = LBL_FIRST;
     if !scan_fns(src, S) {
         fail(S);
@@ -2561,7 +2736,7 @@ fn main() {
         }
     }
     if S[16] != 1 {
-        eprintln!("karatn: no fn main in {}", path);
+        eprintln!("karatn: no fn main in the source on stdin");
         return;
     }
     let total = build(src, S, C, M);

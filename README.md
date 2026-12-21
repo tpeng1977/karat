@@ -15,10 +15,10 @@ proved — `karat run` *evaluates* a crate, and **`karat build` now produces a n
 executable**: the AST is lowered to readable C, and the system C compiler does the last mile
 (assembly, link). Both paths share one AST, so a program that runs also compiles.
 
-Self-hosting is done, and gated five times. `bootstrap/lexer`, written in Karat, is the front end
-in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **28 files,
-41,576 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **28 files, 304 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **28 files, 260 functions, 3,234
+Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
+in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **40 files,
+61,479 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **40 files, 461 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **40 files, 374 functions, 5,283
 statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,416 lines of Karat) is the compiler itself: it reads a `.krt` file and
@@ -29,10 +29,18 @@ what was written down for them before the tool ran. A compiler that reproduces i
 four independent programs right is a compiler; `12 § 7.3` states the subset it covers and names
 what it refuses.
 
+`bootstrap/karatn` is the same claim with **no C in it**. It is a compiler for the executable
+subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src >
+out.exe`, one file in, one executable out. `karat native` builds it (137,216 bytes); it compiles
+its own 2,700-line source into a 144,896-byte image; that image compiles the same source into the
+same 144,896 bytes, **byte for byte**. `bootstrap/karatn.ps1` takes the fixpoint and then
+compiles six fixtures with all three stages, runs each image and compares the output with what was
+written down before the run: **15/15** (`12 § 8.11`).
+
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
 three kernel32 imports, a runtime made of instructions. `hello` is 2,560 bytes and takes 0.1 ms;
-thirteen programs in `tests/native` are checked three ways each — interpreter, machine code, and
+seventeen programs in `tests/native` are checked three ways each — interpreter, machine code, and
 the answer written down before either ran (`12 § 8.9`).
 
 ```
@@ -108,6 +116,8 @@ pwsh ../../bootstrap/diff.ps1            # the Karat-written lexer and the Rust 
 pwsh ../../bootstrap/shape.ps1           # … and agree on every item, in source order
 pwsh ../../bootstrap/census.ps1          # … and agree on every statement, class by class
 pwsh ../../bootstrap/selfhost.ps1         # the Karat compiler reproduces itself, byte for byte
+pwsh ../../bootstrap/karatn.ps1          # … and the one with no C in it does too: 15/15
+pwsh ../../tests/native.ps1              # interpreter == machine code == written-down answer
 pwsh ../../tests/proofs.ps1 -Fuzz 60     # the deleted overflow checks, re-tested by -ftrapv
 cargo run --release -- build ../../examples/cli-demo --run
 cargo run --release -- run   ../../examples/cli-demo --time

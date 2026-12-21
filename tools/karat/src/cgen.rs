@@ -2547,6 +2547,7 @@ impl Cg {
             "zeros" => format!("krt_zeros({})", a0),
             "sleep_ms" => format!("krt_sleep_ms({})", a0),
             "read_file" => format!("krt_read_file({})", a0),
+            "read_stdin" => "krt_read_stdin()".to_string(),
             "byte_at" => format!("krt_byte_at({}, {})", a0, a1),
             "write_byte" => format!("krt_write_byte({})", a0),
             // `substr` is bytes, like `byte_at` and unlike `len` on a string: a lexer that
@@ -2877,8 +2878,9 @@ impl Cg {
                         "rand" => Ty::I64,
                         "sleep_ms" => Ty::Unit,
                         "read_file" => Ty::Str,
+                        "read_stdin" => Ty::Str,
                         "byte_at" => Ty::I64,
-    "substr" => Ty::Str,
+                        "substr" => Ty::Str,
                         "arg" => Ty::Str,
                         "cores" => Ty::I64,
                         "gpu_device" => Ty::Str,
@@ -3066,6 +3068,10 @@ const RUNTIME: &str = r#"
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 typedef const char* krt_str;
 
@@ -3625,6 +3631,23 @@ static krt_str krt_read_file(krt_str path) {
     char* p = krt_alloc((size_t)n + 1);
     size_t got = fread(p, 1, (size_t)n, f);
     fclose(f);
+    p[got] = 0;
+    return p;
+}
+
+/* The same bytes from the pipe instead of a path: what a compiler that is handed its source on
+   stdin reads (`12 § 8.11`). One megabyte, the same bound the direct backend allocates, so the
+   two engines truncate at the same place rather than one of them growing without end. */
+static krt_str krt_read_stdin(void) {
+#if defined(_WIN32)
+    /* `fread` on `stdin` in text mode turns CRLF into LF, so a 524-byte source arrived as 523
+       bytes and the two engines disagreed about `len`. The stream is switched to binary, which
+       is what the direct backend's `ReadFile` path gives it. */
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    size_t cap = (size_t)1 << 20;
+    char* p = krt_alloc(cap + 1);
+    size_t got = fread(p, 1, cap, stdin);
     p[got] = 0;
     return p;
 }
