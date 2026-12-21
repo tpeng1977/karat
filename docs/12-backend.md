@@ -1188,6 +1188,16 @@ was using the one bit it had at the second place that needed it. Gate: `"ka" + "
 three-term chain, an empty string, and `arg(0) + "/" + arg(1)` print from stage 0, stage 1 and the
 interpreter the same two lines, word for word. 41/41.
 
+**`==` is the same routine's business.** `a == b` on two strings compared the two pointers, so the
+same text spelled twice answered `false` in an image and `true` in the interpreter. `LBL_SEQ` asks
+the length words first and then walks the bytes, `!=` flips the answer, and `expr_cmp` decides with
+the same operand question `expr_sum` uses. Doing that made the second half of the bug visible:
+`expr_is_str` was answering two different questions with one word — *is this operand a string?*
+and *is this whole expression a string?* — and `println!("{}", a == b)` needed the second, not the
+first. The two are now two functions: the operators ask the operand question, `{}` asks the
+whole-expression one, and that one also looks at the operator that follows the identifier. Gate:
+four comparisons folded into the number `1101` print from stage 0, stage 1 and the interpreter.
+
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is
 not the last stage: `tools/karat` is still written in Rust, and it is still what builds `karatn`

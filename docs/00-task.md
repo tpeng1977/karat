@@ -45,13 +45,13 @@ measurement wins.
 | elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv`; 108 comparisons / 0 failures at `-Fuzz 30` over 6 crates | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
 | direct backend | 22 fixtures in `tests/native`; images 3,584–7,168 B (105,472 B for all twenty-two), 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; runtime routines and imports added on first use; no `cc`, no assembler, no linker, 3–8 kernel32 imports; `str` as a length-prefixed object, `[i64]` and `bytes` on a `VirtualAlloc` heap, `read_file`, `write_file`, `write_bytes`, `read_bytes`; interpreter == machine code == expectation on all 22 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
 | self-hosting fixpoint | `karatc` compiled by the Rust backend emits `stage1.c` (90,734 bytes, `12 § 8.11`), `cc` builds stage 2, stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected` | measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3` |
-| direct fixpoint | `karat native bootstrap/karatn` emits 222,720 B; that compiler writes a 275,968-byte PE32+ from its own 4,196-line source, and running stage 1 on the same source writes the same 275,968 bytes, byte for byte — from the pipe, from a filename argument, or into a path it opens itself with `write_bytes`, the same file; six fixtures compile to the same image from stages 0, 1 and 2 and print what was written down, and an index off the end prints `error[E-0700]` and exits 70 in all three engines, for a read and for a store; `karat build` (C + `cc`) builds the same compiler and it writes the same 275,968 bytes, so the fixpoint does not depend on one backend; no `cc` in the direct path | measured: `pwsh bootstrap/karatn.ps1` (41/41); `12 § 8.11` |
-| the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter, 2,419 lines — into a 167,936-byte PE32+ (`karat native bootstrap/karatc` is 140,288 B, 89 fn); the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B) and on its own source (90,734 B); `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built | measured: `pwsh bootstrap/karatn.ps1` (41/41); `12 § 8.11` |
+| direct fixpoint | `karat native bootstrap/karatn` emits 226,816 B; that compiler writes a 281,088-byte PE32+ from its own 4,281-line source, and running stage 1 on the same source writes the same 281,088 bytes, byte for byte — from the pipe, from a filename argument, or into a path it opens itself with `write_bytes`, the same file; six fixtures compile to the same image from stages 0, 1 and 2 and print what was written down, and an index off the end prints `error[E-0700]` and exits 70 in all three engines, for a read and for a store; `karat build` (C + `cc`) builds the same compiler and it writes the same 281,088 bytes, so the fixpoint does not depend on one backend; no `cc` in the direct path | measured: `pwsh bootstrap/karatn.ps1` (43/43); `12 § 8.11` |
+| the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter, 2,419 lines — into a 167,936-byte PE32+ (`karat native bootstrap/karatc` is 140,288 B, 89 fn); the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B) and on its own source (90,734 B); `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built | measured: `pwsh bootstrap/karatn.ps1` (43/43); `12 § 8.11` |
 | documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 5,114 lines |
-| Karat-written compiler code | 8,241 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,419 lines, 89 fn, 44 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 4,196 lines, 137 fn, 48 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11` |
-| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 72,687 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
-| Karat-written front end, item census | matches `karat shape` on 42 `.krt` files, 562 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
-| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 420 functions, 6,282 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
+| Karat-written compiler code | 8,326 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 490 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 283 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 2,419 lines, 89 fn, 44 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 4,281 lines, 139 fn, 48 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11` |
+| Karat-written front end, token census | matches `karat tokens` on all 42 `.krt` files, 73,250 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
+| Karat-written front end, item census | matches `karat shape` on 42 `.krt` files, 568 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
+| Karat-written front end, statement census | matches `karat census` on 42 `.krt` files, 422 functions, 6,335 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
 
 ## Why a fourth language
 
@@ -295,3 +295,40 @@ Blocked by: nothing but a decision.
 
 
 
+
+### Open — a `str` parameter is not marked, and marking it breaks the self-compile
+
+Facts. `fn f(x: str) -> str { x + "!" }` prints `hi!` from `karat run` and crashes with
+`0xC0000005` from an image `karatn` wrote: `x` is a parameter, `sym_str` was never set for it, so
+`x + "!"` lowers as `add rax, rdx` on a pointer. `karatn` marks only `let` bindings.
+
+Tried. Setting `sym_set_str` for a parameter while its `: str` is read, in `params`, in three
+forms: `let slot = sym_add(...)` then `sym_set_str(S, slot, 1)`; `sym_set_str(S, S[S_NSYM] - 1, 1)`
+after `sym_add` as a statement; and the same wrapped in `if S[S_ERR] == 0 && ...`. In every form
+stage 0 built fine, stage 0 compiled its own source fine, and the resulting compiler then crashed
+with an access violation on *every* input, `empty.krt` included — so the marked compiler is broken
+as a whole rather than on one construct. Unmarking restores the fixpoint at once (281,088 B,
+stage 1 == stage 2). The cause is not known, and the fix is not guessed at.
+
+Options. (a) Diff the two stage-1 images (marked and unmarked) to the first differing function and
+read the disassembly; (b) add a debug exit before the first `params` call to see whether the crash
+is at startup; (c) sidestep the symbol table and carry the function's parameter kinds in the
+function record, the way `fn_ret_str` already carries the return kind.
+
+Blocked by. Nothing — this is a debugging session, not a missing decision.
+
+### Open — `{}` prints a boolean as a number in an image
+
+Facts. `println!("{}", a == b)` prints `true` from `karat run` and `1` from an image `karatn`
+wrote, because an image has one value width and one printer for numbers; the interpreter keeps a
+bool. `karatc` (C route) prints `1` as well, so this is a property of both compiled backends, not
+of the direct one.
+
+Tried. Nothing: the gate that compares the three engines folds four comparisons into one number,
+so it compares the decision and not its spelling.
+
+Options. (a) Teach the direct backend a bool printer and a bool tag, which needs the kind to travel
+through every expression; (b) leave it and say so in `01 § 19`, since a program that compares two
+numbers and prints the answer is the only case that sees the difference.
+
+Blocked by. A decision about whether `{}` is specified to print a boolean as a word.

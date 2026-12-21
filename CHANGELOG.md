@@ -5,7 +5,40 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.29 (this repository state) — `+` on two strings concatenates, in an image as in the interpreter
+## v0.30 (this repository state) — `==` on two strings compares the bytes, and two holes the same probe found
+
+The probe that found v0.29's `+` was widened to the rest of the operators on strings, which turned
+up the worse half: `a == b` compared the two *pointers*, so the same text spelled twice answered
+`false` in an image and `true` in the interpreter. A wrong number compiles, runs and exits 0 —
+quieter than a crash and harder to notice.
+
+- **`LBL_SEQ`.** `rcx`/`rdx` are the two objects; a different length word is a different string,
+  and otherwise the bytes are walked in order. `!=` is the same routine's answer flipped.
+  `expr_cmp` asks the operand question of each side, exactly as `expr_sum` does for `+`.
+
+- **`expr_is_str` was answering two questions with one word.** It is now `operand_is_str` (does
+  this operand's value come out a `str`?) and `expr_is_str` (is the *whole* expression a `str`?), and
+  the second one also looks at what follows the identifier: a variable holding a string stops being
+  a string expression the moment a comparison or an arithmetic operator follows it. Before the
+  split, `println!("{}", a == b)` chose the string writer for a number, which is v0.29's crash one
+  operator over. The operators use the operand question; `{}` uses the whole-expression one.
+
+- **Two findings filed rather than fixed** (`00 § Open`): a `str`-typed parameter is not marked as
+  holding a string, so `fn f(x: str) -> str { x + "!" }` still adds two pointers when compiled by
+  `karatn` — and the obvious fix, marking the parameter while its `: str` is read, breaks the
+  self-compile in both forms tried (the compiler that came out crashed on every input, and the
+  cause is not yet known). And `{}` on a boolean prints `1`/`0` from an image where the
+  interpreter prints `true`/`false`; the gate that compares the two therefore counts the answers
+  instead of printing them.
+
+- **Gate 41/41 → 43/43**, with the equality program written to print one number — `1101`, four
+  comparisons folded into it — so stage 0, stage 1 and the interpreter are compared on the decision
+  and not on its spelling. Everything else is unchanged: stage 0 226,816 B, the fixpoint 281,088 B
+  and byte-identical from the pipe, an argument, the compiler's own file write and the C route
+  (378,637 B of exe), `karatc` still 167,936 B, `stage1.c` still 90,734 B, the compiler 4,281 lines
+  and 139 functions.
+
+## v0.29 — `+` on two strings concatenates, in an image as in the interpreter
 
 A one-line probe found this one: `let s = a + b;` printed from the interpreter and died with an
 access violation from an image `karatn` wrote. The backend had no notion that `+` means two

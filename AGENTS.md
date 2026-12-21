@@ -78,7 +78,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,196 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,281 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -195,7 +195,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `41/41` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `43/43` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
 named as an argument produces the same image as the same source on the pipe, the compiler *writes
 that image to a path it opens itself* and the compiler built from that image writes the same one
@@ -486,3 +486,23 @@ which is the one failure this project cannot recover from.
 
 
 
+
+## Baseline, re-measured 2026-12-21, after `==` on two strings became a byte comparison
+
+The same probe that found `+` was widened to the other operators, and the worse half was there:
+`a == b` compared the two pointers, so the same text spelled twice answered `false` in an image and
+`true` in the interpreter — a wrong number that compiles, runs and exits 0. `LBL_SEQ` walks the
+bytes; `expr_is_str` split into the operand question (operators) and the whole-expression question
+(`{}`), because `println!("{}", a == b)` needed the second. `check examples vendor bootstrap
+--deny-warnings` exits 0 over **20 crates / 22 files**; `diff`/`shape`/`census` **42 files /
+73,250 tokens / 568 items / 422 functions / 6,335 statements / 0 mismatches**;
+`bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4; `bootstrap/karatn.ps1` **43/43**
+with stage 0 at **226,816 B** (native, 139 fn, 223,099 B of x86-64), the fixpoint at **281,088 B** —
+identical from the pipe, from an argument, from the compiler's own file write and from the C route
+(**378,637 B** of exe) — and `karatn` on `karatc/src/main.krt` at **167,936 B**; the two new checks
+fold four comparisons into `1101` and read it back from stage 0, stage 1 and the interpreter, which
+is also how the boolean-printing difference (`true` vs `1`) stays out of the gate. Two findings are
+filed in `00 § Open` instead of being worked around: a `str` parameter is still not marked (and
+marking it breaks the self-compile), and `{}` prints a boolean as a number in an image.
+`tests/native.ps1` **22/22** over 105,472 B of image; `tests/proofs.ps1 -Fuzz 30` 108 comparisons /
+0 failures; `tests/run.ps1` 6/6.

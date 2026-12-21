@@ -431,6 +431,54 @@ $c10 = RunSay $karat @('run', ('"' + $catCrate + '"'), '--', 'one', 'two') $e10 
 $said10 = (Get-Content (Join-Path $work 'concat-i.out') -Raw).Trim()
 Say ($c10 -eq 0 -and $said10 -eq $wantCat) "and so does the interpreter, word for word"
 
+# 11. `==` on two strings. It compared the two pointers, so the same text spelled twice answered
+#     "not equal" in an image and "equal" in the interpreter — a wrong number rather than a crash,
+#     which is the worse of the two to leave in. `!=` is the same routine, flipped.
+$eqSrc = Join-Path $work 'streq.krt'
+Set-Content -Path $eqSrc -Value @'
+fn main() {
+    let a = "karat";
+    let b = "karat";
+    let c = "kara";
+    let n = 3;
+    let mut k = 0;
+    if a == b { k = k + 1; }
+    if a == c { k = k + 10; }
+    if a != c { k = k + 100; }
+    if n == 3 { k = k + 1000; }
+    println!("{}", k);
+}
+'@
+$wantEq = '1101'
+$eq0 = Compile $stage0 $eqSrc 'streq-s0'
+$e11 = Join-Path $work 'streq-s0.err'
+$c11 = RunSay $eq0 @() $e11 'streq-s0'
+$said11 = (Get-Content (Join-Path $work 'streq-s0.out') -Raw).Trim()
+$eq1 = Compile $s1 $eqSrc 'streq-s1'
+$e12 = Join-Path $work 'streq-s1.err'
+$c12 = RunSay $eq1 @() $e12 'streq-s1'
+$said12 = (Get-Content (Join-Path $work 'streq-s1.out') -Raw).Trim()
+Say ($c11 -eq 0 -and $c12 -eq 0 -and $said11 -eq $wantEq -and $said12 -eq $wantEq) `
+    ("`"a == b`" compares the bytes: stage 0 and stage 1 both answer `"$wantEq`"")
+
+$eqCrate = Join-Path $work 'streq-crate'
+New-Item -ItemType Directory -Force -Path (Join-Path $eqCrate 'src') | Out-Null
+Set-Content -Path (Join-Path $eqCrate 'Karat.toml') -Value @'
+[package]
+name = "streq"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+'@
+Copy-Item $eqSrc (Join-Path $eqCrate 'src\main.krt')
+$e13 = Join-Path $work 'streq-i.err'
+$c13 = RunSay $karat @('run', ('"' + $eqCrate + '"')) $e13 'streq-i'
+$said13 = (Get-Content (Join-Path $work 'streq-i.out') -Raw).Trim()
+Say ($c13 -eq 0 -and $said13 -eq $wantEq) "and the interpreter answers the same numbers"
+
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

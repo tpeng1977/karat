@@ -86,6 +86,7 @@ const LBL_ICHK_OK = 14;
 const LBL_BAT = 15;     // `byte_at`, which is total: 0 outside the buffer (`docs/01 § 19`)
 const LBL_BAT_Z = 16;
 const LBL_CAT = 17;     // `a + b` of two strings: a new object holding both, in order
+const LBL_SEQ = 18;     // `a == b` of two strings: 1 when the bytes are the same, else 0
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
 // routines are emitted before any user code exists and each name is marked exactly once.
@@ -122,6 +123,9 @@ const LBL_CAT_A = 65;  // the labels inside `LBL_CAT`: copy the left, then the r
 const LBL_CAT_B = 66;
 const LBL_CAT_R = 67;
 const LBL_CAT_DONE = 68;
+const LBL_SEQ_LOOP = 69; // the labels inside `LBL_SEQ`
+const LBL_SEQ_YES = 70;
+const LBL_SEQ_NO = 71;
 const LBL_FIRST = 100; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
@@ -2072,6 +2076,40 @@ fn emit_ksubstr(S: [i64], C: [i64]) {
     x_leave(S, C);
 }
 
+/// `(rcx = left, rdx = right)` → 1 when the two strings hold the same bytes, otherwise 0.
+/// `==` on two objects compared the two pointers, so the same text spelled twice answered "not
+/// equal" in an image while the interpreter answered "equal" — the quietest kind of divergence
+/// there is, because it compiles, it runs and it prints a number (`docs/12 § 8.11`).
+fn emit_kseq(S: [i64], C: [i64]) {
+    mark(S, LBL_SEQ);
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov r8, [rcx] — how long the left is
+    tb(S, C, 76);
+    tb(S, C, 59);
+    tb(S, C, 2);                     // cmp r8, [rdx] — a different length is a different string
+    x_jcc(S, C, CC_NE, LBL_SEQ_NO);
+    x_add8(S, C, R_CX, 8);           // past the count word, on both sides
+    x_add8(S, C, R_DX, 8);
+    mark(S, LBL_SEQ_LOOP);
+    x_test(S, C, R_8, R_8);
+    x_jcc(S, C, CC_E, LBL_SEQ_YES);  // the length ran out with every byte the same
+    x_movzx(S, C, R_AX, R_CX);
+    x_movzx(S, C, R_9, R_DX);
+    x_cmp(S, C, R_AX, R_9);
+    x_jcc(S, C, CC_NE, LBL_SEQ_NO);
+    x_add8(S, C, R_CX, 1);
+    x_add8(S, C, R_DX, 1);
+    x_add8(S, C, R_8, -1);
+    x_jmp(S, C, LBL_SEQ_LOOP);
+    mark(S, LBL_SEQ_YES);
+    x_mov32(S, C, R_AX, 1);
+    tb(S, C, 195);                   // ret
+    mark(S, LBL_SEQ_NO);
+    x_xor32(S, C, R_AX, R_AX);
+    tb(S, C, 195);
+}
+
 /// `(rcx = left, rdx = right)` → a new object holding the bytes of `left` and then those of
 /// `right`, with the length word and the NUL past the end every object carries. `+` on two
 /// strings is concatenation in both full engines; without this the direct backend added two
@@ -2191,10 +2229,10 @@ fn sym_set_str(S: [i64], slot: i64, v: i64) {
     S[S_SFLAG + slot] = v;
 }
 
-/// Is the expression starting at `p` a `str`? A literal, one of the three builtins that answer
-/// with one, or a variable that was given one. Anything else is a number, which is what every
-/// other expression in this subset is.
-fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
+/// Does the value of the expression starting at `p` come out a `str`? A literal, one of the four
+/// builtins that answer with one, a variable that was given one, or a call to a function declared
+/// `-> str`. This is the operand question, the one an operator asks about each side.
+fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
     let q = skipws(src, p);
     if byte_at(src, q) == 34 {
         return true;
@@ -2225,11 +2263,36 @@ fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
     sym_str(S, slot)
 }
 
+/// Is the *whole* expression starting at `p` a `str`? The operand question, plus one more look:
+/// a variable that holds a string stops being a string expression as soon as an operator follows
+/// it. `a == b` on two strings is a number, and printing it with the string writer printed a
+/// pointer — or nothing, when the pointer was small enough to fault. `+` is the one operator that
+/// keeps the kind, because `+` on two strings is a concatenation; `-`, `*`, `/` and the four
+/// comparisons all answer numbers.
+fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
+    if !operand_is_str(src, S, p) {
+        return false;
+    }
+    let q = skipws(src, p);
+    if byte_at(src, q) == 34 {
+        return true;                 // a literal, which no operator follows inside the piece
+    }
+    let e = ident_end(src, q);
+    if e == q {
+        return true;
+    }
+    let c = byte_at(src, skipws(src, e));
+    if c == 61 || c == 33 || c == 60 || c == 62 || c == 45 || c == 42 || c == 47 {
+        return false;
+    }
+    true
+}
+
 fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
     // `+` on two strings is concatenation, so the left side's kind is decided once, here, from
     // the text of the whole chain: if the first term is a string then every value the chain
     // produces is one, because a string only ever meets another string through `+`.
-    let lstr = expr_is_str(src, S, S[S_POS]);
+    let lstr = operand_is_str(src, S, S[S_POS]);
     if !expr_term(src, S, C) {
         return false;
     }
@@ -2240,7 +2303,7 @@ fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
             break;
         }
         S[S_POS] = p + 1;
-        let iscat = lstr && c == 43 && expr_is_str(src, S, S[S_POS]);
+        let iscat = lstr && c == 43 && operand_is_str(src, S, S[S_POS]);
         let d = S[S_DEPTH];
         mov_store(S, C, slot_of(S, S[S_NSYM] + d));
         S[S_DEPTH] = d + 1;
@@ -2446,6 +2509,9 @@ fn expr_and(src: str, S: [i64], C: [i64]) -> bool {
 }
 
 fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
+    // The same decision `+` makes, for the same reason: two strings compare by their bytes, so the
+    // left side's kind is read once from the text of the chain and each right operand is asked.
+    let lstr = operand_is_str(src, S, S[S_POS]);
     if !expr_shift(src, S, C) {
         return false;
     }
@@ -2486,6 +2552,7 @@ fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
             break;
         }
         S[S_POS] = p + w;
+        let iss = lstr && (op == 148 || op == 149) && operand_is_str(src, S, S[S_POS]);
         let d = S[S_DEPTH];
         mov_store(S, C, slot_of(S, S[S_NSYM] + d));
         S[S_DEPTH] = d + 1;
@@ -2497,7 +2564,20 @@ fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 137);
         tb(S, C, 194);               // mov rdx, rax — the right side
         mov_load(S, C, slot_of(S, S[S_NSYM] + d));
-        set_cc(S, C, op);
+        if iss {
+            tb(S, C, 72);
+            tb(S, C, 137);
+            tb(S, C, 193);           // mov rcx, rax — the left object
+            call_l(S, C, LBL_SEQ);   // 1 when the bytes agree, else 0
+            if op == 149 {
+                tb(S, C, 72);
+                tb(S, C, 131);
+                tb(S, C, 240);
+                tb(S, C, 1);         // xor rax, 1 — `!=` is the same answer flipped
+            }
+        } else {
+            set_cc(S, C, op);
+        }
     }
     true
 }
@@ -3838,6 +3918,10 @@ fn params(src: str, S: [i64]) -> bool {
         S[S_POS] = b;
         let c = skipws(src, S[S_POS]);
         if byte_at(src, c) == 58 {   // ':' — a type, which is not read: every value is 64 bits
+            // A `str` parameter ought to be marked here, so that `x + "!"` in the body
+            // concatenates. It is not, and the attempt is written down rather than guessed at:
+            // marking the parameter in the symbol table broke the self-compile — the compiler
+            // that came out crashed on every input — in both forms that were tried (`00 § Open`).
             S[S_POS] = c + 1;
             loop invariant { S[S_POS] > c } {
                 let t = byte_at(src, S[S_POS]);
@@ -4145,6 +4229,7 @@ fn main() {
     emit_koob(S, C);
     emit_kbat(S, C);
     emit_kcat(S, C);
+    emit_kseq(S, C);
     emit_kichk(S, C);
     emit_ksetbyte(S, C);
     emit_kwbytes(S, C);
