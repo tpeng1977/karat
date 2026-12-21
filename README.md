@@ -1,3 +1,11 @@
+> **Warning — read this first.** Karat is a research prototype, and it has **not** been tested
+> rigorously or completely. The gates described below pass on one development machine, over the
+> crates in this repository; nothing here has had an independent audit, a large-scale fuzzing
+> campaign, or a security review, and no part of it has been run in production. Expect wrong
+> answers, silent miscompiles and missing checks. **Use it at your own risk**: nothing in this
+> repository is a promise of correctness, and none of it should be pointed at data, code or
+> machines you cannot afford to lose.
+
 # Karat
 
 A systems language and toolchain that tries to keep three things that have never been kept
@@ -8,8 +16,9 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.19 has a front end, an executable core, two backends, and a compiler written in
-Karat that compiles itself twice — through C, and straight to machine code.** It parses manifests, tokenizes source, checks structure, inventories every
+Status: **v0.23 has a front end, an executable core, two backends, and a compiler written in
+Karat that compiles itself twice — through C, and straight to machine code — and now takes the
+source it compiles from a filename as well as from a pipe.** It parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
 executable**: the AST is lowered to readable C, and the system C compiler does the last mile
