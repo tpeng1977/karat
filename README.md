@@ -16,10 +16,11 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.26 has a front end, an executable core, two backends, and a compiler written in
+Status: **v0.27 has a front end, an executable core, two backends, and a compiler written in
 Karat that compiles itself twice — through C, and straight to machine code — takes the source it
 compiles from a filename as well as from a pipe, writes the image it produced to a file it opens
-itself, and now compiles the other bootstrap compiler with no `cc` anywhere in the chain.** It
+itself, compiles the other bootstrap compiler with no `cc` anywhere in the chain, and refuses an
+index off the end with the same sentence and the same status the evaluator uses.** It
 parses manifests, tokenizes source, checks structure, inventories every
 claim a crate makes, writes a trust report that says `inventory` because nothing has been
 proved — `karat run` *evaluates* a crate, and **`karat build` now produces a native
@@ -34,7 +35,7 @@ statements, 0 mismatches**).
 
 `bootstrap/karatc` (2,419 lines of Karat) is the compiler itself: it reads a `.krt` file and
 prints C. `karat native` builds it (140,288 bytes, 89 functions) and `karatn` compiles it
-(164,352 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
+(166,400 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
 compiles the compiler into `stage1.c`, `cc` builds that into stage 2, stage 2 compiles the same
 source into `stage2.c`, and **the two are byte-identical**. Four test programs must print exactly
 what was written down for them before the tool ran. A compiler that reproduces itself and gets
@@ -45,8 +46,8 @@ what it refuses.
 subset, written in that subset, emitting x86-64 and the PE32+ image directly — `karatn src out.exe`, one file in, one executable
 out, with no `cc` and no linker in the path — and no shell either: the compiler builds the image in
 a `bytes` buffer and writes it to the path it was given, because v0.24 gave the language a mutable
-byte buffer (`01 § 19`). `karat native` builds it (205,824 bytes); it compiles its own 3,902-line
-source into a 246,272-byte image; that image compiles the same source into the same 246,272 bytes,
+byte buffer (`01 § 19`). `karat native` builds it (211,968 bytes); it compiles its own 4,032-line
+source into a 258,048-byte image; that image compiles the same source into the same 258,048 bytes,
 **byte for byte** — and so does the compiler built by `karat build` (C, then `cc`), which is how we
 know the fixpoint is a property of the language and not of one backend — and comparing the two is
 also how a text-mode `stdout` that wrote `0x0D` before every `0x0A` (and silently corrupted every
@@ -54,10 +55,12 @@ image) was found. `bootstrap/karatn.ps1` takes both fixpoints, checks the image 
 with its own two hands against the image it writes to a pipe, and then compiles six fixtures with
 all three stages, runs each image and compares the output with what was written down before the
 run, plus one image that reads five bytes from the pipe and counts their newlines, one that reads a
-14-byte file it was handed by name and prints the two arguments it was given, refuses bad source with status 65 and an unwritable path with 73, and — the last five checks —
+14-byte file it was handed by name and prints the two arguments it was given, refuses bad source with status 65 and an unwritable path with 73, refuses an index off the end with
+`error[E-0700]: index N is out of bounds for length M` and status 70 — in the interpreter, in an
+image from stage 0 and in an image from stage 1, for a store and for a `set_byte` — and — the last five checks —
 compiles `bootstrap/karatc` and requires the C it writes to be byte-identical to the C the
 C-built `karatc` writes, on a fixture and on its own source, with `cc` reproducing that C through
-the build: **35/35** (`12 § 8.11`).
+the build: **37/37** (`12 § 8.11`).
 `tests/native/n19-bytes` is the other side of `bytes`: it fills a buffer, reads both kinds of
 index, writes with an honest count and a clamped one, reads the file back, and asks for a path that
 cannot be created — `0`.

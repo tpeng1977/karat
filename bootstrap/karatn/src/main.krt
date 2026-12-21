@@ -80,6 +80,9 @@ const LBL_WSTR = 7;    // a string object, on the stream a `{}` names
 const LBL_BYTES = 8;   // a buffer of n zero bytes
 const LBL_SBYTE = 9;   // one byte into a buffer, bounds-checked
 const LBL_WBYTES = 10; // n bytes of a buffer, to a file
+const LBL_OOB = 12;    // `error[E-0700]` on stderr, then status 70
+const LBL_ICHK = 13;   // `0 <= rcx < rdx`, or the routine above
+const LBL_ICHK_OK = 14;
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
 // routines are emitted before any user code exists and each name is marked exactly once.
@@ -735,8 +738,12 @@ fn call_iat(S: [i64], C: [i64], idx: i64) {
 const R_AX = 0;
 const R_CX = 1;
 const R_DX = 2;
+const R_BX = 3;
+const R_SI = 6;
+const R_DI = 7;
 const R_8 = 8;
 const R_9 = 9;
+const R_10 = 10;
 
 /// The REX prefix: W is 8, R is 4, B is 1. `r` is the register in the modrm `reg` field, `b` the
 /// one in `rm`. Two functions and not one with a flag, because the direct backend passes at most
@@ -825,6 +832,26 @@ fn x_lea_rbp(S: [i64], C: [i64], r: i64, off: i64) {
     tb(S, C, 141);
     tb(S, C, 69 + (r & 7) * 8);
     tb(S, C, 0 - off);
+}
+
+/// `lea r, [rsp + disp]` — an address in the trap frame, which is where the message is built.
+/// One-byte displacement only: every buffer this compiler addresses sits below `rsp + 127`.
+fn x_lea_rsp(S: [i64], C: [i64], r: i64, disp: i64) {
+    rexw(S, C, r, 5);
+    tb(S, C, 141);
+    tb(S, C, 68 + (r & 7) * 8);
+    tb(S, C, 36);                    // SIB: base `rsp`, no index
+    tb(S, C, disp);
+}
+
+/// `mov byte [rsp + disp], v` — one character of a message, which is how a literal this
+/// compiler was never given as source becomes bytes in the image at run time.
+fn x_byte_rsp(S: [i64], C: [i64], disp: i64, v: i64) {
+    tb(S, C, 198);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, disp);
+    tb(S, C, v & 255);
 }
 
 fn x_add8(S: [i64], C: [i64], r: i64, v: i64) {
@@ -934,6 +961,7 @@ const CC_E = 132;      // jz
 const CC_NE = 133;     // jnz
 const CC_L = 140;      // jl
 const CC_GE = 141;     // jge
+const CC_B = 130;      // jb — unsigned, which is how a negative index reads as a huge one
 
 fn prologue(S: [i64], C: [i64], frame: i64) {
     tb(S, C, 85);                    // push rbp
@@ -1443,10 +1471,14 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     tb(S, C, 69);
     tb(S, C, 224);
     t32(S, C, 0);                    // mov qword [rbp-32], 0 — no minus sign yet
+    // `mov [rbp-24], rdx` — the stream. This said `rdx` in its comment and `rax` in its byte
+    // (`69` with register field 0) until v0.27, and nothing noticed: every caller passed the
+    // same handle in both registers. The trap printer is the first one that does not, which is
+    // how a comment that was right and an encoding that was wrong came apart.
     tb(S, C, 72);
     tb(S, C, 137);
-    tb(S, C, 69);
-    tb(S, C, 232);                   // mov [rbp-24], rdx — the caller chose the stream
+    tb(S, C, 69 + 16);
+    tb(S, C, 232);                   // the caller chose the stream
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 69);
@@ -1718,10 +1750,84 @@ fn emit_kbytes(S: [i64], C: [i64]) {
     x_leave(S, C);
 }
 
+/// One run of literal text on the trap frame's stream: the bytes go into `[rsp+64]`, then one
+/// `WriteFile` puts them on stderr. `rdi` is the handle and survives the call (it is
+/// callee-saved), and no message is longer than 63 bytes because the buffer is 48 wide and the
+/// frame's fifth argument slot is at `[rsp+32]`.
+fn x_msg(S: [i64], C: [i64], s: str) {
+    let mut k = 0;
+    loop invariant { k >= 0 } {
+        if k >= len(s) {
+            break;
+        }
+        x_byte_rsp(S, C, 64 + k, byte_at(s, k));
+        k += 1;
+    }
+    x_mov32(S, C, R_8, len(s));      // the count
+    x_lea_rsp(S, C, R_DX, 64);       // the bytes
+    x_mov(S, C, R_CX, R_DI);         // stderr
+    x_xor32(S, C, R_9, R_9);         // WriteFile takes NULL for "how many were written"
+    x_store_rsp(S, C, 32, 0);        // and NULL for the overlap structure
+    call_iat(S, C, 1);               // WriteFile
+}
+
+/// `rcx` = index, `rdx` = length: `error[E-0700]: index <i> is out of bounds for length <n>`
+/// on stderr, then status 70 — the same line, in the same words, on the same stream, with the
+/// same status the two `tools/karat` engines produce. The numbers are printed by the same
+/// decimal routine `{}` uses, so a test that reads stderr cannot tell which engine refused.
+/// Nothing is preserved, because nothing returns: `rbx`, `rsi` and `rdi` are callee-saved and
+/// therefore untouched by `WriteFile` and by the number printer, which is why they hold the
+/// index, the length and the handle across three calls.
+fn emit_koob(S: [i64], C: [i64]) {
+    mark(S, LBL_OOB);
+    x_mov(S, C, R_BX, R_CX);         // the index
+    x_mov(S, C, R_SI, R_DX);         // the length
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16 — reached by `call` from a store and by
+                                     // `jmp` from the check, so the alignment has to be its own
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 128);                  // sub rsp, 128 — the message buffer and the call's slots
+    std_handle(S, C, 12);            // stderr
+    x_mov(S, C, R_DI, R_AX);
+    x_msg(S, C, "error[E-0700]: index ");
+    x_mov(S, C, R_CX, R_BX);
+    x_mov(S, C, R_DX, R_DI);
+    call_l(S, C, LBL_KPUT);          // the index, in decimal
+    x_msg(S, C, " is out of bounds for length ");
+    x_mov(S, C, R_CX, R_SI);
+    x_mov(S, C, R_DX, R_DI);
+    call_l(S, C, LBL_KPUT);          // the length, in decimal
+    x_msg(S, C, "\n");
+    x_mov32(S, C, R_CX, 70);         // 70 is the status both full engines use for E-0700
+    call_iat(S, C, 2);               // ExitProcess(70)
+}
+
+/// `rcx` = index, `rdx` = length: return when `0 <= index < length`, otherwise print and exit.
+/// One routine rather than a compare and a branch at every store, because each site would then
+/// need a pair of labels of its own — and the comparison is unsigned, so a negative index fails
+/// the same test a too-large one does. `rax`, `rcx`, `rdx` and the flags are the only things it
+/// touches, and `rcx`/`rdx` are dead after it by construction.
+fn emit_kichk(S: [i64], C: [i64]) {
+    mark(S, LBL_ICHK);
+    x_cmp(S, C, R_CX, R_DX);
+    x_jcc(S, C, CC_B, LBL_ICHK_OK);
+    jmp_l(S, C, LBL_OOB);
+    mark(S, LBL_ICHK_OK);
+    tb(S, C, 195);                   // ret
+}
+
 /// `(rcx = buffer, rdx = index, r8 = value)` → one byte stored at `index`, or `E-0700` and status
-/// 70 off the end. This compiler has no message printer for a trap (its `a[i]` is unchecked), so
-/// the store refuses with the status and no words; the two full engines print the line
-/// (`docs/01 § 19`, `12 § 8.11`).
+/// 70 off the end. The refusal is the message the two full engines print (`docs/01 § 19`), not a
+/// silent status: `emit_koob` is that printer, and it was the one thing `12 § 8.11` used to name
+/// as a deviation.
 fn emit_ksetbyte(S: [i64], C: [i64]) {
     mark(S, LBL_SBYTE);
     tb(S, C, 76);
@@ -1729,13 +1835,15 @@ fn emit_ksetbyte(S: [i64], C: [i64]) {
     tb(S, C, 9);                     // mov r9, [rcx] — the count
     x_test(S, C, R_DX, R_DX);
     x_jcc(S, C, CC_GE, LBL_SB_OK);
-    x_mov32(S, C, R_CX, 70);
-    call_iat(S, C, 2);               // ExitProcess(70)
+    x_mov(S, C, R_CX, R_DX);         // the index, where the trap routine wants it
+    x_mov(S, C, R_DX, R_9);          // and the length
+    call_l(S, C, LBL_OOB);
     mark(S, LBL_SB_OK);
     x_cmp(S, C, R_DX, R_9);
     x_jcc(S, C, CC_L, LBL_SB_IN);
-    x_mov32(S, C, R_CX, 70);
-    call_iat(S, C, 2);               // ExitProcess(70)
+    x_mov(S, C, R_CX, R_DX);
+    x_mov(S, C, R_DX, R_9);
+    call_l(S, C, LBL_OOB);
     mark(S, LBL_SB_IN);
     x_add(S, C, R_CX, R_DX);
     tb(S, C, 68);
@@ -2673,6 +2781,24 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
+/// The bounds test every `a[i] = v` and `a[i] op= v` runs before it stores: `rax` is the object,
+/// `rdx` the index, `rcx` the value. `[rax]` is the length word, `rcx` is parked in the volatile
+/// `r10` across `LBL_ICHK` (which overwrites `rcx` with the index and `rdx` with the length, and
+/// touches nothing else), and both come back afterwards in the registers the store expects.
+/// A store past the end used to write into whatever followed the object, which is the deviation
+/// `12 § 8.11` named; it now refuses with the same line the two full engines print.
+fn store_check(S: [i64], C: [i64]) {
+    x_mov(S, C, R_10, R_CX);         // the value
+    x_mov(S, C, R_9, R_DX);          // the index
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 16);                    // mov rdx, [rax] — the length word
+    x_mov(S, C, R_CX, R_9);          // the index, where the check wants it
+    call_l(S, C, LBL_ICHK);
+    x_mov(S, C, R_CX, R_10);         // the value back
+    x_mov(S, C, R_DX, R_9);          // the index back
+}
+
 fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let a = p;
@@ -2807,6 +2933,7 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
             x_mov(S, C, 1, 0);       // mov rcx, rax — the new value
             mov_load_r(S, C, 2, slot_of(S, S[S_NSYM] + d + 1));
             mov_load_r(S, C, 0, slot_of(S, S[S_NSYM] + d));
+            store_check(S, C);
             S[S_DEPTH] = d;
             tb(S, C, 72);
             tb(S, C, 137);
@@ -2831,6 +2958,7 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 137);
         tb(S, C, 194);               // mov rdx, rax — the index
         mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        store_check(S, C);
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 76);
@@ -3852,6 +3980,8 @@ fn main() {
     emit_kreadfile(S, C);
     emit_karg(S, C);
     emit_kbytes(S, C);
+    emit_koob(S, C);
+    emit_kichk(S, C);
     emit_ksetbyte(S, C);
     emit_kwbytes(S, C);
     emit_ksubstr(S, C);

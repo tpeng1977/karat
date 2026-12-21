@@ -5,7 +5,45 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.26 (this repository state) — `karatn` compiles `karatc`, and the chain closes
+## v0.27 (this repository state) — the trap says what it is, and a store off the end is a trap
+
+v0.26 named one deviation in the last section of `12`: an image `karatn` wrote refused an index
+off the end with status 70 and no words, because the compiler had no way to print `E-0700`, and
+its `a[i] = v` did not check at all — a store past the end wrote into whatever followed the
+object. Both are gone. The three engines now print the same sentence, on the same stream, with
+the same status.
+
+- **A trap printer built from nothing.** `karatn` has no string constant it can hand a *generated
+  program*: its literals index the source it is reading. So the trap routine assembles the line in
+  its own stack frame at run time — `error[E-0700]: index `, ` is out of bounds for length ` and a
+  newline as byte stores, then two calls to the same decimal printer `{}` uses, one `WriteFile` per
+  stretch on `GetStdHandle(-12)`. `tests` now run one program through `karat run`, an image from
+  stage 0 and an image from stage 1 and assert all three print
+  `error[E-0700]: index 3 is out of bounds for length 3` and exit 70; `set_byte` gets the same
+  treatment at index 9 of a four-byte buffer. `bootstrap/karatn.ps1`: 35/35 → **37/37**.
+- **`a[i] = v` and `a[i] op= v` check the index.** One routine, called with the index in `rcx` and
+  the length word in `rdx`, compared **unsigned** (`jb`) so a negative index fails the same test a
+  too-large one does, and entered without a pair of labels per store site. A store past the end now
+  refuses instead of writing.
+- **A latent bug found by the new caller.** The number printer loaded the stream from `rax` while
+  its comment said `rdx` — `mov [rbp-24], rdx` was encoded with register field 0. Every existing
+  caller held the same handle in both registers, so nothing noticed; the trap printer is the first
+  one that does not, and its digits went to a wild handle (one engine crashed, the other printed
+  the sentence with both numbers missing). Fixed at the encoding, with the story in the comment.
+- **Reads are still unchecked, and named.** `a[i]`/`s[i]` are plain loads in `karatn`'s images.
+  The check would be the same routine, but this compiler's parser reads the terminator at
+  `byte_at(src, len(src))` — index `len` of an object whose length word is `len` — so a checked read
+  would refuse the idiom every one of its loops ends on. Len-guarding the parser comes first; that
+  is written down in `12 § 8.11` rather than claimed as done.
+- Counts: `bootstrap/karatn/src/main.krt` 3,902 → **4,032 lines**, 129 → **135 functions**, 47 → 48
+  goals; the karatn fixpoint 246,272 → **258,048 B**; stage 0 (direct) 211,968 B with 207,910 B of
+  x86-64, stage 0 (C route) 370,774 B; `karatn` on `karatc` 164,352 → **166,400 B**;
+  `karat native karatc` unchanged at 140,288 B and `stage1.c` unchanged at 90,734 B; census
+  **42 files / 71,315 tokens / 553 items / 418 functions / 6,151 statements**, 0 mismatches; the
+  eight other gates unmoved (`check` 20/22, `run.ps1` 6/6, `selfhost` fixpoint + 4/4, `native`
+  22/22, `proofs -Fuzz 30` 108/0).
+
+## v0.26 — `karatn` compiles `karatc`, and the chain closes
 
 v0.25 left one sentence standing: the compiler written in Karat reproduced *itself*, which is a
 statement about a 3,902-line subset compiler and not about the compiler this repository ships. The

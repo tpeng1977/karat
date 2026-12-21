@@ -1129,11 +1129,37 @@ and `bootstrap/karatn.ps1` could only check "wrote no image", not "said no". The
 create) for a path the image cannot be written to, and 0 only when an image was written and
 verified. The gate asserts the first and the third, at stage 0 and at stage 1, because a status
 that is not checked is a status that drifts.
-One deviation is deliberate and named here: `karatn`'s own `set_byte` lowerings trap on an index
-outside the buffer by calling `ExitProcess(70)` and printing nothing, because `karatn` carries no
-message printer for `E-0700` (its `a[i]` was already unchecked). The two `tools/karat` engines
-print `error[E-0700]: index … is out of bounds for length …` and exit 70. The exit status is the
-same in all three; the stderr line is not, and a program that reads both would notice.
+**The trap says what it is.** Until v0.27 `karatn`'s images refused an index off the end with a
+status and no words: `set_byte` called `ExitProcess(70)` and printed nothing, and `a[i] = v` did not
+check at all, so a store past the end wrote into whatever followed the object. This section named
+that as a deviation and called it one a program that read both would notice. It is gone.
+
+The message is not a constant in the compiler. `karatn` has no string it can hand to a program —
+its literals index the *source it is reading* — so the trap routine builds the line in its own frame
+at run time: three literal stretches assembled byte by byte (`error[E-0700]: index `, ` is out of
+bounds for length `, a newline) and two calls to the same decimal printer `{}` uses, one `WriteFile`
+per stretch, `GetStdHandle(-12)` for the stream. The words are the interpreter's, the status is 70,
+and the gate runs one program three ways — `karat run`, an image from stage 0, an image from stage 1
+— and asserts that all three print `error[E-0700]: index 3 is out of bounds for length 3` and exit
+70, then does it again for `set_byte`.
+
+Two details were earned rather than designed. The check is one routine called with `rcx` = index
+and `rdx` = length, compared as *unsigned* (`jb`), so a negative index fails the same test a
+too-large one does and no store site needs a second pair of labels. The trap routine opens with its
+own `and rsp, -16`, because it is entered by `call` from a store and by `jmp` from the check, and
+those two arrive at different alignments.
+The third was a bug the new caller exposed: the number printer had always loaded the stream from
+`rax` while its comment said `rdx`, and nobody noticed because every existing caller held the same
+handle in both registers. The trap printer is the first caller that does not — its digits went to a
+wild handle, which one engine survived as a blank line and the other did not survive at all.
+
+**Reads are still unchecked, and that is a decision with a reason.** `a[i]` and `s[i]` are lowered
+as a plain load in `karatn`'s images. The two `tools/karat` engines check them, and `karatn` could —
+the comparison would be the same routine — but this compiler's own parser reads the terminator at
+`byte_at(src, len(src))`, which is index `len` of an object whose length word is `len`: a checked
+read refuses the idiom every one of its loops ends on. Adding the read check therefore means
+len-guarding every site first, which is a pass over the parser and not a trap routine, and it is the
+next named item here rather than a claim.
 
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is

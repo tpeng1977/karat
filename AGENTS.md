@@ -78,7 +78,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (3,902 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,032 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -195,7 +195,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `35/35` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `37/37` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
 named as an argument produces the same image as the same source on the pipe, the compiler *writes
 that image to a path it opens itself* and the compiler built from that image writes the same one
@@ -203,7 +203,9 @@ again (no shell anywhere in the chain), six fixtures are
 identical from three stages and print what was written down, one fixture reads a 14-byte file it
 was given by name and prints two arguments, bad source is refused at both
 stages, the same compiler built by the *other* backend (`karat build`, C + `cc`) writes the
-same image, and — the last five checks — that same compiler compiles `bootstrap/karatc` and the C
+same image, an index off the end prints the interpreter's `E-0700` sentence and exits 70 in all
+three engines — for a store and for a `set_byte` — and — the last five checks — that same compiler
+compiles `bootstrap/karatc` and the C
 it writes is byte-identical to the C the C-built `karatc` writes, on a fixture and on its own
 source, with `cc` reproducing that C through the build — because it is the only check that Karat
 reaches machine code *without* a C compiler,
@@ -309,6 +311,23 @@ seven and ten parameters: the fifth and later on the stack at `[rsp+32]`/`[rbp+4
 comparisons / 0 failures; `tests/run.ps1` 6/6. The image grew from 198,656 to 246,272 bytes
 because 129 frames are now wide enough to hold stack parameters.
 
+
+## Baseline, re-measured 2026-12-21, after the trap learned to say what it is
+
+`karatn`'s images used to refuse an index off the end with status 70 and no words, and `a[i] = v`
+did not check at all. Both are closed: the trap assembles `error[E-0700]: index N is out of bounds
+for length M` in its own frame and exits 70, and store sites call one unsigned-compare routine
+first. `check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff`/`shape`/`census` report **42 files / 71,315 tokens / 553 items / 418 functions / 6,151
+statements / 0 mismatches**; `bootstrap/selfhost.ps1` the C fixpoint at **90,734 B** and 4/4;
+`bootstrap/karatn.ps1` reports **37/37** with stage 0 at 211,968 B (native, 135 fn, 207,910 B of
+x86-64) and 370,774 B (C route), the fixpoint at **258,048 B**, `karat native bootstrap/karatc`
+unchanged at 140,288 B / 89 fn and `karatn` on `karatc/src/main.krt` at **166,400 B** — the two new
+checks being the interpreter, stage 0 and stage 1 all printing the same `E-0700` sentence for a
+store and for a `set_byte` off the end. `tests/native.ps1` **22/22** over 105,472 B of image;
+`tests/proofs.ps1 -Fuzz 30` 108 comparisons / 0 failures; `tests/run.ps1` 6/6. Reads (`a[i]`,
+`s[i]`) are still unchecked in `karatn`'s images, because its own parser reads the terminator at
+`byte_at(src, len(src))`; `12 § 8.11` states that as the next named item, not as done.
 
 ## Hard rules
 

@@ -258,6 +258,73 @@ $ok = $LASTEXITCODE -eq 0
 if ($ok) { $r = Emit $stage2 $kcOwn 'karatn-fix'; $ok = SameBytes $p $r }
 Say $ok ("fixpoint through karatn: cc of the C karatn-built karatc wrote emits the same $((Get-Item $p).Length) B again")
 
+# 9. The trap, in one message. Until v0.27 an image karatn wrote exited 70 for an index off the
+#    end and said nothing, while both `tools/karat` engines printed
+#    `error[E-0700]: index N is out of bounds for length M` (12 § 8.11 named the difference). The
+#    two lines below were written down from the interpreter before this check existed, and the
+#    check is that all three engines now produce them — same words, same stream, same status.
+$oobCrate = Join-Path $work 'oob'
+New-Item -ItemType Directory -Force -Path (Join-Path $oobCrate 'src') | Out-Null
+Set-Content -Path (Join-Path $oobCrate 'Karat.toml') -Value @'
+[package]
+name = "oob"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+'@
+$oobSrc = Join-Path $oobCrate 'src\main.krt'
+Set-Content -Path $oobSrc -Value @'
+fn main() {
+    let mut a = zeros(3);
+    a[3] = 7;
+    println!("{}", a[0]);
+}
+'@
+
+function RunSay($exe, $argList, $errPath, $tag) {
+    $p = Start-Process $exe -ArgumentList $argList -RedirectStandardOutput (Join-Path $work "$tag.out") -RedirectStandardError $errPath -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "$tag did not finish in 120 s" }
+    return $p.ExitCode
+}
+
+$wantStore = 'error[E-0700]: index 3 is out of bounds for length 3'
+$e1 = Join-Path $work 'oob-run.err'
+$c1 = RunSay $karat @('run', ('"' + $oobCrate + '"')) $e1 'oob-run'
+$said1 = (Get-Content $e1 -Raw).Trim()
+
+$oobExe = Compile $stage0 $oobSrc 'oob-stage0'
+$e2 = Join-Path $work 'oob-s0.err'
+$c2 = RunSay $oobExe @() $e2 'oob-s0'
+$said2 = (Get-Content $e2 -Raw).Trim()
+
+$oobExe2 = Compile $s1 $oobSrc 'oob-stage1'
+$e3 = Join-Path $work 'oob-s1.err'
+$c3 = RunSay $oobExe2 @() $e3 'oob-s1'
+$said3 = (Get-Content $e3 -Raw).Trim()
+
+Say ($c1 -eq 70 -and $c2 -eq 70 -and $c3 -eq 70 -and $said1 -eq $wantStore -and $said2 -eq $wantStore -and $said3 -eq $wantStore) `
+    ("a store off the end: interpreter, stage 0 and stage 1 all say `"$wantStore`" and exit 70")
+
+# The same for `set_byte`, which is the other bounds-checked store in the subset: a byte buffer of
+# four, written at index nine. The count is the buffer's, not the program's.
+$byteSrc = Join-Path $work 'oobbyte.krt'
+Set-Content -Path $byteSrc -Value @'
+fn main() {
+    let b = bytes(4);
+    set_byte(b, 9, 65);
+    println!("{}", 1);
+}
+'@
+$wantByte = 'error[E-0700]: index 9 is out of bounds for length 4'
+$byteExe = Compile $s1 $byteSrc 'oobbyte'
+$e4 = Join-Path $work 'oobbyte.err'
+$c4 = RunSay $byteExe @() $e4 'oobbyte'
+$said4 = (Get-Content $e4 -Raw).Trim()
+Say ($c4 -eq 70 -and $said4 -eq $wantByte) ("a byte off the end: `"$wantByte`" and exit 70")
+
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"
