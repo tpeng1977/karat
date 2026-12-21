@@ -5,7 +5,45 @@ of this repository*, in the order the documents and the tool changed. It is not 
 about the language; the language's own stability rules are `04 § 2` (editions) and
 `03 § 7.1` (ABI).
 
-## v0.27 (this repository state) — the trap says what it is, and a store off the end is a trap
+## v0.28 (this repository state) — the read is checked, and `byte_at` is the one read that is not
+
+v0.27 closed the store. The read was the last named deviation in `12 § 8.11`: `a[i]` in an image
+`karatn` wrote was a plain load, so reading past the end returned whatever followed the object,
+while both `tools/karat` engines printed `E-0700` and exited 70. It is closed the same way the
+store was — one test, one routine, the interpreter's sentence — and the interesting part is the
+one load that *isn't* checked.
+
+- **`a[i]` is checked; `byte_at` is total.** The language has two ways to read an indexed value and
+  they answer an index off the end differently on purpose (`01 § 19`): `a[i]` is an obligation,
+  `byte_at(b, i)` is a question with an answer, `0`, on both ends. The direct backend now emits a
+  test for the first and a call to a new total reader (`LBL_BAT`, mirroring `rt_byte_at`) for the
+  second. Gate: a read at 3 of a `zeros(3)` prints
+  `error[E-0700]: index 3 is out of bounds for length 3` and exits 70 from the interpreter, from a
+  stage-0 image and from a stage-1 image, *after* the line before it printed; `byte_at("abc", 0)`,
+  `(…, 3)` and `(…, -2)` print `97 0 0` in the interpreter and in an image. 37/37 -> 39/39.
+
+- **Which is why it took a version.** The compiler's own parser ends every loop on
+  `byte_at(src, len(src)) == 0` — deliberately one byte past its data — so checking every load
+  would have refused the idiom the compiler is written in. Teaching the backend the difference
+  between the two forms, rather than adding a check to both, is what made the read check possible
+  without a rewrite of the parser.
+
+- **A harness bug, found by an image that got bigger.** `bootstrap/karatn.ps1`'s stdin form used
+  `Start-Process -RedirectStandardInput`, which deadlocks once the child's image no longer fits the
+  pipe buffer — it had been passing by luck, and the growing image spent that luck. The compiler
+  named by an argument finished the same job in 0.85 s while the harness waited 120 s and killed
+  it. The launcher is `cmd /c … < src > image 2> err` now: same compiler, same stdin, same files,
+  and no flake.
+
+- **Counts.** `karatn` 4,032 -> 4,078 lines / 135 -> 136 functions; its fixpoint 258,048 ->
+  264,704 B; stage 0 214,016 B (direct) and 372,359 B (C route); `karatn` on `karatc` 166,400 ->
+  167,936 B; `karat native karatc` and `stage1.c` unmoved at 140,288 B and 90,734 B; census 42
+  files / 71,645 tokens / 556 items / 419 functions / 6,183 statements, 0 mismatches.
+
+All nine gates green: check 20/22 0/0; run.ps1 6/6; diff 42/71,645/0; shape 42/556/0; census
+42/419/6,183/0; selfhost fixpoint + 4/4; proofs 108/0; native 22/22; karatn 39/39.
+
+## v0.27 — the trap says what it is, and a store off the end is a trap
 
 v0.26 named one deviation in the last section of `12`: an image `karatn` wrote refused an index
 off the end with status 70 and no words, because the compiler had no way to print `E-0700`, and

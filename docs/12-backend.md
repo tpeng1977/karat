@@ -1153,13 +1153,23 @@ The third was a bug the new caller exposed: the number printer had always loaded
 handle in both registers. The trap printer is the first caller that does not — its digits went to a
 wild handle, which one engine survived as a blank line and the other did not survive at all.
 
-**Reads are still unchecked, and that is a decision with a reason.** `a[i]` and `s[i]` are lowered
-as a plain load in `karatn`'s images. The two `tools/karat` engines check them, and `karatn` could —
-the comparison would be the same routine — but this compiler's own parser reads the terminator at
-`byte_at(src, len(src))`, which is index `len` of an object whose length word is `len`: a checked
-read refuses the idiom every one of its loops ends on. Adding the read check therefore means
-len-guarding every site first, which is a pass over the parser and not a trap routine, and it is the
-next named item here rather than a claim.
+**Reads are checked too, and `byte_at` is the one read that is not.** `a[i]` is lowered as the
+same test as a store — index in `rcx`, length word in `rdx`, unsigned `jb`, the same `E-0700`
+routine — so a read off the end refuses in karatn exactly as it refuses in `karat run` and in
+`karat native`, which both always checked it. `byte_at` stays total, because `docs/01 § 19` makes
+it total on a `bytes` *and* on a `str`: a byte outside the buffer is 0, on both ends, which is what
+lets a scanner look for the end of its data without testing first. That is not an exception carved
+for convenience — it is the one place where the language deliberately answers a question instead of
+refusing it, and the compiler is the program that most needs it: this file's own parser ends every
+loop on `byte_at(src, len(src)) == 0`.
+
+Which is also why the read check was the last thing to land, and what it cost: enabling it meant
+the parser could no longer rely on reading one byte past its data, so the emitted reader had to
+learn the difference between the two forms instead of emitting the same load for both. The gate
+holds both halves — a read at 3 of a `zeros(3)` prints `error[E-0700]: index 3 is out of bounds for
+length 3` and exits 70 from the interpreter and from an image, after printing the line before it,
+and `byte_at("abc", 0)`, `(…, 3)` and `(…, -2)` print `97 0 0` from the interpreter and from an
+image. 39/39.
 
 **What is still not self-hosted.** It has no way to report a *warning*, only `S[S_ERR]` and a
 message; no separate compilation; no `bootstrap/karatn`-written linker; no type pass. And it is

@@ -38,11 +38,14 @@ $bad = 0
 $total = 0
 
 # Run one compiler with the source on stdin and the image on stdout. Returns the image path.
+# The launcher is `cmd /c` and not `Start-Process -RedirectStandardInput`: the latter deadlocks
+# once the child writes an image larger than the pipe buffer, which is a property of the harness
+# and not of the compiler (the same compiler, named by an argument, finishes in under a second).
 function Compile($compiler, $src, $tag) {
     $exe = Join-Path $work "$tag.exe"
     $err = Join-Path $work "$tag.err"
-    $p = Start-Process $compiler -RedirectStandardInput $src -RedirectStandardOutput $exe -RedirectStandardError $err -PassThru -NoNewWindow
-    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    $line = '"' + $compiler + '" < "' + $src + '" > "' + $exe + '" 2> "' + $err + '"'
+    $null = cmd /c $line
     return $exe
 }
 
@@ -324,6 +327,61 @@ $e4 = Join-Path $work 'oobbyte.err'
 $c4 = RunSay $byteExe @() $e4 'oobbyte'
 $said4 = (Get-Content $e4 -Raw).Trim()
 Say ($c4 -eq 70 -and $said4 -eq $wantByte) ("a byte off the end: `"$wantByte`" and exit 70")
+
+# A *read* off the end. `a[i]` used to be a plain load in karatn's images — it wrote into whatever
+# followed the object on a store and read whatever followed it on a load. The load is now the same
+# test as the store, with the same sentence, so the three engines are one engine again.
+$readSrc = Join-Path $work 'oobread.krt'
+Set-Content -Path $readSrc -Value @'
+fn main() {
+    let a = zeros(3);
+    a[0] = 7;
+    println!("{}", a[0]);
+    println!("{}", a[3]);
+    println!("{}", 1);
+}
+'@
+$wantRead = 'error[E-0700]: index 3 is out of bounds for length 3'
+$readExe = Compile $s1 $readSrc 'oobread'
+$e5 = Join-Path $work 'oobread.err'
+$c5 = RunSay $readExe @() $e5 'oobread'
+$said5 = (Get-Content $e5 -Raw).Trim()
+$out5 = Get-Content (Join-Path $work 'oobread.out') -Raw
+Say ($c5 -eq 70 -and $said5 -eq $wantRead -and $out5.Trim() -eq '7') `
+    ("a read off the end: `"$wantRead`", exit 70, and the line before it printed")
+
+# `byte_at` is the other half of the same question, and `docs/01 § 19` answers it the other way: a
+# byte outside the buffer is 0, on both ends, because a scanner must be able to look past its data.
+# All three engines answer 97 0 0 for `"abc"` at 0, 3 and -2 — and this is the shape karatn's own
+# parser is written in, so the check is also a check that the compiler can read its own source.
+$totCrate = Join-Path $work 'totalbyte-crate'
+New-Item -ItemType Directory -Force -Path (Join-Path $totCrate 'src') | Out-Null
+Set-Content -Path (Join-Path $totCrate 'Karat.toml') -Value @'
+[package]
+name = "totalbyte"
+version = "0.1.0"
+edition = "2027"
+mode = "safety"
+
+[lib]
+crate-type = ["bin"]
+'@
+$totSrc = Join-Path $totCrate 'src\main.krt'
+Set-Content -Path $totSrc -Value @'
+fn main() {
+    let s = "abc";
+    println!("{} {} {}", byte_at(s, 0), byte_at(s, 3), byte_at(s, -2));
+}
+'@
+$totExe = Compile $s1 $totSrc 'totalbyte'
+$e6 = Join-Path $work 'totalbyte.err'
+$c6 = RunSay $totExe @() $e6 'totalbyte'
+$said6 = (Get-Content (Join-Path $work 'totalbyte.out') -Raw).Trim()
+$e7 = Join-Path $work 'totalbyte-i.err'
+$c7 = RunSay $karat @('run', ('"' + $totCrate + '"')) $e7 'totalbyte-i'
+$said7 = (Get-Content (Join-Path $work 'totalbyte-i.out') -Raw).Trim()
+Say ($c6 -eq 0 -and $c7 -eq 0 -and $said6 -eq '97 0 0' -and $said7 -eq '97 0 0') `
+    ("byte_at is total: `"97 0 0`" for abc at 0, 3 and -2, from the interpreter and from an image")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

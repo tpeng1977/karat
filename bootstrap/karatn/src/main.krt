@@ -83,6 +83,8 @@ const LBL_WBYTES = 10; // n bytes of a buffer, to a file
 const LBL_OOB = 12;    // `error[E-0700]` on stderr, then status 70
 const LBL_ICHK = 13;   // `0 <= rcx < rdx`, or the routine above
 const LBL_ICHK_OK = 14;
+const LBL_BAT = 15;     // `byte_at`, which is total: 0 outside the buffer (`docs/01 § 19`)
+const LBL_BAT_Z = 16;
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
 // routines are emitted before any user code exists and each name is marked exactly once.
@@ -568,29 +570,48 @@ fn name_is(src: str, a: i64, b: i64, w: str) -> bool {
     deq(src, a, w)
 }
 
-/// `[rax + rdx*s + 8]` with the index in `rax`: the pointer comes from spill slot `d`.
-/// A `[i64]` object is `[len][elem...]`, a `str` is `[len][byte...]`, so the offset 8 is the
-/// same for both and `wide` chooses the width of the load — and the scale of the index, which
-/// is 8 for an `i64` array and 1 for a byte string.
-fn index_read(S: [i64], C: [i64], d: i64, wide: i64) {
+/// One element read, with the index in `rax` and the object in spill slot `d`. Two forms,
+/// because the language has two: `chk == 1` is `a[i]`, an element of a `[i64]` at
+/// `[rax + rdx*8 + 8]` with the index tested against the length word first and `E-0700` off the
+/// end; `chk == 0` is `byte_at(b, i)`, which `docs/01 § 19` makes *total* — a byte outside the
+/// buffer is 0 — so it calls the reader rather than trapping. A `[i64]` is `[len][elem...]` and
+/// a `bytes` is `[len][byte...]`, so both start at offset 8.
+///
+/// The trap is reached with `rcx` = index and `rdx` = length, which is exactly the state the
+/// checked branch is in when it decides: `rcx` is the scratch, and the index comes back from it
+/// so the load sees it in `rdx`. `jb` is unsigned, so a negative index fails the same test.
+fn index_read(S: [i64], C: [i64], d: i64, chk: i64) {
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 194);                   // mov rdx, rax — the index
     mov_load(S, C, slot_of(S, S[S_NSYM] + d));
-    if wide == 1 {
+    if chk == 0 {
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 193);               // mov rcx, rax — the object, for the total reader
+        call_l(S, C, LBL_BAT);       // the byte, or 0 when the index is outside
+    } else {
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 209);               // mov rcx, rdx — the index
         tb(S, C, 72);
         tb(S, C, 139);
-    } else {
-        tb(S, C, 15);
-        tb(S, C, 182);               // movzx eax, byte
-    }
-    tb(S, C, 68);
-    if wide == 1 {
+        tb(S, C, 16);                // mov rdx, [rax] — the length word
+        tb(S, C, 72);
+        tb(S, C, 59);
+        tb(S, C, 202);               // cmp rcx, rdx
+        tb(S, C, 114);
+        tb(S, C, 5);                 // jb +5 — past the jmp, on the in-bounds path
+        jmp_l(S, C, LBL_OOB);
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 202);               // mov rdx, rcx — the index back, where the load wants it
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 68);
         tb(S, C, 208);               // SIB: scale 8 — `[rax + rdx*8 + 8]`, one `i64` per index
-    } else {
-        tb(S, C, 16);                // SIB: scale 1 — `[rax + rdx + 8]`, one byte per index
+        tb(S, C, 8);
     }
-    tb(S, C, 8);
 }
 
 /// Skip a balanced `{ ... }`, for clauses this compiler records but does not check
@@ -1808,6 +1829,30 @@ fn emit_koob(S: [i64], C: [i64]) {
     x_msg(S, C, "\n");
     x_mov32(S, C, R_CX, 70);         // 70 is the status both full engines use for E-0700
     call_iat(S, C, 2);               // ExitProcess(70)
+}
+
+/// `rcx` = object, `rdx` = index: the byte, in `rax`, and **0 when the index is outside** — the
+/// answer `docs/01 § 19` specifies for `byte_at`, which is what lets a scanner look for the end of
+/// its data without testing first. Both ends are outside: a negative index is not "the last
+/// byte". `r8` is the only scratch, and `rcx`/`rdx` are dead after it.
+fn emit_kbat(S: [i64], C: [i64]) {
+    mark(S, LBL_BAT);
+    x_test(S, C, R_DX, R_DX);
+    x_jcc(S, C, CC_L, LBL_BAT_Z);    // negative
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov r8, [rcx] — the count
+    x_cmp(S, C, R_DX, R_8);
+    x_jcc(S, C, CC_GE, LBL_BAT_Z);   // `>= len` is the same answer as negative
+    x_add(S, C, R_CX, R_DX);         // the byte's address
+    tb(S, C, 15);
+    tb(S, C, 182);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // movzx eax, byte [rcx+8]
+    tb(S, C, 195);                   // ret
+    mark(S, LBL_BAT_Z);
+    x_xor32(S, C, R_AX, R_AX);
+    tb(S, C, 195);
 }
 
 /// `rcx` = index, `rdx` = length: return when `0 <= index < length`, otherwise print and exit.
@@ -3981,6 +4026,7 @@ fn main() {
     emit_karg(S, C);
     emit_kbytes(S, C);
     emit_koob(S, C);
+    emit_kbat(S, C);
     emit_kichk(S, C);
     emit_ksetbyte(S, C);
     emit_kwbytes(S, C);
