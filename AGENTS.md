@@ -887,3 +887,26 @@ the compiler's own write and from the C route; `karatn` is 6,829 lines and 213 f
 literal before it, and a function whose body ends in an expression instead of `return` is the one
 after that. `gui-demo` is still compiled by `karatc` and not by `karatn`; the three layers in
 `12 § 8.25` stand.
+## Baseline, re-measured 2026-12-22, after a range learned to count
+
+`for i in lo..hi` is lowered by `karatn` now, and `examples/index` — the crate that carries contracts
+and walks three arrays — compiles with no C anywhere and prints the interpreter's four lines
+(`by_constant 90 / by_loop 36 / by_argument 12 / total 138`), from stage 0 and from stage 1. The bound
+of the range needed a slot, and giving it a *name* was the bug: `sym_find` answers the last
+declaration, so the body's `i` read the bound and the loop printed `4 4 4 4`, then trapped one element
+past the end with a message that accused the comparison. `slot_new` allocates a `(0, 0)` name range,
+which no identifier can match. `req`/`ens` blocks are stepped over, in the function parser and in the
+pass that finds bodies; this backend keeps every bounds check, so a contract it ignores cannot make an
+image disagree with the interpreter.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 527 functions /
+301 goals**; `bootstrap/karatn.ps1` reports **69/69** with stage 0 at **364,544 B** (native) and
+**493,771 B** (C route) and the fixpoint at **429,056 B**, identical from the pipe, from an argument,
+from the compiler's own write and from the C route; `bootstrap/karatn/examples/for.krt` compiles to a
+7,168-byte image that prints `sum 6 / walk 10 / nested 6 / break 3 / empty 0`; `karatn` is 6,974 lines
+and 216 functions. Twelve fixtures now, thirteen including `for.krt`.
+
+`gui-demo` is still compiled by `karatc` and not by `karatn`; the three layers in `12 § 8.25` stand.
+What `karatn` refuses next, by byte: `cli-demo` at `check 20`, `accel`/`compute`/`http-demo` at
+`check 63`, `hello-os`/`net-service` at `check 60`, `physics` at `check 93`, and the three `ui`
+crates by module name.

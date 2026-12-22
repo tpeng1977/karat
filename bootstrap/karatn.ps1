@@ -181,9 +181,10 @@ $expected = @{
     'structs' = "dot 7.25`nscaled 2.5 5.0 7.5`nsum 15.000`npair 7 1.50`nhalf 1.500`nint 3 true`ncast 10 3.0`nneg -1.50 -2.25`nacc 1.00 true`n"
     'sconsts' = "origin 0 0`nbase 3 4`nsum 7`nmixed 13`nlocal 4 3`nacc 3`n"
     'arrays'  = "3`n60`n60`n0`n4 99`n"
+    'for'     = "sum 6`nwalk 10`nnested 6`nbreak 3`nempty 0`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -691,6 +692,26 @@ $c20 = RunSay $karat @('run', ('"' + $parCrate + '"')) $e20 'parkinds-i'
 $said20 = ((Get-Content (Join-Path $work 'parkinds-i.out') -Raw) -replace "`r`n","`n").Trim()
 Say ($c18 -eq 0 -and $c19 -eq 0 -and $c20 -eq 0 -and $said18 -eq $wantPar -and $said19 -eq $wantPar -and $said20 -eq $wantPar) `
     ("a parameter's declared type decides how it is read: stage 0, stage 1 and the interpreter all print ``9 4``, ``param`` as text, and ``hi! x``")
+
+# 14. A crate under `examples/`, compiled by the compiler this repository writes in Karat, with no
+#     C anywhere: `examples/index` is the crate that asks the second obligation of the backend, so
+#     it carries `req`/`ens` blocks this compiler does not read and walks three arrays with
+#     `for i in 0..len(xs)`. Its four lines must be the interpreter's four lines (`12 § 8.29`).
+$idxCrate = Join-Path $root 'examples\index'
+$idxSrc = Join-Path $idxCrate 'src\main.krt'
+$eIdxI = Join-Path $work 'index-i.err'
+$cIdxI = RunSay $karat @('run', ('"' + $idxCrate + '"')) $eIdxI 'index-i'
+$wantIdx = ((Get-Content (Join-Path $work 'index-i.out') -Raw) -replace "`r`n","`n")
+$idx0 = CompileByPath $stage0 $idxSrc 'index-s0'
+$eIdx0 = Join-Path $work 'index-s0.err'
+$cIdx0 = RunSay $idx0 @() $eIdx0 'index-s0'
+$gotIdx0 = ((Get-Content (Join-Path $work 'index-s0.out') -Raw) -replace "`r`n","`n")
+$idx1 = CompileByPath $s1 $idxSrc 'index-s1'
+$eIdx1 = Join-Path $work 'index-s1.err'
+$cIdx1 = RunSay $idx1 @() $eIdx1 'index-s1'
+$gotIdx1 = ((Get-Content (Join-Path $work 'index-s1.out') -Raw) -replace "`r`n","`n")
+Say ($cIdxI -eq 0 -and $cIdx0 -eq 0 -and $cIdx1 -eq 0 -and $gotIdx0 -eq $wantIdx -and $gotIdx1 -eq $wantIdx) `
+    ("examples/index compiled with no C prints the interpreter's four lines (index: by_constant 90 / by_loop 36 / by_argument 12 / total 138)")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

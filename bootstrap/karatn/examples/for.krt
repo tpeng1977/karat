@@ -1,0 +1,43 @@
+// `for i in lo .. hi`, the shape every loop in this repository is written in (`12 § 8.29`).
+// Five cases: a sum over a literal bound, a walk over an array by `len`, a nested pair with
+// `continue`, a `break`, and an empty range, which must run zero times rather than once.
+fn main() {
+    let mut n = 0;
+    for i in 0..4 {
+        n += i;
+    }
+    println!("sum {}", n);
+
+    let xs = [1, 2, 3, 4];
+    let mut s = 0;
+    for i in 0..len(xs) {
+        s += xs[i];
+    }
+    println!("walk {}", s);
+
+    let mut t = 0;
+    for i in 0..3 {
+        for j in 0..3 {
+            if j == 1 {
+                continue;
+            }
+            t += 1;
+        }
+    }
+    println!("nested {}", t);
+
+    let mut k = 0;
+    for i in 0..10 {
+        if i == 3 {
+            break;
+        }
+        k += 1;
+    }
+    println!("break {}", k);
+
+    let mut z = 0;
+    for i in 0..0 {
+        z += 1;
+    }
+    println!("empty {}", z);
+}

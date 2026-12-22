@@ -1946,16 +1946,54 @@ the text. That is the one thing this project does not do — two engines answeri
 differently (`AGENTS.md` rule 14) — so the literal is refused at `check 94` instead. The gate asserts
 that refusal with its number, because a boundary that is only written down is a boundary that moves.
 
-**What it still refuses.** `for i in 0..len(xs)` is `check 21` (no `for` over a range in this
-subset); a function whose body ends in an expression instead of `return` is not lowered; and an
-element that is itself an `if` is refused, as `if`-as-a-value is everywhere in this compiler
-(`8.19`). `examples/index` uses all three of the first two and is therefore still refused, one
-construct further along than before.
+**What it still refuses.** An element that is itself an `if` is refused, as `if`-as-a-value is
+everywhere in this compiler (`8.19`). The `for` loop and the trailing expression that `examples/index`
+also needs are `8.29`.
 
 **Measured** — `bootstrap/karatn/examples/arrays.krt` compiles to a 7,168-byte PE32+ that prints the
 five lines the interpreter prints (`3 / 60 / 60 / 0 / 4 99`), identical from stage 0, stage 1 and
 stage 2, and `arrays-str.krt` is refused at `check 94` by all three; both are rows of
-`bootstrap/karatn.ps1`'s **65/65**.
+`bootstrap/karatn.ps1`'s **69/69**.
+
+### 8.29 A range is a counter and a bound, and the bound has no name
+
+`for i in 0..len(xs)` is the loop every crate in this repository is written in, so the subset that
+could not lower it could not lower a crate. It is four instructions and one slot:
+
+```
+        jmp  L_TEST
+L_INC:  i = i + 1
+L_TEST: if i >= hi goto L_BRK
+        <body>
+        jmp  L_INC
+L_BRK:
+```
+
+`lo` and `hi` are evaluated once, before the jump, and each lands in a frame slot; `continue` goes to
+`L_INC` (so it still counts) and `break` to `L_BRK`, through the same `loop_push` the `while` loop
+uses.
+
+**The bound is a slot with no name, and that is the whole of the first bug.** Registering it under
+the loop variable's own text range looked free — `sym_find` returns the first match, and the counter
+is declared first — but `sym_find` returns the **last** declaration of a name, so the body's `i` read
+the bound. The loop printed `4 4 4 4` where the interpreter printed `0 1 2 3`, then read one element
+past the end, and the trap it raised (`index 4 is out of bounds for length 4`) named a fault in the
+comparison that was not there. `slot_new` allocates a slot whose name range is `(0, 0)`; a name has
+at least one byte, so no identifier can match it, and nothing else changed.
+
+**Contracts are read past, not proved.** `examples/index` carries `req`/`ens` blocks and this backend
+verifies nothing (`12 § 8`), so `parse_fn_at` steps over a `{…}` that follows `req` or `ens`, and
+`scan_fns` uses `brace_end` to pair it — without that, the `{` of a contract was taken for the `{` of
+the function body and the body was compiled as the contract. Skipping a proof is honest here for the
+reason `8 §` gives: this compiler keeps every bounds check, so a contract it ignores cannot make an
+image disagree with the interpreter.
+
+**Measured** — `bootstrap/karatn/examples/for.krt` (a sum over a literal bound, a walk over an array
+by `len`, a nested pair with `continue`, a `break`, and an empty range) compiles to a 7,168-byte PE32+
+that prints `sum 6 / walk 10 / nested 6 / break 3 / empty 0` from stage 0, stage 1, stage 2 and the
+interpreter. `examples/index` itself — three array reads, contracts, and `for` — compiles with no C
+anywhere to an 8,192-byte image that prints the interpreter's four lines (`by_constant 90 / by_loop 36
+/ by_argument 12 / total 138`) from stage 0 and stage 1. `bootstrap/karatn.ps1` reports **69/69**.
 
 ## 9. Every core, and the device when there is one
 

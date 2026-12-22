@@ -118,6 +118,12 @@ lexicographic tuples of them (`decreases { (n - i, m) }`), and anything else is 
 rather than interpreted. A `#[logic]` function that recurses must state one too, or it is
 not total and cannot be used in a clause.
 
+`for i in lo..hi` is the counted form: `lo` inclusive, `hi` exclusive, both read once when the
+loop is entered, and `i` a binding of the body the way a `let` would make one — so `xs[i]` inside
+it is an ordinary index and the second obligation (`02 § 2`) applies to it unchanged. There is
+no step, no direction and no container protocol: a range over anything but two numbers is a type
+error, and a loop that walks a container walks its indices.
+
 ### 3.1 Goal IDs
 
 Every clause becomes a goal with a stable ID, and the ID is the API (it appears in
@@ -315,7 +321,7 @@ fn        := fnhead (";" | block)
 fnhead    := "fn" ident generics? "(" params ")" ("->" type)? where? clause*
 clause    := ("req" | "ens") "{" logic "}"
 loop      := ("while" expr | "loop") ("invariant" "{" logic "}")* ("decreases" "{" logic "}")? block
-for       := "for" pat "in" expr block
+for       := "for" pat "in" expr ".." expr block
 unsafe    := "unsafe" "(" "reason" ":" string ")" ("by" "proof" block | block)
 unsafe_fn := "unsafe" "(" "reason" ":" string ")" fn
 attr      := "#[" ident ("(" attrargs ")")? "]" | "#![" ident ("(" attrargs ")")? "]"

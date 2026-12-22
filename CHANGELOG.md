@@ -1,3 +1,31 @@
+## v0.49 — a range is a counter and a bound, and the bound has no name
+
+`for i in 0..len(xs)` is the loop every crate in this repository is written in, so a compiler that
+could not lower it could not lower a crate. It is four instructions: jump to the test, increment at
+the bottom, compare `i` with `hi` and leave when `i >= hi`. `lo` and `hi` are each evaluated once,
+before the first test; `continue` goes to the increment so it still counts, `break` goes past the
+test, through the same `loop_push` the `while` loop already used.
+
+The bound needed a slot and must not need a name. Registering it under the loop variable's own text
+range looked free — `sym_find` returns the first match, and the counter is declared first — but
+`sym_find` answers the **last** declaration of a name, so the body's `i` read the bound: the loop
+printed `4 4 4 4` where the interpreter printed `0 1 2 3`, walked one element past the end, and the
+trap it raised (`index 4 is out of bounds for length 4`) named a fault in the comparison that was not
+there. `slot_new` allocates a slot whose name range is `(0, 0)`; a name has at least one byte, so no
+identifier can match it.
+
+`examples/index` also carries `req`/`ens` blocks, and this backend proves nothing (`12 § 8`), so a
+`{…}` that follows `req` or `ens` is stepped over — in the function parser and in the pass that finds
+function bodies, where its `{` had been taken for the body's.
+
+Measured: `bootstrap/karatn.ps1` 69/69. `examples/index` — contracts, three array reads, `for i in
+0..len(xs)` — now compiles with no C anywhere and prints the interpreter's four lines
+(`by_constant 90 / by_loop 36 / by_argument 12 / total 138`), from stage 0 and from stage 1; it is the
+first crate under `examples/` that this compiler compiles. `bootstrap/karatn/examples/for.krt` adds
+the five cases (`sum 6 / walk 10 / nested 6 / break 3 / empty 0`) to the fixtures. `karatn` is 6,974
+lines / 216 functions; stage 0 is 364,544 B of image, the fixpoint is 429,056 B (493,771 B through
+the C route).
+
 ## v0.48 — an array literal is one allocation, so its count is read first
 
 `[10, 20, 30]` is the shape `zeros(n)` already built — `[i64 n][e0][e1][e2]` (`01 § 19`) — so

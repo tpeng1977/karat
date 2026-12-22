@@ -491,6 +491,24 @@ fn sym_add(S: [i64], a: i64, b: i64) -> i64 {
     n
 }
 
+/// A frame slot with no name. The upper bound of a `for` is a number, not a binding, and a second
+/// entry under the loop variable's own name would be the one `sym_find` answered — the loop then
+/// read its bound where it should read its counter. A `(0, 0)` range matches no identifier, because
+/// a name has at least one byte (`12 § 8.29`).
+fn slot_new(S: [i64]) -> i64 {
+    let n = S[S_NSYM];
+    if n * 3 + S_SYM + 3 > S_LBL {
+        S[S_ERR] = 99;
+        return n;
+    }
+    S[S_SYM + n * 3] = 0;
+    S[S_SYM + n * 3 + 1] = 0;
+    S[S_SYM + n * 3 + 2] = n;
+    S[S_SFLAG + n] = KIND_UNKNOWN;
+    S[S_NSYM] = n + 1;
+    n
+}
+
 /// A fresh label id.
 fn new_lbl(S: [i64]) -> i64 {
     let n = S[S_NLBL];
@@ -5460,6 +5478,69 @@ fn stmt_loop(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
+/// `for i in lo..hi { body }` — a counted loop over a half-open range, lowered to the three labels a
+/// `while` uses, with `i` a real variable so `xs[i]` inside the body is an ordinary index. The
+/// upper bound is evaluated once, into a slot of its own, because a range bound is not re-read
+/// (`01 § 9`). `continue` goes to the increment, as it does in a `while` (`12 § 8.29`).
+fn stmt_for(src: str, S: [i64], C: [i64]) -> bool {
+    let a = skipws(src, S[S_POS]);
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 84;
+        return false;
+    }
+    S[S_POS] = b;
+    if !kw(src, S, "in") {
+        S[S_ERR] = 21;
+        return false;
+    }
+    let slot = sym_add(S, a, b);
+    // The bound's slot has no name of its own. Registering it under the loop variable's range was
+    // wrong in the one way that matters: `sym_find` answers the *last* declaration, so the body's
+    // `i` read the bound and the loop printed `4 4 4 4` where the interpreter printed `0 1 2 3`.
+    let slot_hi = slot_new(S);
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, slot));
+    if !expect(src, S, "..") {
+        S[S_ERR] = 21;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, slot_hi));
+    let l_inc = new_lbl(S);
+    let l_test = new_lbl(S);
+    let l_brk = new_lbl(S);
+    jmp_l(S, C, l_test);
+    mark(S, l_inc);
+    mov_load(S, C, slot_of(S, slot));
+    x_add8(S, C, R_AX, 1);
+    mov_store(S, C, slot_of(S, slot));
+    mark(S, l_test);
+    mov_load(S, C, slot_of(S, slot));
+    mov_load_r(S, C, R_CX, slot_of(S, slot_hi));
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, l_brk);
+    let depth = loop_push(S, l_inc, l_brk);
+    if !skip_clauses(src, S) {
+        return false;
+    }
+    if !expect(src, S, "{") {
+        S[S_ERR] = 74;
+        return false;
+    }
+    if !compile_body(src, S, C) {
+        return false;
+    }
+    S[S_NLOOP] = depth;
+    jmp_l(S, C, l_inc);
+    mark(S, l_brk);
+    true
+}
+
 fn stmt_break(src: str, S: [i64], C: [i64]) -> bool {
     let n = S[S_NLOOP];
     if n == 0 {
@@ -5545,6 +5626,10 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             }
         } else if kw(src, S, "loop") {
             if !stmt_loop(src, S, C) {
+                return false;
+            }
+        } else if kw(src, S, "for") {
+            if !stmt_for(src, S, C) {
                 return false;
             }
         } else if kw(src, S, "break") {
@@ -6025,6 +6110,19 @@ fn scan_fns(src: str, S: [i64]) -> bool {
                     S[S_ERR] = 97;
                     return false;
                 }
+                // `req { … }` comes before the body's brace, and its own brace is not the body's.
+                if (c == 114 || c == 101) && (deq(src, j, "req") || deq(src, j, "ens")) {
+                    let g = skipws(src, j + 3);
+                    if byte_at(src, g) == 123 {
+                        let e2 = brace_end(src, g);
+                        if e2 < 0 {
+                            S[S_ERR] = 97;
+                            return false;
+                        }
+                        j = e2;
+                        continue;
+                    }
+                }
                 if c == 123 {
                     break;
                 }
@@ -6095,6 +6193,18 @@ fn parse_fn_at(src: str, S: [i64], C: [i64], sd: i64) -> bool {
         let r = skipws(src, S[S_POS]);
         S[S_POS] = ident_end(src, r);
     }
+    // `req { … }` and `ens { … }` are contracts, not code: this backend proves nothing, so it reads
+    // past them the way it reads past a loop's `invariant` (`12 § 8.29`).
+    loop invariant { S[S_POS] >= 0 } {
+        if kw(src, S, "req") || kw(src, S, "ens") {
+            if !skip_brace(src, S) {
+                S[S_ERR] = 83;
+                return false;
+            }
+            continue;
+        }
+        break;
+    }
     if !expect(src, S, "{") {
         S[S_ERR] = 83;
         return false;
@@ -6127,6 +6237,41 @@ fn parse_fn_at(src: str, S: [i64], C: [i64], sd: i64) -> bool {
         tb(S, C, 195);               // ret — the last expression's value, if any
     }
     true
+}
+
+/// The index just past the `}` that closes the `{` at `i`, or `-1` when the braces do not balance.
+/// The scanning passes need this without a state array: they walk characters, not items.
+fn brace_end(src: str, i: i64) -> i64 {
+    if byte_at(src, i) != 123 {
+        return -1;
+    }
+    let mut j = i + 1;
+    let mut depth = 1;
+    loop invariant { j > i } {
+        let c = byte_at(src, j);
+        if c == 0 {
+            return -1;
+        }
+        if c == 34 {
+            j = strbody(src, j) + 1;
+            continue;
+        }
+        if c == 123 {
+            depth += 1;
+            j += 1;
+            continue;
+        }
+        if c == 125 {
+            depth -= 1;
+            if depth == 0 {
+                return j + 1;
+            }
+            j += 1;
+            continue;
+        }
+        j += 1;
+    }
+    return -1;
 }
 
 /// `const NAME = <number>;` — a compile-time number, not a variable. It has no slot: every use
