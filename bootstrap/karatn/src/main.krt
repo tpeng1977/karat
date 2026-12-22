@@ -851,9 +851,37 @@ fn f64_cmp(S: [i64], C: [i64], op: i64, lf: bool, rf: bool) {
         tb(S, C, 193);                   // setp cl
         tb(S, C, 8);
         tb(S, C, 200);                   // or al, cl
-    } else {
+    } else if op == 156 {                // `<`: below, and not unordered
         tb(S, C, 15);
-        tb(S, C, op);
+        tb(S, C, 146);
+        tb(S, C, 192);                   // setb al
+        tb(S, C, 15);
+        tb(S, C, 155);
+        tb(S, C, 193);                   // setnp cl
+        tb(S, C, 32);
+        tb(S, C, 200);                   // and al, cl
+    } else if op == 158 {                // `<=`: below or equal, and not unordered
+        tb(S, C, 15);
+        tb(S, C, 150);
+        tb(S, C, 192);                   // setbe al
+        tb(S, C, 15);
+        tb(S, C, 155);
+        tb(S, C, 193);                   // setnp cl
+        tb(S, C, 32);
+        tb(S, C, 200);                   // and al, cl
+    } else {
+        // `>` and `>=` are `setcc` for a signed compare over integers and the above forms here:
+        // `ucomisd` leaves `sf` and `of` clear and puts the answer in `cf`/`zf`, so `setg` would
+        // answer "not equal" — which is what `0.0 > 0.5` used to say.
+        let mut sc = op;
+        if op == 159 {
+            sc = 151;                    // setg → seta
+        }
+        if op == 157 {
+            sc = 147;                    // setge → setae
+        }
+        tb(S, C, 15);
+        tb(S, C, sc);
         tb(S, C, 192);                   // setcc al
     }
     tb(S, C, 72);

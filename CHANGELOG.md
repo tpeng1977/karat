@@ -1,3 +1,19 @@
+## v0.52 — "greater" is not "different"
+
+`0.0 > 0.5` printed `true`. `>` passed the integer `setg` to the double path, and `ucomisd` leaves
+`sf` and `of` clear, so `setg` degenerated into "not equal" — and `<` (`setl`) into "never". A
+comparison is the one place where a wrong answer is not a wrong number but a wrong branch, and this
+one had been wrong since doubles arrived.
+
+- The four relational operators translate into what `ucomisd` actually sets: `>` is `seta`, `>=` is
+  `setae`, `<` is `setb`, `<=` is `setbe`.
+- `<` and `<=` are `and`ed with `setnp`, so an unordered pair answers `false` for all four.
+- Found from a fixed-point formatter written in Karat: `2.5` with three places came out `2.501`
+  because round-half-even asked `r > 0.5` and was told `true`.
+
+`bootstrap/karatn/examples/f64cmp.krt` prints all six operators for two pairs, through a function and
+through two `if` branches. `bootstrap/karatn.ps1` reports 78/78; stage 0 is 380,416 B, the fixpoint
+446,976 B, the C route 500,207 B. The other eleven gates are green.
 ## v0.51 — a cast in brackets is still a double
 
 `let q = (n as f64);` stored the right eight bytes and recorded the wrong kind. `{:.3}` therefore took

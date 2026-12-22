@@ -1600,3 +1600,23 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
 | R75-02 | `12 § 8.31` | `f64_scan` walks a `let`'s initializer at bracket depth zero, so a leading `(` raised the depth before the first primary and every byte of the group was skipped. The comment above the function claimed the scan looked "at the text inside brackets one level down" — true of `is_f64_at`, which recurses, and false of the caller that starts at the `(` | **fixed**: the group branch calls `is_f64_at` on the group itself and steps past it |
 | R75-03 | `12 § 8.31` | Treating every `(` as a group would make `f(2.5, 3)` a double because the *argument* is one, which the first version of the fix did — the gate's own fixture caught it as a `check 25` refusal on a `{}` that had printed an integer a minute earlier | **fixed**: the byte before the `(` decides — an identifier, `)` or `]` means these parentheses belong to a call |
 | R75-04 | `bootstrap/karatn.ps1` | The gate had no fixture that asks a cast in brackets for its type | **added**: `parencast.krt` — at a `let`, on the right of `-`, accumulated in a loop, and answered from a function; **75/75** |
+## Pass 76 — "greater" is not "different" (v0.52)
+
+- **R76-01** A fixed-point formatter written in Karat produced `2.501` for `2.5` with three places
+  and `-1.09` for `-1.0` with two. Both lands on the round-half-even test, and both were preceded by
+  "the integer part and the remainder agree with the interpreter", so the fault was the comparison.
+- **R76-02** `f64_cmp` passed the *integer* `setcc` opcode through. `setg` reads `sf` and `of`;
+  `ucomisd` leaves both clear, so `>` answered "not equal". `setl` answered "never". Every `if` on a
+  double has been taking the wrong branch whenever the two sides were not equal — silent, and in the
+  direction that keeps a program running.
+- **R76-03** The matrix is now the requirement, not the example: all six operators, on one pair below
+  and one pair above, through a function answering `bool` and through two `if` branches.
+- **R76-04** `<` and `<=` also needed the unordered guard; otherwise a `NaN` inherits `cf` and answers
+  `true` for both, which is the one case where "the interpreter says false" and "the machine says
+  true" are both defensible in the literature and only one is defensible here.
+- **R76-05** Cost of the miss: the four relational operators had no fixture since doubles arrived at
+  v0.44. The lesson is the same as `R74-07`'s — a keyword helper with no caller named after it — one
+  level up: an *operator* with no test named after it.
+- **R76-06** Measured: `bootstrap/karatn.ps1` 78/78, stage 0 380,416 B, fixpoint 446,976 B, C route
+  500,207 B; `karat check examples vendor bootstrap --deny-warnings` 20 crates / 22 files / 533
+  functions / 308 goals, 0 error / 0 warning; seventeen fixtures; `karatn` 7,336 lines.

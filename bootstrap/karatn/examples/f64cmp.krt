@@ -1,0 +1,22 @@
+// Six operators on doubles have to answer what the interpreter answers. `>` used to answer
+// "not equal": the encoder passed the integer `setg`, and `ucomisd` leaves `sf` and `of` clear, so
+// "greater" degenerated into "different". `<` and `<=` also had to drop the unordered case.
+fn bigger(a: f64, b: f64) -> bool {
+    a > b
+}
+fn main() {
+    let a = 0.0;
+    let b = 0.5;
+    let c = 2.0;
+    println!("{} {} {} {} {} {}", a > b, a < b, a >= b, a <= b, a == b, a != b);
+    println!("{} {} {} {} {} {}", c > b, c < b, c >= b, c <= b, c == b, c != b);
+    println!("{} {} {}", bigger(c, b), bigger(b, c), bigger(c, c));
+    let mut n = 0;
+    if c > b {
+        n = 1;
+    }
+    if a < b {
+        n = n + 2;
+    }
+    println!("{}", n);
+}

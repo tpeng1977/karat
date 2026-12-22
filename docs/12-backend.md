@@ -2067,6 +2067,29 @@ holds the case — a cast in brackets at a `let`, on the right of `-`, inside a 
 in a function that answers a double. Stage 0, stage 1 and the interpreter print `100.000 /
 2400.000 / 10.000 0.000 / 1.500`. `bootstrap/karatn.ps1` reports **75/75**.
 
+### 8.32 "Greater" is not "different": the double comparison
+
+`0.0 > 0.5` printed `true` from an image and `false` from the interpreter — the last of the six
+operators to be wrong, and wrong in the most expensive direction, because a comparison that answers
+"different" for "greater" silently changes which branch a program takes. It was found the way these
+things are usually found: a fixed-point formatter written in Karat rounded `2.500` to `2.501` and
+`-1.00` to `-1.09`, and the round-half-even test inside it was the only line that could be to blame.
+
+The encoder passed the integer `setcc` opcode through to the double path unchanged. For integers `>`
+is `setg` (`0x9f`) and `<` is `setl` (`0x9c`), and both read `sf` and `of`. `ucomisd` leaves `sf` and
+`of` clear and puts its answer in `cf`, `zf` and `pf`, where `setg` therefore means "not equal" and
+`setl` means "never". The four relational operators now translate into the forms that instruction
+actually sets: `>` is `seta`, `>=` is `setae`, `<` is `setb` and `<=` is `setbe`, and the last two are
+`and`ed with `setnp`, so an unordered pair (a `NaN`) answers `false` for all four rather than
+inheriting the `cf` that means "below".
+
+`bootstrap/karatn/examples/f64cmp.krt` prints all six operators for two pairs, once through a function
+that answers `bool`, and takes two branches on doubles; stage 0, stage 1 and the interpreter print
+`false true false true false true / true false true false false true / true false false / 3`.
+`bootstrap/karatn.ps1` reports **78/78** with stage 0 at **380,416 B**, the fixpoint at **446,976 B**
+and the C route at **500,207 B**; `karat check examples vendor bootstrap --deny-warnings` exits 0 over
+20 crates and 22 files with **533 functions** and **308 goals**. Seventeen fixtures.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

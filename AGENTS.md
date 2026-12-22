@@ -960,3 +960,16 @@ What `karatn` refuses next is the runtime, by method name: `str.repeat`, `i64.to
 `f64.to_fixed`, `arr.join`, and `[str]` array literals that `join` needs. Beyond them the refusals are
 unchanged: `accel`/`compute` at `check 63`, `hello-os`/`net-service` at `check 60`, `physics` at
 `check 93`, and the three `ui` crates by module name.
+## Baseline, re-measured 2026-12-22, after "greater" stopped meaning "different"
+
+`0.0 > 0.5` was `true` in an image. `>` handed the integer `setg` to the double path and `ucomisd`
+leaves `sf` and `of` clear, so "greater" meant "not equal" and `<` meant "never"; the four relational
+operators now use `seta`/`setae`/`setb`/`setbe`, the last two `and`ed with `setnp`.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 533 functions /
+308 goals**; `bootstrap/karatn.ps1` reports **78/78** with stage 0 at **380,416 B** (native) and
+**500,207 B** (C route) and the fixpoint at **446,976 B**; `bootstrap/karatn/examples/f64cmp.krt` prints
+the same six answers from all three engines; `karatn` is 7,336 lines. Seventeen fixtures.
+
+Next, still by name: `str.repeat`, `i64.to_string`, `f64.to_fixed`, `arr.join`, `[str]` array literals
+— the runtime methods `examples/cli-demo` and `vendor/cli` need before `karatn` can build them.
