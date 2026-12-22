@@ -1995,6 +1995,55 @@ interpreter. `examples/index` itself — three array reads, contracts, and `for`
 anywhere to an 8,192-byte image that prints the interpreter's four lines (`by_constant 90 / by_loop 36
 / by_argument 12 / total 138`) from stage 0 and stage 1. `bootstrap/karatn.ps1` reports **69/69**.
 
+### 8.30 `if` is a value, and a cast belongs to its operand
+
+Three refusals, one release, and each of them was a *name* standing where a value or a type was
+expected. None of them needed a new instruction.
+
+**`if` as a value.** `fn mean(&self) -> f64 { if c == 0 { 0.0 } else { … } }` is how a function
+answers a choice, and this compiler had `if` only as a statement. The value form is the statement's
+own three labels: each branch is a block, a block whose last statement is an expression leaves that
+value in `rax` (`8.2`), and the one thing a value needs that a statement does not is an answer for
+the arm that has none — `0`, which is what an `if` without `else` is worth everywhere else in this
+language. `else if` is the same call, one label further along.
+
+**A cast belongs to its operand.** `self.sum as f64 / self.count as f64` divided a double by an
+integer and printed `0.000` where the interpreter printed `2.500`: the operator asks
+`operand_is_f64` about the text to its right, and that question answered for the *member* —
+`self.count`, an `i64` — without ever reaching the `as f64` after it. `member_chain_end` walks
+`.name` and `.name(args)` so `cast_end_at` can be asked at the end of the chain, `paren_end` does
+the same for `f(x) as f64` and `(a + b) as f64`, and the three sites in `is_f64_at` now ask the
+cast before they answer. A cast under a call's name (`f(x)`) is the same bug from the other side and
+was fixed with it.
+
+**`self.count += 1;`.** `field_store_at` recognised `v.x = e` and not `v.x op= e`, so the compound
+form fell through to expression parsing: `+` was read as addition and `= 1` became the right operand
+of nothing (`check 20`). The store is now a read-modify-write in place — receiver parked, right side
+computed, field loaded, one operator, answer stored back — which is the same shape `a[i] op= v`
+already had.
+
+**The two kind questions look inside an `if`.** `let m = if n > 5 { 1 } else { 2 };` printed `true`,
+because `cmp_is_bool` found the `>` in the condition and called the whole value a comparison.
+`if_branch_open` finds the first branch's `{`, and `expr_is_bool` and `operand_is_str` ask again
+there: the value of an `if` is its branch's value.
+
+**A keyword is a word, not a prefix.** The release that taught this compiler to read `if` as a value
+also taught it to misread its own source: `deq` answers about a *prefix*, so a dispatcher written as
+`deq(src, p, "if")` said yes to `if_branch_open(src, q)`, and the compiler tried to parse its own
+helper name as an `if` expression — `check 21`, at a call site where nothing looked like a keyword.
+`kw_at` asks for the word boundary as well, and the five places that ask whether `if` is here use it.
+The bug is worth the paragraph because `karatn` had compiled itself for six releases with no function
+whose name began with `if`, so the same defect had been sitting in `kw`'s callers all along; only
+naming a helper after the syntax it implements exposed it. `kw` itself was always correct.
+
+**Measured** — `bootstrap/karatn/examples/ifcast.krt` prints `-1 1 1 / big mid small / 5.000 /
+0.000 / 6 / 1` from stage 0, stage 1 and the interpreter; stage 0 is 375,808 B and the fixpoint is
+441,856 B; `bootstrap/karatn.ps1` reports **72/72** with `ifcast` as the fifteenth fixture. What is
+still refused on this
+path, by name: `str.repeat`, `i64.to_string`, `f64.to_fixed` and `arr.join` — the four runtime
+methods `examples/cli-demo` and `vendor/cli` are written in, which is the next layer and not this
+one.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

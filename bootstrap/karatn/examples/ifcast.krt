@@ -1,0 +1,43 @@
+// `if` as a value and `as` as a conversion of a member (`12 § 8.30`). Both were refusals that
+// looked like parse errors: `if` had no primary form, and `self.count as f64` divided a double by
+// an integer because the operator asked the member instead of the text after it.
+fn sign(n: i64) -> i64 {
+    if n < 0 { 0 - 1 } else { 1 }
+}
+
+fn label(n: i64) -> str {
+    if n > 10 { "big" } else if n > 5 { "mid" } else { "small" }
+}
+
+struct Acc {
+    count: i64,
+    sum: i64,
+}
+
+impl Acc {
+    fn add(&mut self, n: i64) {
+        self.count += 1;
+        self.sum += n;
+    }
+    fn mean(&self) -> f64 {
+        if self.count == 0 { 0.0 } else { self.sum as f64 / self.count as f64 }
+    }
+}
+
+fn main() {
+    println!("{} {} {}", sign(0 - 4), sign(0), sign(9));
+    println!("{} {} {}", label(11), label(7), label(1));
+    let mut a = Acc { count: 0, sum: 0 };
+    a.add(4);
+    a.add(6);
+    println!("{:.3}", a.mean());
+    let z = Acc { count: 0, sum: 0 };
+    println!("{:.3}", z.mean());
+    let mut n = 0;
+    for i in 0..6 {
+        n += if i % 2 == 0 { i } else { 0 };
+    }
+    println!("{}", n);
+    let m = if n > 5 { 1 } else { 2 };
+    println!("{}", m);
+}

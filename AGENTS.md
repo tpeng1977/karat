@@ -910,3 +910,33 @@ and 216 functions. Twelve fixtures now, thirteen including `for.krt`.
 What `karatn` refuses next, by byte: `cli-demo` at `check 20`, `accel`/`compute`/`http-demo` at
 `check 63`, `hello-os`/`net-service` at `check 60`, `physics` at `check 93`, and the three `ui`
 crates by module name.
+## Baseline, re-measured 2026-12-22, after `if` learned to answer
+
+`if` is a value now, and a cast belongs to the operand it follows. `fn mean(&self) -> f64 { if c == 0
+{ 0.0 } else { self.sum as f64 / self.count as f64 } }` is a sentence this compiler could not read a
+week ago, and it needed no new instruction: three labels, a block per branch, and this backend's
+existing habit of leaving a block's last expression in `rax`. `self.sum / self.count as f64` printed
+`0.000` against the interpreter's `2.500` because `is_f64_at` asked the *member* and never saw the
+cast; `member_chain_end` and `paren_end` now find where an operand ends. `self.count += 1` was
+`check 20` because `field_store_at` knew `v.x = e` and not `v.x op= e`. And `let m = if n > 5 { 1 }
+else { 2 };` printed `true` until the kind questions were taught to look into the first branch.
+
+The release also caught a bug in itself: `deq` answers about a prefix, so `deq(src, p, "if")` said yes
+to `if_branch_open`, and the compiler read its own helper name as syntax — `check 21`, at the call,
+where nothing looked like an `if`. `kw_at` asks for the word boundary, and all five sites use it.
+This is the reason the gate compiles the compiler with the compiler: a front end that cannot spell its
+own function names is a front end that has never had to.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 532 functions /
+304 goals**; `bootstrap/karatn.ps1` reports **72/72** with stage 0 at **375,808 B** (native) and
+**498,671 B** (C route) and the fixpoint at **441,856 B**, identical from the pipe, from an argument,
+from the compiler's own write and from the C route; `bootstrap/karatn/examples/ifcast.krt` compiles to
+an image that prints `-1 1 1 / big mid small / 5.000 / 0.000 / 6 / 1`; `karatn` is 7,230 lines and 221
+functions. Fifteen fixtures.
+
+`gui-demo` is still compiled by `karatc` and not by `karatn`; the three layers in `12 § 8.25` stand.
+What `karatn` refuses next is a short list of method names rather than a byte offset: `str.repeat`,
+`i64.to_string`, `f64.to_fixed`, `arr.join` — the four runtime methods `examples/cli-demo` and
+`vendor/cli` are written in. Beyond them the refusals are unchanged: `accel`/`compute` at `check 63`,
+`hello-os`/`net-service` at `check 60`, `physics` at `check 93`, and the three `ui` crates by module
+name.

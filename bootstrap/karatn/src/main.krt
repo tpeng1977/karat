@@ -260,6 +260,20 @@ fn deq(src: str, i: i64, w: str) -> bool {
 }
 
 /// Past whitespace and `//` comments. Answers the position of the next real byte.
+/// Is the word `w` at `i`, ending where a word ends? `deq` answers about a prefix, so `if` is a
+/// prefix of `if_branch_open`; every place that asks whether a *keyword* is here has to ask for the
+/// boundary too, or the compiler reads its own helper names as syntax.
+fn kw_at(src: str, i: i64, w: str) -> bool {
+    if !deq(src, i, w) {
+        return false;
+    }
+    let c = byte_at(src, i + len(w));
+    if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 {
+        return false;
+    }
+    true
+}
+
 fn skipws(src: str, i: i64) -> i64 {
     let mut p = i;
     loop invariant { p >= i } {
@@ -3237,6 +3251,15 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
     let q = skipws(src, p);
     let c = byte_at(src, q);
     if c == 40 {                       // a bracketed group: ask the text inside it
+        if cast != 0 {
+            let pe = paren_end(src, q);
+            if pe > 0 {
+                let ce = cast_end_at(src, pe);
+                if ce < 0 {
+                    return (0 - ce) % 2 == 0;   // `(a + b) as f64` is a double
+                }
+            }
+        }
         return f64_scan(src, S, q + 1, 0);
     }
     if c == 45 || c == 43 {            // a unary sign
@@ -3288,11 +3311,27 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
     let slot = sym_find(src, S, q, e);
     if slot >= 0 {
         if byte_at(src, g) == 46 {
+            if cast != 0 {
+                let me = member_chain_end(src, g);
+                let ce = cast_end_at(src, me);
+                if ce < 0 {
+                    return (0 - ce) % 2 == 0;   // `self.count as f64` is a double
+                }
+            }
             return member_is_f64(src, S, sym_sd(S, slot), g);
         }
         return sym_f64(S, slot);
     }
     if byte_at(src, g) == 40 {
+        if cast != 0 {
+            let pe = paren_end(src, g);
+            if pe > 0 {
+                let ce = cast_end_at(src, pe);
+                if ce < 0 {
+                    return (0 - ce) % 2 == 0;   // `f(x) as f64` is a double
+                }
+            }
+        }
         let lbl = fn_find(src, S, q, e);
         if lbl >= 0 {
             return fn_ret_f64(S, lbl);
@@ -3316,6 +3355,67 @@ fn operand_is_f64(src: str, S: [i64], p: i64) -> bool {
 
 fn primary_is_f64(src: str, S: [i64], p: i64) -> bool {
     is_f64_at(src, S, p, 0)
+}
+
+/// The index just past the `)` that closes the `(` at `p`, or `-1`.
+fn paren_end(src: str, p: i64) -> i64 {
+    if byte_at(src, p) != 40 {
+        return 0 - 1;
+    }
+    let mut i = p + 1;
+    let mut d = 1;
+    loop invariant { i > p } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            return 0 - 1;
+        }
+        if c == 34 {
+            i = strbody(src, i);
+            if byte_at(src, i) == 34 {
+                i += 1;
+            }
+            continue;
+        }
+        if c == 40 {
+            d += 1;
+        } else if c == 41 {
+            d -= 1;
+            if d == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    0 - 1
+}
+
+/// Where a `.name` / `.name(args)` chain that starts at `g` ends, so a cast written after it can
+/// be read. Without this `self.sum / self.count as f64` divided an `f64` by an `i64`: the cast is
+/// what makes the right operand a double, and the operator asked the member instead of the text
+/// (`12 § 8.30`).
+fn member_chain_end(src: str, g: i64) -> i64 {
+    let mut i = g;
+    loop invariant { i >= g } {
+        let p = skipws(src, i);
+        if byte_at(src, p) != 46 {
+            return i;
+        }
+        let a = skipws(src, p + 1);
+        let b = ident_end(src, a);
+        if b == a {
+            return i;
+        }
+        i = b;
+        let q = skipws(src, i);
+        if byte_at(src, q) == 40 {
+            let e = paren_end(src, q);
+            if e < 0 {
+                return b;
+            }
+            i = e;
+        }
+    }
+    i
 }
 
 /// Is the member at `g` — a `.` after a value of struct `sd` — an `f64`? A field's kind comes
@@ -3447,6 +3547,13 @@ fn let_is_arr(src: str, p: i64) -> bool {
 /// `-> str`. This is the operand question, the one an operator asks about each side.
 fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
     let q = skipws(src, p);
+    if kw_at(src, q, "if") {
+        let b = if_branch_open(src, q);
+        if b < 0 {
+            return false;
+        }
+        return operand_is_str(src, S, b);
+    }
     if byte_at(src, q) == 34 {
         return true;
     }
@@ -3547,8 +3654,36 @@ fn cmp_is_bool(src: str, from: i64) -> bool {
 /// sources say yes: the literals, `!x`, and a name whose declaration was a comparison — plus a
 /// comparison anywhere at the piece's own level. Everything else is a number, which is what
 /// `KIND_UNKNOWN` means, and printing one as a number is right (`01 § 19`).
+/// The index just after the `{` that opens the first branch of the `if` at `p`, or `-1`. An `if`
+/// used as a value answers whatever its branch answers, so the two kind questions — is it text,
+/// is it a word — look inside it rather than at the keyword (`12 § 8.30`).
+fn if_branch_open(src: str, p: i64) -> i64 {
+    let mut i = p + 2;
+    loop invariant { i >= p } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            return 0 - 1;
+        }
+        if c == 123 {
+            return i + 1;
+        }
+        if c == 125 {
+            return 0 - 1;
+        }
+        i += 1;
+    }
+    0 - 1
+}
+
 fn expr_is_bool(src: str, S: [i64], p: i64) -> bool {
     let q = skipws(src, p);
+    if kw_at(src, q, "if") {
+        let b = if_branch_open(src, q);
+        if b < 0 {
+            return false;
+        }
+        return expr_is_bool(src, S, b);
+    }
     if byte_at(src, q) == 33 {
         return true;
     }
@@ -4115,6 +4250,13 @@ fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
 fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let c = byte_at(src, p);
+    if kw_at(src, p, "if") {
+        // `if` as a value (`12 § 8.30`). It is the statement's own three labels: each branch is a
+        // block, and a block whose last statement is an expression leaves that value in `rax`,
+        // which is how a function's last line is already its answer.
+        S[S_POS] = p;
+        return expr_if(src, S, C);
+    }
     if c == 91 {                     // '[' — an array literal
         S[S_POS] = p;
         return array_lit(src, S, C);
@@ -4551,6 +4693,58 @@ fn expr_member(src: str, S: [i64], C: [i64], sd: i64) -> bool {
     true
 }
 
+/// `if cond { a } else { b }` where the whole thing is a value: the two blocks are compiled as
+/// blocks and each leaves its answer in `rax`, so the only thing an expression needs and a
+/// statement does not is the answer for the arm that has none — `0`, the value a `if` without
+/// `else` has everywhere else in this language (`12 § 8.30`).
+fn expr_if(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "if") {
+        S[S_ERR] = 70;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax
+    let l_else = new_lbl(S);
+    jz_l(S, C, l_else);
+    if !expect(src, S, "{") {
+        S[S_ERR] = 70;
+        return false;
+    }
+    if !compile_body(src, S, C) {
+        return false;
+    }
+    let l_end = new_lbl(S);
+    jmp_l(S, C, l_end);
+    mark(S, l_else);
+    let q = skipws(src, S[S_POS]);
+    if deq(src, q, "else") {
+        S[S_POS] = q + 4;
+        let r = skipws(src, S[S_POS]);
+        if kw_at(src, r, "if") {
+            S[S_POS] = r;
+            if !expr_if(src, S, C) {
+                return false;
+            }
+        } else {
+            if !expect(src, S, "{") {
+                S[S_ERR] = 71;
+                return false;
+            }
+            if !compile_body(src, S, C) {
+                return false;
+            }
+        }
+    } else {
+        mov_imm(S, C, 0);
+    }
+    mark(S, l_end);
+    true
+}
+
 /// `name(args)` on a receiver already parked in `rax`: the receiver becomes argument 0 and the
 /// rest follow it, which is the whole of what `&self` costs at a call site.
 fn expr_method(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
@@ -4865,6 +5059,11 @@ fn field_store_at(src: str, q: i64) -> bool {
         return false;
     }
     let e = skipws(src, b);
+    if byte_at(src, e) == 43 || byte_at(src, e) == 45 || byte_at(src, e) == 42
+        || byte_at(src, e) == 47 || byte_at(src, e) == 37
+    {
+        return byte_at(src, e + 1) == 61;      // `v.x += e` stores too
+    }
     if byte_at(src, e) != 61 {
         return false;
     }
@@ -4964,6 +5163,63 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
             return false;
         }
         S[S_POS] = b2;
+        let op = skipws(src, S[S_POS]);
+        let c1 = byte_at(src, op);
+        if byte_at(src, op + 1) == 61
+            && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47 || c1 == 37)
+        {
+            // `self.count += 1;` — the compound form on a field (`12 § 8.30`). The receiver is
+            // parked first, the right side is computed, the field is loaded, the one operator is
+            // applied, and the answer goes back where it came from. Reading `+=` on a field as
+            // `+ (= 1)` is what made `fn add` unparseable in `examples/cli-demo`.
+            S[S_POS] = op + 2;
+            let d1 = S[S_DEPTH];
+            mov_load(S, C, slot_of(S, slot));
+            mov_store(S, C, slot_of(S, S[S_NSYM] + d1));
+            S[S_DEPTH] = d1 + 1;
+            if !expr(src, S, C) {
+                return false;
+            }
+            S[S_DEPTH] = d1;
+            tb(S, C, 72);
+            tb(S, C, 137);
+            tb(S, C, 193);               // mov rcx, rax — the right side
+            mov_load(S, C, slot_of(S, S[S_NSYM] + d1));
+            x_load_field(S, C, j * 8);   // rax = the field
+            if c1 == 43 {
+                tb(S, C, 72);
+                tb(S, C, 3);
+                tb(S, C, 193);           // add rax, rcx
+            }
+            if c1 == 45 {
+                tb(S, C, 72);
+                tb(S, C, 43);
+                tb(S, C, 193);           // sub rax, rcx
+            }
+            if c1 == 42 {
+                tb(S, C, 72);
+                tb(S, C, 15);
+                tb(S, C, 175);
+                tb(S, C, 193);           // imul rax, rcx
+            }
+            if c1 == 47 || c1 == 37 {
+                tb(S, C, 72);
+                tb(S, C, 153);           // cqo
+                tb(S, C, 72);
+                tb(S, C, 247);
+                tb(S, C, 249);           // idiv rcx
+            }
+            if c1 == 37 {
+                x_mov(S, C, 0, 2);       // remainder in rdx
+            }
+            mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d1));
+            x_store_field(S, C, j * 8);
+            if !expect(src, S, ";") {
+                S[S_ERR] = 42;
+                return false;
+            }
+            return true;
+        }
         if !expect(src, S, "=") {
             S[S_ERR] = 41;
             return false;
@@ -5345,7 +5601,7 @@ fn stmt_if(src: str, S: [i64], C: [i64]) -> bool {
         mark(S, l_else);
         S[S_POS] = q + 4;
         let r = skipws(src, S[S_POS]);
-        if deq(src, r, "if") {
+        if kw_at(src, r, "if") {
             S[S_POS] = r;
             if !stmt_if_kw(src, S, C) {
                 return false;

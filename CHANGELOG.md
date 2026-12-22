@@ -1,3 +1,38 @@
+## v0.50 — `if` is a value, and a cast belongs to its operand
+
+Three refusals that were one shape: a name standing where a value or a type was expected.
+
+`if` now answers. `fn mean(&self) -> f64 { if c == 0 { 0.0 } else { self.sum as f64 / c as f64 } }`
+is how a function says "one of these", and this compiler had `if` only as a statement. The value form
+is the statement's three labels: each branch is a block, and this backend already leaves a block's
+last expression in `rax`. The one thing a value needs that a statement does not is an answer for the
+arm that has none — `0`, which is what an `if` without `else` has always been worth here.
+
+A cast belongs to the operand it follows. `self.sum / self.count as f64` printed `0.000` where the
+interpreter printed `2.500`, because `is_f64_at` asked about the *member* `self.count` and never saw
+the `as f64` after it. `member_chain_end` and `paren_end` now find the end of an operand —
+`.name`, `.name(args)`, `f(x)`, `(a + b)` — so the cast is asked for in the right place.
+
+`self.count += 1;` was `check 20`: `field_store_at` knew `v.x = e` and not `v.x op= e`, so `+` was
+read as addition and `= 1` as its right operand. It is a read-modify-write now, the shape
+`a[i] op= v` already had.
+
+And the two kind questions look inside an `if`: `let m = if n > 5 { 1 } else { 2 };` printed `true`
+because the `>` in the condition was taken for the value.
+
+`bootstrap/karatn/examples/ifcast.krt` is the fixture — `if` in return position, in an `else if`
+chain, as the right side of `+=`, and as a `let` value, plus a struct whose `add` compounds two
+fields and whose `mean` casts them. Stage 0, stage 1 and the interpreter print the same six lines.
+`bootstrap/karatn.ps1` reports **72/72**. Still refused on this path, by name: `str.repeat`,
+`i64.to_string`, `f64.to_fixed`, `arr.join` — the four runtime methods `examples/cli-demo` and
+`vendor/cli` are written in.
+
+One bug came from the release itself, and it is the best argument for the gate that compiles the
+compiler with the compiler: `deq` answers about a prefix, so `deq(src, p, "if")` said yes to
+`if_branch_open`, and stage 0 refused its own source at `check 21` — at a call site where nothing
+looked like a keyword. `kw_at` asks for the word boundary; `kw` was right all along, it was the five
+callers that had never been asked to spell a name beginning with `if`.
+
 ## v0.49 — a range is a counter and a bound, and the bound has no name
 
 `for i in 0..len(xs)` is the loop every crate in this repository is written in, so a compiler that
