@@ -1,3 +1,46 @@
+## v0.47 — a unit, not a file
+
+`karatn` read one file. Every crate outside `bootstrap/` is two or three — `use math::Vec3`,
+`use cli::{row, rule}` — so a compiler that could only be handed a file could never be handed the
+crate it exists to serve. The driver now takes a **unit**:
+
+```
+karatn dep.krt … root.krt out.exe
+```
+
+Last argument is the output, every earlier one an input, so `karatn src.krt out.exe` and
+`karatn src.krt` keep their meaning and no caller has to change. The files are read in order,
+separated by a newline, and compiled as one buffer: `01 § 3` makes every item visible in its crate
+whatever order it is written in, so a unit is a concatenation and a name in a dependency is visible
+in the root because it is visible everywhere.
+
+Four things had to stop being parse errors for that to be true, and each was found by compiling a
+real two-file crate rather than a test:
+
+- `use …;` is skipped to its `;` by the item loop (it asked for `fn` and answered `check 80`);
+  `ui` still never reaches the loop, because `uses_ui` refuses it by name first.
+- `pub fn`, `pub const`, `pub struct` — the `pub` word is skipped and the item behind it is parsed.
+- `let b = scaled(a, 2);` followed by `b.x` was `check 63`, "a `.` on something that is not a
+  struct": a local only counted as a struct when it was built by a literal or by `V::assoc(..)`.
+  `expr_struct_kind` now asks a plain call's declared answer, so a struct that came back from a
+  function is a struct.
+- `const G: f64 = 1.0;` was `check 0` — an error with no reason in it at all, because the digit loop
+  stopped at the `.` and `;` was not there. It is `check 93` now, the same refusal a float constant
+  got in v0.46, for the same reason: the constant table holds one word and no type beside it.
+
+New fixture `bootstrap/karatn/examples/unit-math.krt` + `unit.krt`: the dependency declares a struct,
+its `impl`, a constant and a free function, and the root declares `main` and names all four. The
+two files compile to a 7,168-byte PE32+ that prints the four lines the interpreter prints for the
+same two files, identical from stage 0, stage 1 and stage 2.
+
+**Still refused, by name:** a struct with a lifetime parameter (`check 60` — a borrowed slice is not
+one word), and a `.field` on the *result of a call* (`Vec2::new(1, 2).y`), because the value is in
+`rax` and the postfix path wants a slot. `gui-demo` remains outside the subset for the three reasons
+in `12 § 8.25`, and the types row is still where the next release starts.
+
+Measured: `bootstrap/karatn` is 6,713 lines and 210 functions (88 goals); stage 0 is 352,256 B
+of image, the fixpoint is 415,232 B and the gate is 61/61.
+
 ## v0.46 — a `const` that holds a struct
 
 `gui-demo` opens with nine constants, the first of them

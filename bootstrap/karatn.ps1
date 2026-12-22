@@ -60,7 +60,10 @@ function CompileByPath($compiler, $src, $tag) {
     $err = Join-Path $work "$tag.err"
     $line = '"' + $compiler + '" "' + $src + '" > "' + $exe + '" 2> "' + $err + '"'
     $null = cmd /c $line
-    if (-not (Test-Path $exe)) { throw "${tag}: the compiler wrote no image: $((Get-Content $err -Raw).Trim())" }
+    # A zero-byte image is not an image, and `cmd` hangs rather than says so when it is handed one
+    # to run: a red captions the next section, not this one. Checked here, where the compiler's own
+    # sentence is still in hand.
+    if (-not (Test-Path $exe) -or (Get-Item $exe).Length -eq 0) { throw "${tag}: the compiler wrote no image: $((Get-Content $err -Raw).Trim())" }
     return $exe
 }
 
@@ -73,6 +76,7 @@ function CompileToPath($compiler, $src, $tag) {
     if (Test-Path $exe) { Remove-Item $exe }
     $p = Start-Process $compiler -ArgumentList ('"' + $src + '" "' + $exe + '"') -RedirectStandardOutput (Join-Path $work "$tag.stdout") -RedirectStandardError $err -PassThru -NoNewWindow
     if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    if (-not (Test-Path $exe) -or (Get-Item $exe).Length -eq 0) { throw "${tag}: the compiler wrote no image: $((Get-Content $err -Raw).Trim())" }
     return $exe
 }
 
@@ -204,6 +208,35 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', '
     }
     Say ($r.ExitCode -eq 0 -and $same) ("$name.exe printed $($got.Length) B, byte for byte")
 }
+
+# 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one
+#     translation unit, dependencies first — the form `karatc` takes and every crate outside
+#     `bootstrap/` needs, because they are all two or three files (`12 § 8.27`). The fixture names a
+#     struct, a method, a constant and a free function that are written in the other file, so this
+#     fails if a name does not cross the boundary; the four lines were written down from the
+#     interpreter before the unit was compiled.
+$uf = @((Join-Path $crate 'examples\unit-math.krt'), (Join-Path $crate 'examples\unit.krt'))
+$uerr = Join-Path $work 'unit.err'
+$uexe = @()
+foreach ($pair in @(@($stage0, 's0'), @($s1, 's1'), @($s2, 's2'))) {
+    $exe = Join-Path $work ('unit.' + $pair[1] + '.exe')
+    if (Test-Path $exe) { Remove-Item $exe }
+    $line = '"' + $pair[0] + '" "' + $uf[0] + '" "' + $uf[1] + '" "' + $exe + '" 2> "' + $uerr + '"'
+    $null = cmd /c $line
+    if (-not (Test-Path $exe)) { throw "unit: the compiler wrote no image: $((Get-Content $uerr -Raw).Trim())" }
+    $uexe += $exe
+}
+Say ((SameBytes $uexe[0] $uexe[1]) -and (SameBytes $uexe[0] $uexe[2])) ("unit.krt: two files, one unit — stage0 == stage1 == stage2 (" + (Get-Item $uexe[0]).Length + ' B)')
+$uo = Join-Path $work 'unit.out'
+$r = Start-Process $uexe[0] -RedirectStandardOutput $uo -PassThru -NoNewWindow
+if (-not $r.WaitForExit(60000)) { $r.Kill(); throw 'unit.exe did not finish in 60 s' }
+$got = Read-Bytes $uo
+$want = [Text.Encoding]::UTF8.GetBytes("a 3 4 b 6 8`nnorth 1 0`ndot 50`nacc 30`n")
+$same = $got.Length -eq $want.Length
+if ($same) {
+    for ($i = 0; $i -lt $got.Length; $i++) { if ($got[$i] -ne $want[$i]) { $same = $false; break } }
+}
+Say ($r.ExitCode -eq 0 -and $same) ("unit.exe printed $($got.Length) B, byte for byte")
 
 # 5. An image that reads the pipe. `karatn` reads its own source from stdin, so a compiler that
 #    could not read stdin could not compile itself — this checks the same mechanism from the

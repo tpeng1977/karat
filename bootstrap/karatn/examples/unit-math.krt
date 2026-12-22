@@ -1,0 +1,26 @@
+//! The dependency half of `unit.krt`: a type, its `impl`, and a free function, in a file that
+//! declares no `main`.
+//!
+//! Nothing here is new to the subset — what is new is that this file is *reached*: `karatn` reads a
+//! unit, dependencies first, and a crate outside `bootstrap/` is never one file (`12 § 8.27`).
+
+pub struct Vec2 {
+    pub x: i64,
+    pub y: i64,
+}
+
+impl Vec2 {
+    pub fn new(x: i64, y: i64) -> Vec2 {
+        Vec2 { x: x, y: y }
+    }
+
+    pub fn dot(&self, o: Vec2) -> i64 {
+        self.x * o.x + self.y * o.y
+    }
+}
+
+pub const UNIT_X: Vec2 = Vec2::new(1, 0);
+
+pub fn scaled(v: Vec2, k: i64) -> Vec2 {
+    Vec2::new(v.x * k, v.y * k)
+}

@@ -1,0 +1,27 @@
+//! The root half of the unit: it declares `main`, and it names a struct, a constant and two
+//! functions that are written in `unit-math.krt`.
+//!
+//! Compiled as a unit — `karatn unit-math.krt unit.krt out.exe` — this prints what the interpreter
+//! prints for the same two files, which is the whole claim of `12 § 8.27`: a unit is its files in
+//! one namespace, and the order on the command line is dependencies first, root last.
+
+use math::{scaled, Vec2, UNIT_X};
+
+fn main() {
+    let a = Vec2::new(3, 4);
+    let b = scaled(a, 2);
+    println!("a {} {} b {} {}", a.x, a.y, b.x, b.y);
+    println!("north {} {}", UNIT_X.x, UNIT_X.y);
+    println!("dot {}", a.dot(b));
+    let mut i = 1;
+    let mut acc = 0;
+    while i <= 4
+        invariant { i >= 1 }
+        decreases { 5 - i }
+    {
+        let s = scaled(a, i);
+        acc += s.dot(UNIT_X);
+        i += 1;
+    }
+    println!("acc {}", acc);
+}

@@ -4683,26 +4683,37 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
         return 0;
     }
     let sd = sd_find(src, S, q, b);
-    if sd == 0 {
+    if sd > 0 {
+        let g = skipws(src, b);
+        if byte_at(src, g) == 123 {
+            return KIND_STRUCT + sd;
+        }
+        if byte_at(src, g) == 58 && byte_at(src, g + 1) == 58 {
+            let a2 = skipws(src, g + 2);
+            let b2 = ident_end(src, a2);
+            let lbl = mt_find(src, S, sd, a2, b2, 0);
+            if lbl < 0 {
+                return 0;
+            }
+            let k = fn_ret_kind(S, lbl);
+            if k >= KIND_STRUCT {
+                return k;
+            }
+            if k == 3 {
+                return KIND_F64;
+            }
+        }
         return 0;
     }
-    let g = skipws(src, b);
-    if byte_at(src, g) == 123 {
-        return KIND_STRUCT + sd;
-    }
-    if byte_at(src, g) == 58 && byte_at(src, g + 1) == 58 {
-        let a2 = skipws(src, g + 2);
-        let b2 = ident_end(src, a2);
-        let lbl = mt_find(src, S, sd, a2, b2, 0);
-        if lbl < 0 {
-            return 0;
-        }
+    // A plain call whose declared answer is a struct: `let b = scaled(a, 2);`. Without this a
+    // local was only ever known to be a struct when it was built by a literal or by `V::assoc(..)`,
+    // so `b.x` on a struct that came back from a function was `check 63` — "a `.` on something that
+    // is not a struct" — for a program `karat run` prints happily.
+    let lbl = fn_find(src, S, q, b);
+    if lbl >= 0 && byte_at(src, skipws(src, b)) == 40 {
         let k = fn_ret_kind(S, lbl);
         if k >= KIND_STRUCT {
             return k;
-        }
-        if k == 3 {
-            return KIND_F64;
         }
     }
     0
@@ -6416,7 +6427,18 @@ fn parse_const(src: str, S: [i64]) -> bool {
         S[S_CONST + n * 2 + 1] = v;
         S[S_NCONST] = n + 1;
     }
-    expect(src, S, ";")
+    // `const G: f64 = 1.0;` starts with a digit and is not an integer: the digit loop stops at the
+    // `.`, and `;` is not there. It used to come out as `cannot parse near byte N (check 0)` —
+    // an error with no reason in it at all. A float constant is refused by name instead, because
+    // the table holds one word and no type beside it, so folding `1.0` would print `1` through one
+    // reader and be the right double through another (`12 § 8.26`).
+    let semi = skipws(src, S[S_POS]);
+    if byte_at(src, semi) != 59 {
+        S[S_ERR] = 93;
+        return false;
+    }
+    S[S_POS] = semi + 1;
+    true
 }
 
 /// Whether a struct-valued constant of this name is already recorded. The first pass registers
@@ -6520,27 +6542,60 @@ fn uses_ui(src: str) -> bool {
     false
 }
 
+/// How many arguments the driver was given. `arg(i)` is `""` past the end, which is the only
+/// question this compiler needs to ask the command line, so there is no second builtin for it.
+fn argn() -> i64 {
+    let mut k = 0;
+    while len(arg(k)) > 0
+        invariant { k >= 0 }
+        decreases { 1073741824 - k }
+    {
+        k += 1;
+    }
+    k
+}
+
 fn main() {
-    // Three ways in, because a compiler that can only be driven one way is a compiler used one
-    // way. `karatn src.krt out.exe` reads the file the first argument names and writes the image
-    // to the second; `karatn src.krt > out.exe` still works, because a shell redirect is a
-    // stream and the driver has a stream; and with no argument at all it is the filter it was,
-    // so nothing that used it before has to change. The second form is the one that makes the
-    // compiler a driver: `write_bytes` puts the image on the disk, and the Karat program needs
-    // no shell to do it (`docs/01 § 19`, `12 § 8.11`).
-    let a0 = arg(0);
-    let out = arg(1);
+    // A **unit**, not a file: `karatn a.krt b.krt … root.krt out.exe` reads every file and compiles
+    // them as one translation unit, dependencies first (the order `karatc` takes, `12 § 8.19`).
+    // That is not a convenience — every crate outside `bootstrap/` is two or three files, and a
+    // compiler that only reads one file cannot compile the crate it exists to serve.
+    //
+    // The last argument is the output, every earlier one is an input, so the old forms keep their
+    // meaning: `karatn src.krt out.exe` is one input and one output, `karatn src.krt` is one input
+    // and the stream, and with no argument at all it is the filter it was. A shell redirect is a
+    // stream and the driver has a stream; `write_bytes` is what makes the compiler a driver that
+    // needs no shell at all (`docs/01 § 19`, `12 § 8.11`).
+    let k = argn();
+    let mut out = "";
+    let mut nin = k;                  // every argument is an input, and the image goes to the stream
+    if k >= 2 {
+        out = arg(k - 1);
+        nin = k - 1;
+    }
     let mut src = "";
-    if len(a0) > 0 {
-        src = read_file(a0);
-        if len(src) == 0 {
-            eprintln!("karatn: cannot read `{}`", a0);
-            return;
+    if nin > 0 {
+        // A file that cannot be read is a diagnostic with its name in it, not a zero-byte source:
+        // the two are told apart by the caller, who would otherwise see `no fn main`.
+        let mut i = 0;
+        while i < nin
+            invariant { i >= 0 && i <= nin }
+            decreases { nin - i }
+        {
+            let piece = read_file(arg(i));
+            if len(piece) == 0 {
+                eprintln!("karatn: cannot read `{}`", arg(i));
+                exit(66);
+            }
+            // A newline between files, because the last line of one and the first of the next are
+            // two tokens only if something separates them.
+            src = src + piece + "\n";
+            i += 1;
         }
     } else {
         src = read_stdin();
         if len(src) == 0 {
-            eprintln!("usage: karatn src.krt out.exe   (or: karatn src.krt > out.exe)");
+            eprintln!("usage: karatn src.krt … out.exe   (or: karatn src.krt > out.exe)");
             return;
         }
     }
@@ -6602,6 +6657,18 @@ fn main() {
                 fail(S);
                 return;
             }
+        } else if kw(src, S, "use") {
+            // A unit's names are one namespace: a struct, a function and a constant are visible
+            // from every file in it, so an import is a claim this compiler has already honoured.
+            // `ui` never reaches here — `uses_ui` refused it above, by name (`12 § 8.25`).
+            if !skip_semi(src, S) {
+                fail(S);
+                return;
+            }
+        } else if kw(src, S, "pub") {
+            // `pub` is a visibility word and a unit has one visibility. Skipping the word is the
+            // whole lowering; the item behind it is parsed by the next turn of the loop.
+            continue;
         } else if kw(src, S, "struct") {
             if !skip_block(src, S) {
                 fail(S);
@@ -6620,7 +6687,7 @@ fn main() {
         }
     }
     if S[16] != 1 {
-        eprintln!("karatn: no fn main in the source on stdin");
+        eprintln!("karatn: no fn main in the source it was given");
         exit(65);
     }
     let total = build(src, S, C, M);

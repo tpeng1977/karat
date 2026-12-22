@@ -1873,13 +1873,53 @@ this compiler has a lowering for, and no host behind the methods that follow. Wh
 the *parser's* objection — the one that said "cannot parse near byte 478". The remaining three layers
 are the table in `8.25`, and the first of them is the one that gives `Color` a representation.
 
-**Measured** — `bootstrap/karatn` is 6,646 lines and 209 functions (86 goals, 0 warnings under
+**Measured** — `bootstrap/karatn` is 6,713 lines and 210 functions (88 goals, 0 warnings under
 `--deny-warnings`); `sconsts.krt` compiles to a 7,680-byte PE32+ that prints 51 bytes, identical from
-stage 0, stage 1 and stage 2 and identical to the interpreter; stage 0 is 350,208 B of image and the
-fixpoint is **413,696 B** from the pipe, from a filename argument, from the compiler's own
-`write_bytes` and from the C route (488,080 B of exe); `bootstrap/karatn.ps1` reports **59/59**, and
-`karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates / 22 files / 520
-functions / 295 goals.
+stage 0, stage 1 and stage 2 and identical to the interpreter; stage 0 is 352,256 B of image and the
+fixpoint is **415,232 B** from the pipe, from a filename argument, from the compiler's own
+`write_bytes` and from the C route (489,243 B of exe); `bootstrap/karatn.ps1` reports **61/61**, and
+`karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates / 22 files / 521
+functions / 297 goals.
+
+### 8.27 A unit is its files, in one namespace
+
+`karatn src.krt out.exe` read exactly one file, and every crate outside `bootstrap/` is two or three:
+`use math::Vec3`, `use cli::{row, rule}`. A compiler that can only be handed one file cannot be
+handed the crate it exists to serve, so the driver takes a **unit**:
+
+```
+karatn dep.krt … root.krt out.exe
+```
+
+The last argument is the output and every earlier one is an input, which keeps both older forms
+meaning what they meant — `karatn src.krt out.exe` is one input and one output, `karatn src.krt` is
+one input and the stream, and no argument at all is still the filter. The files are read in the
+order they are named, separated by one newline each (the last line of one file and the first of the
+next are two tokens only if something separates them), and then compiled as one buffer. There is no
+module system behind this: `01 § 3` makes every item visible in its crate whatever order it is
+written in, so a unit is a concatenation, and a name written in a dependency is visible in the root
+because it is visible everywhere.
+
+Four things followed from that, and each of them was a `cannot parse` before:
+
+| shape | before | now |
+|---|---|---|
+| `use math::Vec3;` | `check 80` — the item loop asked for `fn` | skipped to its `;`; `ui` never reaches the loop, because `uses_ui` refuses it first (`8.25`) |
+| `pub fn`, `pub const`, `pub struct` | the loop consumed one byte and retried | the word is skipped and the item behind it is parsed |
+| `let b = scaled(a, 2);` then `b.x` | `check 63` — "a `.` on something that is not a struct" | `expr_struct_kind` asks a plain call's declared answer, so a struct that came back from a function is a struct |
+| `const G: f64 = 1.0;` | `check 0` — an error with no reason in it, because the digit loop stopped at the `.` and `;` was not there | `check 93`, the same refusal a float constant got in `8.26`, for the same reason: one word, no type beside it |
+
+**What it still refuses, by name and by byte.** A struct with a lifetime parameter
+(`pub struct Parser<'a>`) is `check 60`: the layout of a borrowed slice is not the layout of a word.
+A `.field` or `.method` on the *result of a call* — `Vec2::new(1, 2).y` — is still a parse error,
+because the value is in `rax` and the postfix path wants a slot. Both are written down here rather
+than discovered again from a byte offset, which is the whole point of `8.25`: a boundary that says
+what it is costs one line to read.
+
+**Measured** — `bootstrap/karatn/examples/unit-math.krt` (a struct, its `impl`, a constant and a
+free function) plus `unit.krt` (which declares `main` and names all four) compile to a 7,168-byte
+PE32+ that prints the four lines the interpreter prints for the same two files, identical from stage
+0, stage 1 and stage 2; `bootstrap/karatn.ps1` reports that as one row of its **61/61**.
 
 ## 9. Every core, and the device when there is one
 

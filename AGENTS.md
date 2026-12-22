@@ -845,3 +845,26 @@ from the compiler's own `write_bytes` and from the C route; `karatn` on `karatc/
 247,296 B. `gui-demo` is still compiled by `karatc` and not by `karatn`: its constants are `Color`s,
 and `Color` is a `ui` type — the types row of the table in `12 § 8.25` is where the next release
 starts.
+
+## Baseline, re-measured 2026-12-22, after `karatn` learned to read a unit
+
+`karatn` reads a **unit**, not a file: `karatn dep.krt … root.krt out.exe` concatenates every input,
+dependencies first, and compiles them as one translation unit, because every crate outside
+`bootstrap/` is two or three files (`12 § 8.27`). The last argument is the output and every earlier
+one an input, so `karatn src.krt out.exe` and `karatn src.krt` keep their meaning. Four shapes stopped
+being parse errors on the way: `use …;` (was `check 80`), `pub fn`/`pub const`/`pub struct` (the word
+is skipped), `let b = scaled(a, 2);` followed by `b.x` (`expr_struct_kind` now asks a plain call's
+declared answer, so a struct returned by a function is a struct), and `const G: f64 = 1.0;` (was
+`check 0`, an error with no reason in it; now `check 93`, like `8.26`).
+
+Self-hosting caught one of its own: the first version of the new driver used `if` as a value, which
+`karatn` refuses by name, so the gate's "stage 1 compiles stage 0's source" step produced a 0-byte
+image and `cmd` hung on it. Both are fixed: the driver assigns in an `if` *statement*, and every gate
+helper treats a zero-byte image as "the compiler wrote no image" plus its own sentence.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 521
+functions / 297 goals**; `bootstrap/karatn.ps1` **61/61** with stage 0 at 352,256 B (native) and
+489,243 B (C route), the fixpoint at **415,232 B** — identical from the pipe, from an argument, from
+the compiler's own `write_bytes` and from the C route — and a two-file unit that prints 36 B
+identically from stages 0, 1 and 2; `bootstrap/ladder.ps1` **7/7**. `gui-demo` is still compiled by
+`karatc` and not by `karatn`: the three layers in `12 § 8.25` stand, and the types row is next.
