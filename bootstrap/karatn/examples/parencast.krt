@@ -1,0 +1,22 @@
+/// A cast in brackets is still a double: `(n as f64)` used to keep the integer's kind at the
+/// `let`, so `{:.3}` printed the bits of the number instead of the number (docs/12 8.30).
+fn scale(k: i64) -> f64 {
+    let x = (k as f64);
+    x * 2.5
+}
+
+fn main() {
+    let n = 100;
+    let q = (n as f64);
+    println!("{:.3}", q);
+    let s = 2500.0;
+    println!("{:.3}", s - (n as f64));
+    println!("{:.3} {:.3}", scale(4), scale(0));
+    let mut total = 0.0;
+    let mut i = 0;
+    while i < 3 {
+        total = total + (i as f64) / 2.0;
+        i += 1;
+    }
+    println!("{:.3}", total);
+}

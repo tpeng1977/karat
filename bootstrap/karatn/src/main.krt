@@ -3247,17 +3247,63 @@ fn cast_end_at(src: str, i: i64) -> i64 {
 /// allowed to answer for it. `expr_prim` asks with `cast = 0`, because it needs the type of the
 /// value *before* it converts it; every operator asks with `cast = 1`, because `n as f64` is a
 /// double and `v as i64` is not.
+/// Is the last thing inside a bracketed group a cast to a float — `(t as f64)`, `(a + b as f64)`?
+/// `close_at` is the index of the group's `)`. The scan inside the group sees each primary with no
+/// cast after it (`f64_scan` asks with `cast = 0`), so the one place a group can be a double and
+/// look like an integer is a cast at its end (`12 § 8.30`).
+fn tail_cast_f64(src: str, close_at: i64) -> bool {
+    let mut i = close_at - 1;
+    loop invariant { i >= 0 } {
+        let c = byte_at(src, i);
+        if c == 32 || c == 10 || c == 13 || c == 9 {
+            i -= 1;
+            continue;
+        }
+        break;
+    }
+    let e = i + 1;
+    let mut a = i;
+    loop invariant { a >= 0 } {
+        let c = byte_at(src, a);
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 {
+            a -= 1;
+            continue;
+        }
+        break;
+    }
+    let ws = a + 1;
+    if !(name_is(src, ws, e, "f64") || name_is(src, ws, e, "f32")) {
+        return false;
+    }
+    let mut j = a;
+    loop invariant { j >= 0 } {
+        let c = byte_at(src, j);
+        if c == 32 || c == 10 || c == 13 || c == 9 {
+            j -= 1;
+            continue;
+        }
+        break;
+    }
+    if j < 1 {
+        return false;
+    }
+    return byte_at(src, j) == 115 && byte_at(src, j - 1) == 97;   // `as`
+}
+
 fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
     let q = skipws(src, p);
     let c = byte_at(src, q);
     if c == 40 {                       // a bracketed group: ask the text inside it
-        if cast != 0 {
-            let pe = paren_end(src, q);
-            if pe > 0 {
+        let pe = paren_end(src, q);
+        if pe > 0 {
+            if cast != 0 {
                 let ce = cast_end_at(src, pe);
                 if ce < 0 {
                     return (0 - ce) % 2 == 0;   // `(a + b) as f64` is a double
                 }
+            }
+            if tail_cast_f64(src, pe - 1) {
+                return true;                    // `(t as f64)` is a double, with or without a cast after
             }
         }
         return f64_scan(src, S, q + 1, 0);
@@ -3471,7 +3517,39 @@ fn f64_scan(src: str, S: [i64], from: i64, mode: i64) -> bool {
             i += 1;
             continue;
         }
-        if c == 40 || c == 91 {
+        // A bracketed group is one primary, and its own type is the answer to the question — asking
+        // what is inside it at *this* depth would skip every byte of it, which is how
+        // `let q = (t as f64);` came to be stored as an integer and printed as its own bits
+        // (`12 § 8.30`). The parentheses of a *call* are not a group: `f(2.5, 3)` is f64 only if
+        // `f` answers f64, and the test is what stands after the name.
+        if c == 40 {
+            let mut k = i - 1;
+            loop invariant { k >= 0 } {
+                let c2 = byte_at(src, k);
+                if c2 == 32 || c2 == 10 || c2 == 13 || c2 == 9 {
+                    k -= 1;
+                    continue;
+                }
+                break;
+            }
+            let pv = byte_at(src, k);
+            let after_name = (pv >= 48 && pv <= 57) || (pv >= 97 && pv <= 122)
+                || (pv >= 65 && pv <= 90) || pv == 95 || pv == 41 || pv == 93;
+            if !after_name {
+                let pe = paren_end(src, i);
+                if pe > 0 {
+                    if is_f64_at(src, S, i, 1) {
+                        return true;
+                    }
+                    i = pe;
+                    continue;
+                }
+            }
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == 91 {
             depth += 1;
             i += 1;
             continue;

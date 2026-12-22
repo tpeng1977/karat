@@ -2044,6 +2044,29 @@ path, by name: `str.repeat`, `i64.to_string`, `f64.to_fixed` and `arr.join` — 
 methods `examples/cli-demo` and `vendor/cli` are written in, which is the next layer and not this
 one.
 
+### 8.31 A cast in brackets is still a double
+
+`let q = (n as f64);` was the wrong kind of wrong: nothing was refused and nothing crashed. The
+value stored was the right eight bytes — the double `100.0` — but the `let` recorded it as an
+integer, so `{:.3}` took the integer path, converted the *bits* (`4636737291354636288`) to a double
+and printed `9223372036854775.808`. One wrong bit of bookkeeping, and the digits are off by fourteen
+orders of magnitude with no diagnostic anywhere.
+
+The bookkeeping question is `f64_scan`, which `stmt_let` asks about the whole initializer. It walks
+the text at bracket depth zero and looks at each primary there, skipping anything inside brackets to
+be asked separately — but a *leading* `(` raises the depth before the first primary is seen, so every
+byte of `(n as f64)` was skipped and the answer was "not a double". Two changes: `tail_cast_f64`
+recognises a cast at the end of a bracket group, and `f64_scan` now treats a bracket group as one
+primary whose type is the answer to the same question asked inside it. A call's parentheses are not
+a group — `f(2.5, 3)` is a double only if `f` answers a double — so the byte before the `(` decides
+whether the scan looks inside.
+
+The refusal story is the same as `8.30`'s: `{}` on a double is refused by name, so this expression
+printed garbage where an honest compiler prints nothing. `bootstrap/karatn/examples/parencast.krt`
+holds the case — a cast in brackets at a `let`, on the right of `-`, inside a loop accumulator, and
+in a function that answers a double. Stage 0, stage 1 and the interpreter print `100.000 /
+2400.000 / 10.000 0.000 / 1.500`. `bootstrap/karatn.ps1` reports **75/75**.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -1,3 +1,17 @@
+## v0.51 — a cast in brackets is still a double
+
+`let q = (n as f64);` stored the right eight bytes and recorded the wrong kind. `{:.3}` therefore took
+the integer path, converted the bits of `100.0` and printed `9223372036854775.808` — no refusal, no
+crash, fourteen orders of magnitude.
+
+`f64_scan` walks a `let`'s initializer at bracket depth zero, so a leading `(` raised the depth before
+the first primary was seen and every byte of the group went unasked. `tail_cast_f64` now recognises a
+cast at the end of a group, and `f64_scan` treats a group as one primary whose type is the answer
+inside it — while a call's parentheses are still a call's, because `f(2.5, 3)` is a double only if `f`
+answers one.
+
+`bootstrap/karatn/examples/parencast.krt` holds the case; stage 0, stage 1 and the interpreter print
+`100.000 / 2400.000 / 10.000 0.000 / 1.500`. `bootstrap/karatn.ps1` reports **75/75**.
 ## v0.50 — `if` is a value, and a cast belongs to its operand
 
 Three refusals that were one shape: a name standing where a value or a type was expected.

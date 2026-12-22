@@ -940,3 +940,23 @@ What `karatn` refuses next is a short list of method names rather than a byte of
 `vendor/cli` are written in. Beyond them the refusals are unchanged: `accel`/`compute` at `check 63`,
 `hello-os`/`net-service` at `check 60`, `physics` at `check 93`, and the three `ui` crates by module
 name.
+## Baseline, re-measured 2026-12-22, after a bracket stopped lying about its type
+
+`let q = (n as f64);` stored the double and recorded an integer, so `{:.3}` printed the bits of
+`100.0` — `9223372036854775.808` — with no refusal anywhere. The question is `f64_scan`, which walks
+a `let`'s initializer at bracket depth zero and therefore skipped every byte of a leading group;
+`tail_cast_f64` answers for a cast at a group's end, and a group is now one primary whose type is the
+answer inside it. A call's parentheses are still a call's: the byte before the `(` decides.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 533 functions /
+308 goals**; `bootstrap/karatn.ps1` reports **75/75** with stage 0 at **379,392 B** (native) and
+**499,183 B** (C route) and the fixpoint at **445,440 B**, identical from the pipe, from an argument,
+from the compiler's own write and from the C route; `bootstrap/karatn/examples/parencast.krt` prints
+`100.000 / 2400.000 / 10.000 0.000 / 1.500` from all three engines; `karatn` is 7,308 lines and 223
+functions. Sixteen fixtures.
+
+`gui-demo` is still compiled by `karatc` and not by `karatn`; the three layers in `12 § 8.25` stand.
+What `karatn` refuses next is the runtime, by method name: `str.repeat`, `i64.to_string`,
+`f64.to_fixed`, `arr.join`, and `[str]` array literals that `join` needs. Beyond them the refusals are
+unchanged: `accel`/`compute` at `check 63`, `hello-os`/`net-service` at `check 60`, `physics` at
+`check 93`, and the three `ui` crates by module name.
