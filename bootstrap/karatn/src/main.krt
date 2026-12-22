@@ -59,6 +59,7 @@ const S_SD = 136256;    // 4 words per struct: packed name, first field, field c
 const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
 const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
 const S_SCONST = 143936; // 4 words per struct-valued constant: name start, name end, value start, value end
+const S_TCONST = 146432; // 4 words per string-valued constant: name start, name end, literal start, literal end
 const S_CAP = 147008;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
@@ -74,6 +75,7 @@ const S_NFN = 14;      // functions defined so far
 const S_NLOOP = 15;    // loops entered, and not yet left
 const S_NCONST = 17;   // named numbers known at compile time
 const S_NSCONST = 25;  // named structs built once, before `main`'s first statement
+const S_NTCONST = 26;  // named strings, folded into an object wherever the name is read
 const S_NSD = 21;      // structs declared so far
 const S_NFLD = 22;     // fields declared so far, across every struct
 const S_NMT = 23;      // methods declared so far
@@ -206,6 +208,38 @@ const LBL_REP_I = 106;
 const LBL_REP_NEXT = 107;
 const LBL_REP_DONE = 108;
 const LBL_REP_END = 109;
+const LBL_PAD = 110;      // `{:>10}` / `{:<12}`: a string brought up to a width with spaces
+const LBL_PAD_RET = 111;
+const LBL_PAD_LOOP = 112;
+const LBL_PAD_RIGHT = 113;
+const LBL_PAD_COPY = 114;
+const LBL_PAD_C0 = 115;
+const LBL_PAD_SPACE = 116;
+const LBL_PAD_PUT = 117;
+const LBL_PAD_DONE = 118;
+const LBL_B2S = 119;      // `bool.to_string()`: the word, as a string object
+const LBL_B2S_FALSE = 120;
+const LBL_B2S_DONE = 121;
+const LBL_JOIN = 122;     // `[str].join(sep)`: every element with the separator between them
+const LBL_JOIN_LEN = 123;
+const LBL_JOIN_LNEXT = 124;
+const LBL_JOIN_NOSEP = 125;
+const LBL_JOIN_FILL = 126;
+const LBL_JOIN_ECPY = 127;
+const LBL_JOIN_ENEXT = 128;
+const LBL_JOIN_SCPY = 129;
+const LBL_JOIN_SNEXT = 130;
+const LBL_JOIN_DONE = 131;
+const LBL_JOIN_RET = 132;
+const LBL_ASTR = 133;    // `(rcx = a `[str]` buffer)` → `[e0, e1, …]`, the interpreter's own rendering
+const LBL_ASTR_LEN = 134;
+const LBL_ASTR_LNEXT = 135;
+const LBL_ASTR_SEP0 = 136;
+const LBL_ASTR_FILL = 137;
+const LBL_ASTR_COPY = 138;
+const LBL_ASTR_CNEXT = 139;
+const LBL_ASTR_KINC = 140;
+const LBL_ASTR_DONE = 141;
 const LBL_FIRST = 200; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
@@ -219,6 +253,7 @@ const KIND_STR = 1;      // a `str`: `{}` writes it, `x[i]` is one byte of it
 const KIND_ARR = 2;      // a `[i64]` or a `bytes`: `x[i]` is an element
 const KIND_BOOL = 3;     // `true` or `false`: `{}` writes the word, not `1` (`01 § 19`)
 const KIND_F64 = 4;      // an `f64`: its eight bytes are the double's bits, and `{:.N}` prints it
+const KIND_ARRSTR = 5;   // a `[str]`: `x[i]` is an object, `.join(sep)` walks it, `{}` prints it
 const KIND_STRUCT = 100; // `KIND_STRUCT + id` — a pointer to a block of one-word fields
 
 // The three bit patterns the float support needs, spelled as decimal words because this compiler
@@ -1437,6 +1472,7 @@ const CC_E = 132;      // jz
 const CC_NE = 133;     // jnz
 const CC_L = 140;      // jl
 const CC_GE = 141;     // jge
+const CC_G = 143;      // jg — an inclusive range breaks when the variable is past its bound
 const CC_B = 130;      // jb — unsigned, which is how a negative index reads as a huge one
 
 fn prologue(S: [i64], C: [i64], frame: i64) {
@@ -2734,6 +2770,495 @@ fn emit_rep(S: [i64], C: [i64]) {
     x_leave(S, C);
 }
 
+/// `(rcx = array of string objects, rdx = separator object)` → one string object: the elements in
+/// order with the separator between them. Two passes, because the buffer is one allocation and its
+/// length word has to be written before any byte is copied — the same reason an array literal
+/// counts its elements first (`12 § 8.28`).
+fn emit_join(S: [i64], C: [i64]) {
+    mark(S, LBL_JOIN);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 128);                  // sub rsp, 128
+    x_store(S, C, 8, R_CX);          // the array
+    x_store(S, C, 16, R_DX);         // the separator
+    x_load(S, C, R_AX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);
+    x_store(S, C, 24, R_AX);         // n
+    x_load(S, C, R_AX, 16);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);
+    x_store(S, C, 32, R_AX);         // the separator's length
+    x_store0(S, C, 40);              // total
+    x_store0(S, C, 56);              // k
+    mark(S, LBL_JOIN_LEN);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_JOIN_LNEXT);
+    // element k: the pointer at array + 8 + 8k
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);           // past the length word
+    x_load(S, C, R_DX, 56);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // mov rcx, [rcx + rdx*8] — the element object
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov rcx, [rcx] — this element's length
+    x_load(S, C, R_AX, 40);
+    x_add(S, C, R_AX, R_CX);
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_AX, 56);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 56, R_AX);
+    x_jmp(S, C, LBL_JOIN_LEN);
+    mark(S, LBL_JOIN_LNEXT);
+    x_load(S, C, R_AX, 24);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_JOIN_NOSEP);      // an empty array joins to the empty string
+    x_load(S, C, R_CX, 32);
+    x_dec(S, C, R_AX);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 175);
+    tb(S, C, 193);                   // imul rax, rcx — (n - 1) separators
+    x_load(S, C, R_CX, 40);
+    x_add(S, C, R_AX, R_CX);
+    x_store(S, C, 40, R_AX);
+    mark(S, LBL_JOIN_NOSEP);
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 40);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 48, R_AX);
+    x_load(S, C, R_CX, 40);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // the length word
+    x_store0(S, C, 56);              // k
+    x_store0(S, C, 64);              // where the next byte goes
+    mark(S, LBL_JOIN_FILL);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_JOIN_DONE);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 56);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // the element object
+    x_store(S, C, 72, R_CX);         // the element object
+    x_store0(S, C, 80);              // j
+    mark(S, LBL_JOIN_ECPY);
+    x_load(S, C, R_CX, 72);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);
+    x_load(S, C, R_AX, 80);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_JOIN_ENEXT);
+    x_load(S, C, R_CX, 72);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 80);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_load(S, C, R_CX, 48);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 80);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 80, R_AX);
+    x_load(S, C, R_AX, 64);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 64, R_AX);
+    x_jmp(S, C, LBL_JOIN_ECPY);
+    mark(S, LBL_JOIN_ENEXT);
+    // The separator goes after every element but the last.
+    x_load(S, C, R_AX, 56);
+    x_add8(S, C, R_AX, 1);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_JOIN_SNEXT);
+    x_store0(S, C, 80);
+    mark(S, LBL_JOIN_SCPY);
+    x_load(S, C, R_AX, 80);
+    x_load(S, C, R_CX, 32);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_JOIN_SNEXT);
+    x_load(S, C, R_CX, 16);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 80);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_load(S, C, R_CX, 48);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 80);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 80, R_AX);
+    x_load(S, C, R_AX, 64);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 64, R_AX);
+    x_jmp(S, C, LBL_JOIN_SCPY);
+    mark(S, LBL_JOIN_SNEXT);
+    x_load(S, C, R_AX, 56);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 56, R_AX);
+    x_jmp(S, C, LBL_JOIN_FILL);
+    mark(S, LBL_JOIN_DONE);
+    x_load(S, C, R_CX, 48);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_CX, R_DX);
+    x_load(S, C, R_AX, 48);
+    x_leave(S, C);
+    mark(S, LBL_JOIN_RET);
+    x_leave(S, C);
+}
+
+/// `(rcx = the buffer of a `[str]`)` → one string object holding `[e0, e1, …]`, which is exactly
+/// what `karat run` prints for an array: brackets, `, ` between the elements, and nothing else. Two
+/// passes for `__join`'s reason — one allocation, and its length word is written before any byte is
+/// copied (`12 § 8.36`).
+fn emit_astr(S: [i64], C: [i64]) {
+    mark(S, LBL_ASTR);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 128);                  // sub rsp, 128
+    x_store(S, C, 8, R_CX);          // the buffer
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — n, the buffer's length word
+    x_store(S, C, 16, R_AX);         // n
+    x_mov32(S, C, R_AX, 2);
+    x_store(S, C, 24, R_AX);         // total = 2, for the two brackets
+    x_store0(S, C, 32);              // k
+    mark(S, LBL_ASTR_LEN);
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ASTR_LNEXT);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);           // past the length word
+    x_load(S, C, R_DX, 32);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // mov rcx, [rcx + rdx*8] — the element object
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov rcx, [rcx] — its length
+    x_load(S, C, R_AX, 24);
+    x_add(S, C, R_AX, R_CX);
+    x_store(S, C, 24, R_AX);
+    x_load(S, C, R_AX, 32);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_ASTR_SEP0);       // the first element has no `, ` in front of it
+    x_load(S, C, R_AX, 24);
+    x_add8(S, C, R_AX, 2);
+    x_store(S, C, 24, R_AX);
+    mark(S, LBL_ASTR_SEP0);
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 32, R_AX);
+    x_jmp(S, C, LBL_ASTR_LEN);
+    mark(S, LBL_ASTR_LNEXT);
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 24);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 40, R_AX);         // the object
+    x_load(S, C, R_CX, 24);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // the length word
+    x_store0(S, C, 32);              // k
+    x_mov32(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);         // where the next byte goes
+    x_mov32(S, C, R_AX, 91);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_mov8(S, C, R_CX, R_AX);        // `[`
+    mark(S, LBL_ASTR_FILL);
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ASTR_DONE);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 32);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // the element object
+    x_store(S, C, 56, R_CX);
+    x_store0(S, C, 64);              // j
+    mark(S, LBL_ASTR_COPY);
+    x_load(S, C, R_CX, 56);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);
+    x_load(S, C, R_AX, 64);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ASTR_CNEXT);
+    x_load(S, C, R_CX, 56);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 64);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 64, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_jmp(S, C, LBL_ASTR_COPY);
+    mark(S, LBL_ASTR_CNEXT);
+    // `, ` between the elements, never after the last one.
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ASTR_KINC);
+    x_mov32(S, C, R_AX, 44);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_mov32(S, C, R_AX, 32);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    mark(S, LBL_ASTR_KINC);
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 32, R_AX);
+    x_jmp(S, C, LBL_ASTR_FILL);
+    mark(S, LBL_ASTR_DONE);
+    x_mov32(S, C, R_AX, 93);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);        // `]`
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_CX, R_DX);        // the NUL past the last byte
+    x_load(S, C, R_AX, 40);
+    x_leave(S, C);
+}
+/// `(rcx = string object, rdx = width, r8 = 0 for `{:>w}` or 1 for `{:<w}`)` → a string object of
+/// exactly `width` bytes, the source at one end and spaces at the other. A source already at least
+/// that long is returned untouched, which is what both format specifiers mean.
+fn emit_pad(S: [i64], C: [i64]) {
+    mark(S, LBL_PAD);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 96);                   // sub rsp, 96
+    x_store(S, C, 8, R_CX);          // the source object
+    x_store(S, C, 16, R_DX);         // the width
+    x_store(S, C, 24, R_8);          // which end the spaces go to
+    x_load(S, C, R_AX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);                     // mov rax, [rax] — the source's length
+    x_store(S, C, 32, R_AX);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PAD_RET); // already wide enough: the same object
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 16);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the answer is exactly `width` long
+    x_load(S, C, R_AX, 16);
+    x_load(S, C, R_CX, 32);
+    x_sub(S, C, R_AX, R_CX);
+    x_store(S, C, 56, R_AX);         // how many spaces
+    x_store0(S, C, 48);              // i
+    mark(S, LBL_PAD_LOOP);
+    x_load(S, C, R_AX, 48);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PAD_DONE);
+    x_load(S, C, R_CX, 24);
+    x_test(S, C, R_CX, R_CX);
+    jnz_l(S, C, LBL_PAD_RIGHT);
+    x_load(S, C, R_AX, 48);
+    x_load(S, C, R_CX, 56);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PAD_COPY); // `{:>w}`: the source starts after the spaces
+    x_jmp(S, C, LBL_PAD_SPACE);
+    mark(S, LBL_PAD_RIGHT);
+    x_load(S, C, R_AX, 48);
+    x_load(S, C, R_CX, 32);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_L, LBL_PAD_COPY);  // `{:<w}`: the source comes first
+    x_jmp(S, C, LBL_PAD_SPACE);
+    mark(S, LBL_PAD_COPY);
+    x_load(S, C, R_DX, 48);
+    x_load(S, C, R_CX, 24);
+    x_test(S, C, R_CX, R_CX);
+    jnz_l(S, C, LBL_PAD_C0);
+    x_load(S, C, R_CX, 56);
+    x_sub(S, C, R_DX, R_CX);
+    mark(S, LBL_PAD_C0);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_jmp(S, C, LBL_PAD_PUT);
+    mark(S, LBL_PAD_SPACE);
+    x_mov32(S, C, R_AX, 32);
+    mark(S, LBL_PAD_PUT);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_jmp(S, C, LBL_PAD_LOOP);
+    mark(S, LBL_PAD_DONE);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 16);
+    x_add(S, C, R_CX, R_DX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_CX, R_DX);        // the NUL past the last byte
+    x_load(S, C, R_AX, 40);
+    x_leave(S, C);
+    mark(S, LBL_PAD_RET);
+    x_load(S, C, R_AX, 8);
+    x_leave(S, C);
+}
+
+/// `(rcx = 0 or 1)` → `"false"` or `"true"`, as a string object. `bool.to_string()` and `{b:>10}`
+/// both want the word as a value rather than as bytes on a stream, which is all `LBL_KBOOL` does.
+fn emit_b2s(S: [i64], C: [i64]) {
+    mark(S, LBL_B2S);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);
+    x_store(S, C, 8, R_CX);
+    x_xor32(S, C, R_CX, R_CX);
+    x_mov32(S, C, R_DX, 17);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 16, R_AX);
+    x_lea(S, C, R_8, R_AX, 8);
+    x_load(S, C, R_CX, 8);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_B2S_FALSE);
+    x_load(S, C, R_AX, 16);
+    x_mov32(S, C, R_CX, 4);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // four bytes: `true`
+    x_byte_b(S, C, R_8, 116);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 114);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 117);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 101);
+    x_inc(S, C, R_8);
+    x_jmp(S, C, LBL_B2S_DONE);
+    mark(S, LBL_B2S_FALSE);
+    x_load(S, C, R_AX, 16);
+    x_mov32(S, C, R_CX, 5);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // five bytes: `false`
+    x_byte_b(S, C, R_8, 102);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 97);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 108);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 115);
+    x_inc(S, C, R_8);
+    x_byte_b(S, C, R_8, 101);
+    x_inc(S, C, R_8);
+    mark(S, LBL_B2S_DONE);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_8, R_DX);         // the NUL
+    x_load(S, C, R_AX, 16);
+    x_leave(S, C);
+}
+
 /// `(rcx = 0 or 1, rdx = stream)` → `false` or `true` on that stream. The four and five bytes
 /// are built in the frame rather than read from `.rdata`, so this routine needs no string object
 /// and no fixup: the whole word is two stores and a length. `karat run` and the `c` backend have
@@ -4015,6 +4540,45 @@ fn let_is_arr(src: str, p: i64) -> bool {
     byte_at(src, skipws(src, e)) == 40
 }
 
+/// The kind of an array an expression names *whole*: `names` answers, `names[0]` and `names.join(x)`
+/// do not, because those are about an element and about a method. -1 when the piece is not a
+/// variable at all (`12 § 8.36`).
+fn whole_arr_kind(src: str, S: [i64], p: i64) -> i64 {
+    let q = skipws(src, p);
+    let e = ident_end(src, q);
+    if e == q {
+        return -1;
+    }
+    let slot = sym_find(src, S, q, e);
+    if slot < 0 {
+        return -1;
+    }
+    let k = S[S_SFLAG + slot];
+    if k != KIND_ARR && k != KIND_ARRSTR {
+        return -1;
+    }
+    let a = byte_at(src, skipws(src, e));
+    if a == 91 || a == 46 || a == 40 {
+        return -1;                   // indexed, a method, a call: not the array itself
+    }
+    k
+}
+
+/// Is this initializer an array literal whose first element is a string? `["a", "b"]` and
+/// `["a"]` and `[]` all answer, the empty one trivially: what matters is that `.join` and `x[i]`
+/// know the elements are objects, and a literal that starts with a `"` says so (`12 § 8.36`).
+fn str_arr_is_lit(src: str, p: i64) -> bool {
+    let q = skipws(src, p);
+    if byte_at(src, q) != 91 {
+        return false;
+    }
+    let a = skipws(src, q + 1);
+    if byte_at(src, a) == 93 {
+        return false;                // `[]` of no elements: nothing says which kind it would be
+    }
+    byte_at(src, a) == 34
+}
+
 /// Does the value of the expression starting at `p` come out a `str`? A literal, one of the four
 /// builtins that answer with one, a variable that was given one, or a call to a function declared
 /// `-> str`. This is the operand question, the one an operator asks about each side.
@@ -4041,6 +4605,9 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
     }
     let slot = sym_find(src, S, q, e);
     if slot < 0 {
+        if tconst_find(src, S, q, e) >= 0 {
+            return true;             // `const RULE: str = "…"` — the name of a literal
+        }
         // A call to a function that answers a `str` is a string too. Without this, a compiler
         // that prints the name it just sliced out of its own source prints the pointer, and the
         // damage is a `.c` full of addresses (`12 § 8.11`).
@@ -4053,7 +4620,14 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
         }
         return false;
     }
-    sym_str(S, slot)
+    if sym_str(S, slot) {
+        return true;
+    }
+    // `names[0]` on a `[str]` is the object stored there, so it is text wherever the string writer
+    // is asked. The element kind is the array's own flag, and the flag is what a literal of string
+    // literals records: without it the read answered a pointer where the interpreter answers `a`
+    // (`12 § 8.36`).
+    S[S_SFLAG + slot] == KIND_ARRSTR && byte_at(src, skipws(src, e)) == 91
 }
 
 /// Is the *whole* expression starting at `p` a `str`? The operand question, plus one more look:
@@ -4087,7 +4661,7 @@ fn rt_is_str(src: str, from: i64) -> bool {
             let b = ident_end(src, a);
             if byte_at(src, skipws(src, b)) == 40 {
                 if name_is(src, a, b, "to_string") || name_is(src, a, b, "to_fixed")
-                    || name_is(src, a, b, "repeat")
+                    || name_is(src, a, b, "repeat") || name_is(src, a, b, "join")
                 {
                     return true;
                 }
@@ -4217,6 +4791,12 @@ fn expr_is_bool(src: str, S: [i64], p: i64) -> bool {
                 return true;
             }
         }
+    }
+    // `(1 > 2)` is a boolean with a bracket in front of it. `cmp_is_bool` looks for a comparison
+    // at depth zero and the bracket hides it, so the inside is asked separately — that is the
+    // whole difference between `(1 > 2).to_string()` printing `false` and printing `0`.
+    if byte_at(src, q) == 40 {
+        return cmp_is_bool(src, q + 1);
     }
     cmp_is_bool(src, q)
 }
@@ -4642,7 +5222,12 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         if kind == KIND_STR {
             return true;                 // a string is already itself
         }
-        if kind == KIND_ARR || kind == KIND_BOOL || kind == KIND_F64 {
+        if kind == KIND_BOOL {
+            x_mov(S, C, R_CX, R_AX);
+            call_l(S, C, LBL_B2S);       // `true` / `false`, the word as a value
+            return true;
+        }
+        if kind == KIND_ARR || kind == KIND_F64 {
             return false;                // `check 63`: no decimal for these yet, rather than a lie
         }
         x_mov(S, C, R_CX, R_AX);
@@ -4654,6 +5239,9 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
     }
     if name_is(src, a, b, "to_fixed") {
         return rt_arg_call(src, S, C, LBL_F2S);
+    }
+    if name_is(src, a, b, "join") && (kind == KIND_ARR || kind == KIND_ARRSTR) {
+        return rt_arg_call(src, S, C, LBL_JOIN);
     }
     return false;
 }
@@ -4701,6 +5289,9 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     if isf {
         pk = KIND_F64;
     }
+    if pk == 0 && expr_is_bool(src, S, start) {
+        pk = KIND_BOOL;              // `(n > 100).to_string()` and `is_prime(n).to_string()`
+    }
     loop invariant { S[S_POS] >= 0 } {
         let q2 = skipws(src, S[S_POS]);
         if byte_at(src, q2) != 46 {
@@ -4732,7 +5323,8 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
                 x_movq_r(S, C, R_AX, 0); // the double lives in a 64-bit word, so it fits where the int was
             }
             isf = true;
-        } else if name_is(src, q, b, "i64") || name_is(src, q, b, "i32") || name_is(src, q, b, "u8")
+        } else if name_is(src, q, b, "i64") || name_is(src, q, b, "i32") || name_is(src, q, b, "i8")
+            || name_is(src, q, b, "i16") || name_is(src, q, b, "u8") || name_is(src, q, b, "u16")
             || name_is(src, q, b, "u32")
         {
             if isf {
@@ -4740,6 +5332,34 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
                 x_cvtt_d2i(S, C, R_AX, 0); // `as` truncates, the way `1.9 as i64` is 1
             }
             isf = false;
+            // `as` converts to the width the name asks for; it does not relabel. `300 as u8` is 44
+            // in `karat run` and in the `c` backend, and an image that printed 300 was the one
+            // engine in the tree without the narrowing (`01 § 4`). A 32-bit `and` zero-extends
+            // into `rax` by itself; the signed forms sign-extend from their own width.
+            if name_is(src, q, b, "u8") {
+                tb(S, C, 37);
+                t32(S, C, 255);
+            } else if name_is(src, q, b, "u16") {
+                tb(S, C, 37);
+                t32(S, C, 65535);
+            } else if name_is(src, q, b, "u32") {
+                tb(S, C, 37);
+                t32(S, C, 4294967295);
+            } else if name_is(src, q, b, "i8") {
+                tb(S, C, 72);
+                tb(S, C, 15);
+                tb(S, C, 190);
+                tb(S, C, 192);
+            } else if name_is(src, q, b, "i16") {
+                tb(S, C, 72);
+                tb(S, C, 15);
+                tb(S, C, 191);
+                tb(S, C, 192);
+            } else if name_is(src, q, b, "i32") {
+                tb(S, C, 72);
+                tb(S, C, 99);
+                tb(S, C, 192);
+            }
         }
     }
     true
@@ -4820,13 +5440,9 @@ fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
     let mut k = 0;
     while k < n invariant { k >= 0 } decreases { n - k } {
         S[S_POS] = skipws(src, S[S_POS]);
-        // An array here is eight-byte words with no element type, so a `str` element would be
-        // stored as an address and `{}` on a read would print that address — the interpreter
-        // prints the text. Refused rather than answered differently (`12 § 8.28`).
-        if expr_is_str(src, S, S[S_POS]) {
-            S[S_ERR] = 94;
-            return false;
-        }
+        // A `[str]` literal is the same buffer with an object address in each element: that is
+        // what `.join(sep)` walks. `{}` on one element still prints a pointer, so the element
+        // question is answered where the array is used, not here (`12 § 8.36`).
         if !expr(src, S, C) {
             return false;
         }
@@ -4863,6 +5479,12 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         // which is how a function's last line is already its answer.
         S[S_POS] = p;
         return expr_if(src, S, C);
+    }
+    if kw_at(src, p, "match") {
+        // `match` as a value (`12 § 8.35`): integer patterns and `_`, each arm a block whose last
+        // expression is the answer. The scrutinee is evaluated once and parked in a scratch slot.
+        S[S_POS] = p;
+        return expr_match(src, S, C);
     }
     if c == 91 {                     // '[' — an array literal
         S[S_POS] = p;
@@ -5079,6 +5701,19 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 0);                 // mov rax, [rax] — the length word
         return true;
     }
+    // `now_ms()`: the machine's own counter, in milliseconds. `GetTickCount64` takes no argument
+    // and needs no buffer, so it is one import and one call, and the two engines' numbers are
+    // deliberately different: the gates mask every wall-clock column (`12 § 8.8`).
+    if byte_at(src, g) == 40 && name_is(src, p, e, "now_ms") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        call_iat(S, C, 8);
+        return true;
+    }
     // `exit(code)`: the argument is the status and the process stops there. No call, no label and
     // no return value — the `ExitProcess` is the end of the path, and whatever the source says
     // next is emitted and never reached, which is exactly C's semantics for `exit` and Rust's for
@@ -5197,6 +5832,18 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let cv = const_find(src, S, p, e);
     if cv >= 0 {
         mov_imm(S, C, cv);
+        return true;
+    }
+    let tk = tconst_find(src, S, p, e);
+    if tk >= 0 {
+        // A string constant is its literal, folded where the name is read — the same object a
+        // literal in this position would have produced, and no slot to keep in sync.
+        tb(S, C, 72);
+        tb(S, C, 141);
+        tb(S, C, 5);
+        let tsite = S[S_CODE];
+        t32(S, C, 0);
+        fx(S, FIX_OBJ, tsite, strobj(S, S[S_TCONST + tk * 4 + 2], S[S_TCONST + tk * 4 + 3]));
         return true;
     }
     let slot = sym_find(src, S, p, e);
@@ -5353,6 +6000,96 @@ fn expr_if(src: str, S: [i64], C: [i64]) -> bool {
     }
     mark(S, l_end);
     true
+}
+
+/// `match n { 0 => { "zero" } _ => { … } }` in value position. The scrutinee is evaluated once,
+/// into a scratch slot at the current depth; each integer arm is one compare, and `_` is the arm
+/// that does not compare. An arm's block is an ordinary body, so its last expression is the answer
+/// and `if` as a value nests inside it. What is not in this subset: named bindings, ranges, enum
+/// patterns and tuple patterns — each would need a binding rule, and a binding rule is a feature,
+/// not a case.
+fn expr_match(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "match") {
+        S[S_ERR] = 70;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    let d0 = S[S_DEPTH];
+    S[S_DEPTH] = d0 + 1;
+    let slot = slot_new(S);
+    mov_store(S, C, slot_of(S, slot));
+    if !expect(src, S, "{") {
+        S[S_ERR] = 70;
+        return false;
+    }
+    let l_end = new_lbl(S);
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        if byte_at(src, p) == 125 {
+            S[S_POS] = p + 1;
+            S[S_DEPTH] = d0;
+            mov_imm(S, C, 0);       // no arm matched: the value is 0, and no pattern was a binding
+            mark(S, l_end);
+            return true;
+        }
+        if byte_at(src, p) == 0 {
+            S[S_ERR] = 4;
+            return false;
+        }
+        let l_next = new_lbl(S);
+        if byte_at(src, p) == 95 {
+            S[S_POS] = p + 1;       // `_`: the arm with no compare
+        } else {
+            let mut q = p;
+            let mut neg = false;
+            if byte_at(src, q) == 45 {
+                neg = true;
+                q = q + 1;
+            }
+            let mut v = 0;
+            let mut i = q;
+            loop invariant { i >= q } {
+                let d = byte_at(src, i);
+                if d < 48 || d > 57 {
+                    break;
+                }
+                v = v * 10 + (d - 48);
+                i += 1;
+            }
+            if i == q {
+                S[S_ERR] = 96;      // a pattern this subset does not carry: names, ranges, tuples
+                return false;
+            }
+            if neg {
+                v = 0 - v;
+            }
+            S[S_POS] = i;
+            mov_load(S, C, slot_of(S, slot));
+            mov_imm_c(S, C, v);
+            x_cmp(S, C, R_AX, R_CX);
+            x_jcc(S, C, CC_NE, l_next);
+        }
+        if !expect(src, S, "=>") {
+            S[S_ERR] = 97;
+            return false;
+        }
+        if !expect(src, S, "{") {
+            S[S_ERR] = 70;
+            return false;
+        }
+        if !compile_body(src, S, C) {
+            return false;
+        }
+        jmp_l(S, C, l_end);
+        mark(S, l_next);
+        let r = skipws(src, S[S_POS]);
+        if byte_at(src, r) == 44 {
+            S[S_POS] = r + 1;
+        }
+    }
+    false
 }
 
 /// `name(args)` on a receiver already parked in `rax`: the receiver becomes argument 0 and the
@@ -5588,6 +6325,9 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     }
     if let_is_arr(src, vp) {
         kind = KIND_ARR;            // `zeros(n)` and `bytes(n)` are buffers, whatever else they look like
+    }
+    if str_arr_is_lit(src, vp) {
+        kind = KIND_ARRSTR;         // `["a", "b"]`: the same buffer, an object address per element
     }
     if f64_scan(src, S, vp, 0) {
         kind = KIND_F64;
@@ -6028,6 +6768,209 @@ fn fixed_slot_n(src: str, i: i64) -> i64 {
 /// `println!("{:.2}", x);` — the slot printer's one formatting form on a double. `{}` on an
 /// `f64` is refused by name: the shortest round-trip `dtoa` is a library this compiler does not
 /// have, and printing the bits would be a wrong answer that looks like a number (`12 § 8.25`).
+/// One `{…}` slot of a `print`/`println`/`eprint`/`eprintln`, with `i` at the brace and `j` at its
+/// close. The value is either the next argument after the format string or a name written inside
+/// the braces — `{row}`, `{LIMIT}`, `{RULE}` — and the spec after `:` is either `.N` (fixed-point
+/// digits) or `>W` / `<W` (pad to a width, on the left or on the right).
+fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
+    let na = i + 1;
+    let mut nb = na;
+    loop invariant { nb >= na } {
+        let c = byte_at(src, nb);
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 {
+            nb += 1;
+        } else {
+            break;
+        }
+    }
+    let mut fx = -1;               // digits after the point, or -1
+    let mut width = -1;            // the field width, or -1
+    let mut side = 0;              // 0 = `>` (spaces first), 1 = `<` (spaces last)
+    if byte_at(src, nb) == 58 {
+        let sp = nb + 1;
+        if byte_at(src, sp) == 46 {
+            fx = 0;
+            let mut m = sp + 1;
+            loop invariant { m >= sp } {
+                let d = byte_at(src, m);
+                if d < 48 || d > 57 {
+                    break;
+                }
+                fx = fx * 10 + (d - 48);
+                m += 1;
+            }
+        } else if byte_at(src, sp) == 62 || byte_at(src, sp) == 60 {
+            if byte_at(src, sp) == 60 {
+                side = 1;
+            }
+            width = 0;
+            let mut m = sp + 1;
+            loop invariant { m >= sp } {
+                let d = byte_at(src, m);
+                if d < 48 || d > 57 {
+                    break;
+                }
+                width = width * 10 + (d - 48);
+                m += 1;
+            }
+        } else {
+            S[S_POS] = nb;
+            S[S_ERR] = 98;         // a spec this subset does not carry
+            return false;
+        }
+    }
+    // The value. A name inside the braces is parsed where it stands: the format string is source
+    // too, and the identifier ends at `:` or `}`, which is exactly where an expression stops.
+    let saved = S[S_POS];
+    let mut ap = na;
+    if nb == na {
+        if !expect(src, S, ",") {
+            S[S_ERR] = 54;
+            return false;
+        }
+        ap = skipws(src, S[S_POS]);
+    } else {
+        S[S_POS] = na;
+    }
+    let istr = expr_is_str(src, S, ap);
+    let isbool = expr_is_bool(src, S, ap);
+    let isf64 = f64_scan(src, S, ap, 0) && !rt_is_str(src, ap);
+    if !expr(src, S, C) {
+        return false;
+    }
+    if nb != na {
+        S[S_POS] = saved;
+    }
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 240);                 // mov [rbp-16], rax — the value, parked
+    let ak = whole_arr_kind(src, S, ap);
+    if ak == KIND_ARR {
+        S[S_POS] = ap;
+        S[S_ERR] = 99;             // a number array: every element would need its own printer
+        return false;
+    }
+    if ak == KIND_ARRSTR {
+        if width >= 0 {
+            S[S_POS] = i;
+            S[S_ERR] = 98;         // a width on an array is a spec this subset does not carry
+            return false;
+        }
+        // The routine first, the stream second: `__astr` patches `rdx` on its way through, and a
+        // handle reloaded after it is the difference between the line and nothing at all.
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 240);             // mov rcx, [rbp-16] — the buffer
+        call_l(S, C, LBL_ASTR);    // `[e0, e1, …]`, the rendering `karat run` prints
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 69);
+        tb(S, C, 240);             // mov [rbp-16], rax — the object replaces the buffer
+        if mode >= 2 {
+            std_handle(S, C, 12);
+        } else {
+            std_handle(S, C, 11);
+        }
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 194);             // mov rdx, rax — the stream
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 240);             // mov rcx, [rbp-16] — the object
+        call_l(S, C, LBL_WSTR);
+        return true;
+    }
+    if width >= 0 {
+        // Padding is a string operation, so the value becomes a string first: a number through
+        // `__i2s`, a boolean through `__b2s`, a string as it stands.
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 240);             // mov rcx, [rbp-16]
+        // The order is the answer, not the style: `b.to_string()` is a string object even though
+        // `b` is a boolean, so the *text* saying "boolean" must not win over the value being one
+        // already — otherwise `{}` handed the object to the word printer and a pointer printed
+        // `true` for every `false` (`12 § 8.11`).
+        if istr {
+            if isf64 {
+                S[S_POS] = ap;
+                S[S_ERR] = 25;
+                return false;
+            }
+        } else if isf64 {
+            S[S_POS] = ap;
+            S[S_ERR] = 25;
+            return false;
+        } else if isbool {
+            call_l(S, C, LBL_B2S);
+        } else {
+            call_l(S, C, LBL_I2S);
+        }
+        x_mov(S, C, R_CX, R_AX);
+        x_mov32(S, C, R_DX, width);
+        x_mov32(S, C, R_8, side);
+        call_l(S, C, LBL_PAD);
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 69);
+        tb(S, C, 240);             // the padded object replaces the value
+        if mode >= 2 {
+            std_handle(S, C, 12);
+        } else {
+            std_handle(S, C, 11);
+        }
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 194);             // mov rdx, rax — the stream
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 240);
+        call_l(S, C, LBL_WSTR);
+        return true;
+    }
+    if mode >= 2 {
+        std_handle(S, C, 12);
+    } else {
+        std_handle(S, C, 11);
+    }
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 194);                 // mov rdx, rax — the stream the piece goes to
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 240);                 // mov rcx, [rbp-16]
+    if fx >= 0 {
+        if fx > 9 {
+            S[S_POS] = i;          // point at the slot: nine digits are what the frame holds
+            S[S_ERR] = 25;
+            return false;
+        }
+        if !isf64 {
+            x_cvt_i2d(S, C, 0, R_CX);   // `{:.2}` on an integer: a double first
+            x_movq_r(S, C, R_CX, 0);    // and it stays in `rcx`, where the printer reads it
+        }
+        x_mov(S, C, R_8, R_DX);   // the stream, in the fourth argument register
+        x_mov32(S, C, R_DX, fx);
+        call_l(S, C, LBL_KFIX);
+    } else if istr {
+        call_l(S, C, LBL_WSTR);  // a string object: its length word and its bytes
+    } else if isbool {
+        call_l(S, C, LBL_KBOOL); // a boolean: `true` or `false`, the word and not `1`
+    } else if isf64 {
+        S[S_POS] = ap;           // point at the argument, not at the end of the statement
+        S[S_ERR] = 25;           // `{}` on a double: refused by name (`12 § 8.25`)
+        return false;
+    } else {
+        call_l(S, C, LBL_KPUT);  // a number: decimal, one `WriteFile`
+    }
+    true
+}
+
 fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
@@ -6061,80 +7004,37 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             }
             break;
         }
-        let fx = fixed_slot_n(src, i);
-        if fx >= 0 || (byte_at(src, i) == 123 && byte_at(src, i + 1) == 125) {
-            if i > start {
-                if mode >= 2 {
-                    piece_err(src, S, C, pack(start, i));
-                } else {
-                    put_piece(src, S, C, pack(start, i));
+        let cj0 = byte_at(src, i);
+        if cj0 == 123 && byte_at(src, i + 1) == 123 {
+            i += 2;                 // `{{` is text, not a slot: leave the pair in the piece
+            continue;
+        }
+        if cj0 == 123 {
+            // One slot: `{}`, `{:.2}`, `{:>10}`, `{:<12}`, `{name}`, `{name:spec}`. Find its `}`
+            // first, so the value can be read from inside the braces when it is a name.
+            let mut j = i + 1;
+            loop invariant { j >= i } {
+                let cj = byte_at(src, j);
+                if cj == 125 || cj == 0 {
+                    break;
                 }
+                j += 1;
             }
-            if !expect(src, S, ",") {
-                S[S_ERR] = 54;
-                return false;
-            }
-            let ap = skipws(src, S[S_POS]);
-            let istr = expr_is_str(src, S, ap);
-            let isbool = expr_is_bool(src, S, ap);
-            let isf64 = f64_scan(src, S, ap, 0) && !rt_is_str(src, ap);
-            if !expr(src, S, C) {
-                return false;
-            }
-            tb(S, C, 72);
-            tb(S, C, 137);
-            tb(S, C, 69);
-            tb(S, C, 240);           // mov [rbp-16], rax — the value, parked
-            if mode >= 2 {
-                std_handle(S, C, 12);
-            } else {
-                std_handle(S, C, 11);
-            }
-            tb(S, C, 72);
-            tb(S, C, 137);
-            tb(S, C, 194);           // mov rdx, rax — the stream the piece goes to
-            tb(S, C, 72);
-            tb(S, C, 139);
-            tb(S, C, 77);
-            tb(S, C, 240);           // mov rcx, [rbp-16]
-            if fx >= 0 {
-                if fx > 9 {
-                    S[S_POS] = i;    // point at the slot: nine digits are what the frame holds
-                    S[S_ERR] = 25;
+            if byte_at(src, j) == 125 {
+                if i > start {
+                    if mode >= 2 {
+                        piece_err(src, S, C, pack(start, i));
+                    } else {
+                        put_piece(src, S, C, pack(start, i));
+                    }
+                }
+                if !print_slot(src, S, C, mode, i, j) {
                     return false;
                 }
-                if !isf64 {
-                    x_cvt_i2d(S, C, 0, R_CX);   // `{:.2}` on an integer: a double first
-                    x_movq_r(S, C, R_CX, 0);    // and it stays in `rcx`, where the printer reads it
-                }
-                x_mov(S, C, R_8, R_DX);   // the stream, in the fourth argument register
-                x_mov32(S, C, R_DX, fx);
-                call_l(S, C, LBL_KFIX);
-            } else if isbool {
-                call_l(S, C, LBL_KBOOL); // a boolean: `true` or `false`, the word and not `1`
-            } else if isf64 {
-                S[S_POS] = ap;       // point at the argument, not at the end of the statement
-                S[S_ERR] = 25;       // `{}` on a double: refused by name (`12 § 8.25`)
-                return false;
-            } else if istr {
-                call_l(S, C, LBL_WSTR);  // a string object: its length word and its bytes
-            } else {
-                call_l(S, C, LBL_KPUT);  // a number: decimal, one `WriteFile`
+                i = j + 1;
+                start = i;
+                continue;
             }
-            if fx >= 0 {
-                let mut m = i + 3;
-                loop invariant { m >= i } {
-                    if byte_at(src, m) == 125 {
-                        break;
-                    }
-                    m += 1;
-                }
-                i = m + 1;
-            } else {
-                i = i + 2;
-            }
-            start = i;
-            continue;
         }
         i += 1;
     }
@@ -6373,6 +7273,13 @@ fn stmt_for(src: str, S: [i64], C: [i64]) -> bool {
         S[S_ERR] = 21;
         return false;
     }
+    // `2..=LIMIT` includes the bound: the loop breaks when the variable has gone *past* it, not
+    // when it has reached it. The range keeps one flag and one compare, which is the whole cost.
+    let mut incl = false;
+    if byte_at(src, S[S_POS]) == 61 {
+        incl = true;
+        S[S_POS] = S[S_POS] + 1;
+    }
     if !expr(src, S, C) {
         return false;
     }
@@ -6389,7 +7296,11 @@ fn stmt_for(src: str, S: [i64], C: [i64]) -> bool {
     mov_load(S, C, slot_of(S, slot));
     mov_load_r(S, C, R_CX, slot_of(S, slot_hi));
     x_cmp(S, C, R_AX, R_CX);
-    x_jcc(S, C, CC_GE, l_brk);
+    if incl {
+        x_jcc(S, C, CC_G, l_brk);   // past the bound, not merely at it
+    } else {
+        x_jcc(S, C, CC_GE, l_brk);
+    }
     let depth = loop_push(S, l_inc, l_brk);
     if !skip_clauses(src, S) {
         return false;
@@ -6575,8 +7486,8 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
 // ---- the PE image ---------------------------------------------------------------
 
 const OBJ_BASE = 40;    // past the import descriptor and its terminator
-const ILT_SIZE = 72;    // eight imports and a terminator
-const HN_SIZE = 114;    // 16 + 12 + 14 + 14 + 12 + 14 + 14 + 18, each entry on an even offset
+const ILT_SIZE = 80;    // nine imports and a terminator
+const HN_SIZE = 132;    // 16 + 12 + 14 + 14 + 12 + 14 + 14 + 18 + 18, each entry on an even offset
 const DLL_SIZE = 13;    // "kernel32.dll", NUL
 
 fn align(v: i64, a: i64) -> i64 {
@@ -6726,6 +7637,7 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h64(M, base + ilt + 40, rdata_va + hn + 68);
     h64(M, base + ilt + 48, rdata_va + hn + 82);
     h64(M, base + ilt + 56, rdata_va + hn + 96);
+    h64(M, base + ilt + 64, rdata_va + hn + 114);
     h64(M, base + iat, rdata_va + hn);
     h64(M, base + iat + 8, rdata_va + hn + 16);
     h64(M, base + iat + 16, rdata_va + hn + 28);
@@ -6734,8 +7646,9 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h64(M, base + iat + 40, rdata_va + hn + 68);
     h64(M, base + iat + 48, rdata_va + hn + 82);
     h64(M, base + iat + 56, rdata_va + hn + 96);
+    h64(M, base + iat + 64, rdata_va + hn + 114);
     // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
-    // each entry starts on an even offset: 16, 12, 14, 14, 12, 14, 14 and 18 bytes, which is
+    // each entry starts on an even offset: 16, 12, 14, 14, 12, 14, 14, 18 and 16 bytes, which is
     // `HN_SIZE`. The last three are what turn `karatn` from a filter into a compiler you can
     // point at a file: `CreateFileA` and `CloseHandle` open it, `GetCommandLineA` is how a
     // program learns its own arguments (`12 § 8.11`).
@@ -6755,6 +7668,8 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     wstr("CloseHandle", M, base + hn + 84);
     h16(M, base + hn + 96, 0);
     wstr("GetCommandLineA", M, base + hn + 98);
+    h16(M, base + hn + 114, 0);
+    wstr("GetTickCount64", M, base + hn + 116);
     wstr("kernel32.dll", M, base + hn + HN_SIZE);
 
     // Fix the displacements now that `.rdata` has an address and every label has an offset.
@@ -7521,6 +8436,26 @@ fn parse_const(src: str, S: [i64]) -> bool {
         i += 1;
     }
     if i == q {
+        if byte_at(src, q) == 34 {
+            // `const RULE: str = "…";` — a string constant is the literal under another name. It
+            // is folded where the name is read, exactly as a number is, so no frame is needed and
+            // no initialiser runs before `main`.
+            let e2 = strbody(src, q);
+            if byte_at(src, e2) != 34 {
+                S[S_ERR] = 22;
+                return false;
+            }
+            if tconst_find(src, S, a, b) < 0 {
+                let m2 = S[S_NTCONST];
+                S[S_TCONST + m2 * 4] = a;
+                S[S_TCONST + m2 * 4 + 1] = b;
+                S[S_TCONST + m2 * 4 + 2] = q + 1;
+                S[S_TCONST + m2 * 4 + 3] = e2;
+                S[S_NTCONST] = m2 + 1;
+            }
+            S[S_POS] = e2 + 1;
+            return expect(src, S, ";");
+        }
         // Not a number, so it has to build a struct: `const C: V = V::new(1, 2);`. The value is a
         // pointer to memory, and memory needs a frame, so the initializer is compiled once at the
         // top of `main` instead of being folded here (`12 § 8.26`). Anything that is not a struct
@@ -7570,6 +8505,19 @@ fn parse_const(src: str, S: [i64]) -> bool {
 
 /// Whether a struct-valued constant of this name is already recorded. The first pass registers
 /// every `const` before the main loop reaches it, so the second visit must find it and add nothing.
+fn tconst_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NTCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        // By text, not by offset: the name is read at every use, and a use is a different range.
+        if seq(src, a, b, pack(S[S_TCONST + k * 4], S[S_TCONST + k * 4 + 1])) {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
 fn sconst_find(S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NSCONST];
     let mut k = 0;
@@ -7727,8 +8675,13 @@ fn main() {
         }
     }
     let S = zeros(S_CAP + 64);
-    let C = zeros(524288);
-    let M = bytes(2097152);
+    // One megabyte of code and four of image: the compiler compiling itself is 470 KB of x86-64
+    // today, and the two buffers are the only sizes in this file that a larger source can outgrow.
+    // A run past the end traps with `E-0700`, which is how v0.54 found this: its own source had
+    // crossed 512 KB, and the gate said "index 524288 is out of bounds" instead of writing half an
+    // image.
+    let C = zeros(1048576);
+    let M = bytes(4194304);
 
     // `ui` is the one module this compiler has no lowering for at all — not one type of it, not one
     // method, not the window host behind it (`12 § 8.25`). One sentence beats what the parser used
@@ -7746,6 +8699,10 @@ fn main() {
     emit_i2s(S, C);
     emit_f2s(S, C);
     emit_rep(S, C);
+    emit_join(S, C);
+    emit_pad(S, C);
+    emit_b2s(S, C);
+    emit_astr(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
     emit_kreadin(S, C);

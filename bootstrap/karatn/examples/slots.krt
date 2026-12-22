@@ -1,0 +1,45 @@
+//! `slots.krt`: the v0.54 shapes, one line each, so a diff names the one that changed.
+//!
+//! `..=` is a closed range, `match` is a value, a `str` constant folds to an object where its name
+//! is read, `{name}` and `{:>W}`/`{:<W}` are the two slot forms a table needs, `.join(sep)` builds
+//! a string from an array of them, `bool.to_string()` is the word, and `300 as u8` is 44 — the
+//! narrowing every other engine in the tree has done since the first one (`docs/12 § 8.35`).
+
+const RULE: str = "----";
+const LIMIT: i64 = 3;
+
+/// `match` as an expression: the body is the match, and each arm yields the label.
+fn classify(n: i64) -> str {
+    match n {
+        0 => { "zero" }
+        1 => { "unit" }
+        _ => {
+            if n % 2 == 0 { "even" } else { "odd" }
+        }
+    }
+}
+
+fn pad(s: str, width: i64) -> str {
+    return " ".repeat(width - len(s)) + s;
+}
+
+fn main() {
+    let mut total = 0;
+    for n in 1..=LIMIT {
+        total += n;
+    }
+    println!("inc {}", total);
+    println!("{} {} {}", classify(0), classify(1), classify(7));
+    println!("{RULE} {LIMIT}");
+    let mut row = "";
+    for n in 1..=3 {
+        row = row + pad(n.to_string(), 2);
+    }
+    println!("[{row}]");
+    let words = ["lexer", "parser", "evaluator"];
+    println!("{}", words.join(" -> "));
+    println!("{} {}", (1 > 2).to_string(), true.to_string());
+    println!("[{:>6}] [{:<6}]", 42, "ab");
+    println!("{:<4}{:>5}", "n", 7);
+    println!("{} {} {}", 300 as u8, 70000 as u16, 5 as i8);
+}

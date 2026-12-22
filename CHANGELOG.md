@@ -1,3 +1,64 @@
+## v0.54 — cli-demo compiles with no C
+
+The crate this line of work existed for compiles with no C anywhere and prints the interpreter's 36
+lines. `karatn vendor/cli/src/lib.krt examples/cli-demo/src/main.krt cli-demo.exe` writes the image
+itself; once the wall-clock columns are masked, every line is `karat run examples/cli-demo`'s line.
+
+Six shapes and one builtin got it there, all of them rows that were named in `12 § 8.34`:
+
+- `..=`: a closed range. `stmt_for` asks for the `=` after the `..` and breaks on `CC_G` instead of
+  `CC_GE`. The first version used `CC_L` and the loop body never ran — `jl` is the opposite question.
+- `match` as a value (`expr_match`): the scrutinee is evaluated once into a slot of the current
+  depth, one compare-and-branch per arm, `_` for the arm with no compare, each `=> { … }` a body
+  whose last expression is the value. Named bindings, ranges, enums and tuple patterns are refused
+  by name (`check 96`, `check 97`).
+- A `str` constant: `S_TCONST`/`S_NTCONST`, folded to the object a literal there would have built.
+  Found by text, not by offset — the offset version never found `const RULE: str` and said `check 21`.
+- `__pad` (110), `__b2s` (119), `__join` (122): three runtime routines emitted as assembly, for the
+  reason v0.53 gives — a prelude in Karat would move every diagnostic byte offset in the file.
+- `now_ms()`: `GetTickCount64`, the ninth import. `ILT_SIZE` 72 → 80, `HN_SIZE` 114 → 132.
+- `300 as u8` is 44 now, not 300.
+
+Three bugs, each printing a wrong answer that looked like a right one:
+
+- `print_slot` tried "is a boolean" before "is a string", so `b.to_string()` — a string object even
+  though `b` is a boolean — was handed to the word printer, and every `false` printed `true`. The
+  whole `is_prime(n)` column of cli-demo's table was `true`.
+- `as` recorded a width and emitted nothing. It narrows: `and eax, 0xff` (zero-extending into `rax`
+  by itself) for the unsigned widths, `movsx`/`movsxd` for the signed ones, after the `f64`
+  conversion when there is one.
+- `(1 > 2).to_string()` printed 0: `cmp_is_bool` looks for a comparison at bracket depth zero and the
+  outer bracket hides it, so the receiver was read as a number.
+
+A `[str]` is a kind now, not a buffer that happens to hold addresses. `KIND_ARRSTR = 5` is recorded by
+`stmt_let` when the initializer is a literal whose first element is a string (`str_arr_is_lit`),
+`operand_is_str` answers for `names[i]` when the slot carries it, and `.join` accepts it beside
+`KIND_ARR`. `names[0]` prints `a` instead of `5368721448`. `{}` on the array itself is the
+interpreter's rendering — `[a, bc, ]` — through `__astr` (labels 133–141), the fourth routine emitted
+as assembly: two passes, one allocation, the length word written before the first element byte.
+`{}` on a **number** array is refused by name (`check 99`, exit 65, no image,
+`examples/arrays-num.krt`), because `__i2s` per element and `, ` between them is a composition this
+compiler does not have yet and one address is not an answer.
+
+Two bugs came with it, and the second is the interesting one: `mov rax, [rcx]` was emitted with ModRM
+`0x00` (`[rax]`), which faulted; then the routine was called before the stream handle was read, and
+`__astr` writes `rdx` on its way through, so both lines printed blank — `WriteFile` was handed what
+the routine left there. Object first, handle second.
+
+Measured after all of it: `check` over 20 crates / 22 files / 549 functions / 316 goals, 0 errors;
+`karat native bootstrap/karatn` 473,088 B; that compiler writes a 564,736-byte image from its own
+8,800-line source; `karatn` builds `karatc` as a 249,344-byte image with no C, and the C that
+`karatc` writes for its own source is 134,450 B either way; `bootstrap/karatn.ps1` 88/88;
+`diff`/`shape`/`census` 57 files / 115,298 tokens / 872 items / 585 functions / 10,475 statements,
+0 mismatches.
+
+`HN_SIZE` 130 — one byte short of `GetTickCount64` and its NUL — made every image die at startup
+with `0xC0000139`, `STATUS_ENTRYPOINT_NOT_FOUND`. A table sized by hand is a table whose last byte is
+checked by running it.
+
+`bootstrap/karatn/examples/slots.krt` is the new fixture: nine lines covering all of it, expectation
+taken from `karat run` first. `bootstrap/karatn.ps1` check 15 compiles cli-demo's two-file unit with
+stage 0 and diffs 36 lines, because a count of constructs is a claim and a diff is a measurement.
 ## v0.53 — four methods, and where a digit may live
 
 `vendor/cli` is a table formatter, and a table is written as `.to_string()`, `.repeat(n)` and

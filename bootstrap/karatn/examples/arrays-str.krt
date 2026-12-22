@@ -1,8 +1,19 @@
-//! arrays-str: refused, not answered differently. An array in this compiler is eight-byte words
-//! with no element type, so `["a", "b"]` would store two addresses and `{}` on a read would print
-//! the first one where the interpreter prints the text (`docs/12 § 8.28`). `check 94`.
+//! arrays-str: a `[str]` is one buffer of object addresses, and the array is what remembers that.
+//! `names[i]` answers the object stored there, so `{}` writes the text; `.join(sep)` walks the same
+//! buffer building one object; `{}` on the array itself is the interpreter's own rendering,
+//! `[a, bc, ]`, which is the last answer this kind needed (`docs/12 § 8.36`).
 
 fn main() {
-    let names = ["a", "b"];
+    let names = ["a", "bc", ""];
+    println!("{}", names);
     println!("{}", names[0]);
+    println!("{}", names[1]);
+    println!("[{}]", names[2]);
+    println!("{}", names.join("-"));
+    println!("{}", names.join(", "));
+    let mut i = 0;
+    while i < 3 {
+        println!("{}. {}", i, names[i]);
+        i += 1;
+    }
 }

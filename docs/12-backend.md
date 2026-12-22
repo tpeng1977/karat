@@ -2144,14 +2144,118 @@ output. `karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 
 with **540 functions** and **310 goals**; `main.krt` is **7,843 lines**, 229 functions, 101 goals.
 Eighteen fixtures.
 
-### 8.34 What `examples/cli-demo` still needs
+### 8.34 `examples/cli-demo` compiles with no C, and prints the interpreter's 36 lines
 
-Named, not in the subset, and each one a row a reader can check: `for n in 2..=LIMIT` (an inclusive
-range), `match` as a value with `0 => { … }` arms, a `[str]` literal and `.join(sep)` on it,
-`.to_string()` on a `bool`, and the alignment slots `{:<12}` / `{:>10}` / `{:>14}`. `karatn` reads
-`vendor/cli` up to `classify`'s `match` today and stops there with `check 21`, which is the honest
-answer: the front end is done, the surface is not.
+The crate this line of work existed for. `karatn vendor/cli/src/lib.krt examples/cli-demo/src/main.krt
+cli-demo.exe` writes an image with no C compiler, no `cc` and no shell anywhere in the chain, and
+that image prints 36 lines. Once the wall-clock columns are masked — `(0 ms)`, `(recursive, 177 ms)`
+— every one of them is the line `karat run examples/cli-demo` prints, byte for byte. § 8.34 used to
+be the list of what still stood in the way (`for n in 2..=LIMIT`, `match` as a value, a `[str]`
+literal, `.join(sep)`, `bool.to_string()`, the alignment slots); all six are in, and § 8.35 is the
+account of the four things the six needed and the three bugs they exposed.
 
+The gate checks it directly: `bootstrap/karatn.ps1` check 15 compiles the two-file unit with stage 0
+and compares its masked output against `karat run`'s, because a count of constructs is a claim and a
+byte-for-byte diff of 36 lines is a measurement.
+
+### 8.35 Six shapes, four routines, and the three bugs they exposed
+
+**`..=`.** `stmt_for` reads `..`, then asks whether the next byte is `=`, and if it is, the loop
+breaks on `CC_G` (143, `jg`) instead of `CC_GE`. The first attempt used `CC_L` (140, `jl`) and
+`for n in 2..=5` never ran its body once: `jl` means "leave when the variable is *below* the bound",
+which is the opposite question.
+
+**`match` as a value.** `expr_match` evaluates the scrutinee once, parks it in a slot of the current
+depth, and emits one compare-and-branch per arm; `_` is the arm with no compare; each `=> { … }` is
+a body whose last expression is the arm's value, and an arm that falls off the end leaves 0. Named
+bindings, ranges, enums and tuple patterns are refused by name (`check 96`, `check 97`) rather than
+mis-lowered — the same rule `12 § 8.8` applies to every other row.
+
+**A `str` constant** is a fourth table (`S_TCONST`, four words per name, `S_NTCONST` = 26) and folds
+to the object a literal in that position would have built, at the point the name is read. The
+comparison is by *text*, not by offset: `tconst_find`'s first version asked whether the name's start
+and end offsets matched, and a name used twice is written at two offsets, so `const RULE: str` was
+never found and `{RULE}` came out as `check 21`.
+
+**Three routines, emitted as assembly rather than written in Karat.** `__pad` (label 110) takes an
+object, a width and a side and answers either the object or a new one with spaces on the side the
+spec asked for; `__b2s` (119) turns 0/1 into `false`/`true`; `__join` (122) sums the element lengths
+plus `n-1` separators, allocates once, and copies. They are assembly for the reason § 8.33 gives:
+a prelude written in Karat would move every diagnostic byte offset in the file, and appending it
+would leave the user's call sites ahead of the definitions.
+
+**Three bugs, each of which printed a wrong answer that looked like a right one.**
+
+*The slot order.* `print_slot` decided how to print a value by asking `expr_is_str` and
+`expr_is_bool` about its *text*, and tried the boolean first. `b.to_string()` is a string object
+even though `b` is a boolean, so the word printer was handed a pointer: every `false` printed
+`true`, and the whole `is_prime(n)` column of cli-demo's table was `true`. The string test now wins,
+because a value that is already an object needs no conversion, whatever its text says.
+
+*`as` was a relabel.* `300 as u8` printed 300, where `karat run` and the `c` backend print 44: the
+cast recorded a width and then emitted nothing. It now narrows — `and eax, 0xff` (a 32-bit `and`
+zero-extends into `rax` by itself) for `u8`/`u16`/`u32`, and `movsx`/`movsxd` for `i8`/`i16`/`i32` —
+after the `f64` conversion when there is one. This is the third time a name in the type position was
+read as a comment on the value rather than as an instruction about it (`12 § 8.30`, `12 § 8.31`).
+
+*`(1 > 2).to_string()`.* `cmp_is_bool` looks for a comparison at bracket depth zero, and the
+outermost bracket hides it, so the receiver was taken for a number and `false` printed as `0`. One
+`if`: when the piece begins with `(`, ask the inside.
+
+**One import, and the byte that broke the loader.** `now_ms()` is `GetTickCount64`, the ninth
+kernel32 import: `ILT_SIZE` 72 → 80, `HN_SIZE` 114 → 132, one more hint/name pair at 114. The first
+attempt grew the block to 130, which is one byte short of `GetTickCount64`'s fourteen characters and
+its NUL, and the image died at startup with `0xC0000139` — `STATUS_ENTRYPOINT_NOT_FOUND`, the
+loader's way of saying a name it was handed ran into the next entry. § 8.11's rule holds: a table
+sized by hand is a table whose last byte is checked by running it.
+
+### 8.36 A `[str]` remembers what its elements are
+
+The last refusal in this compiler's own list was `examples/arrays-str.krt`: `let names = ["a", "b"]`
+stored two object addresses in one buffer, and `{}` on `names[0]` printed the first address —
+`5368721448` — where the interpreter prints `a`. That is the one failure this project treats as a
+defect rather than as a limitation, because it is not a refusal: it is two engines answering the
+same question differently and both of them exiting 0 (`AGENTS.md` rule 14).
+
+`KIND_ARRSTR` is the fix, and it is a fourth kind beside `KIND_STR`, `KIND_ARR` and `KIND_BOOL`. A
+slot has one word beside its name, and that word already answered "is this a string", "is this a
+buffer", "is this a boolean"; a `[str]` is a buffer whose elements are strings, so the same word
+answers it. Three call sites:
+
+- `stmt_let` records the kind when the initializer is an array literal whose first element is a
+  string (`str_arr_is_lit`: `[`, then `"`). `[]` is not one — an empty literal would say nothing
+  about the elements its uses expect.
+- `operand_is_str` answers yes for `name[…]` when the slot's flag is `KIND_ARRSTR`, which is what
+  puts the read through the string writer instead of the word writer.
+- `.join(sep)` accepts `KIND_ARR` or `KIND_ARRSTR`: `[1, 2].join("-")` and `["a", "b"].join("-")`
+  walk the same buffer, and only the element's own kind decides how each piece is written.
+
+**`{}` on the array itself is the interpreter's own rendering.** `karat run` prints `[a, bc, ]` for
+`["a", "bc", ""]`, so an image that printed an address would be the same failure one level up.
+`__astr` (labels 133–141) takes the buffer, sums the element lengths plus two for the brackets and
+two per separator, allocates once, writes `[`, the elements, `, ` between them, `]`, and the length
+word before any of it. That last detail is the whole routine: `__join` and `__astr` are two passes
+for one reason — the length has to be written into the object before a byte goes into it, and it
+cannot be known until every element has been measured.
+
+A **number** array is refused by name instead: `check 99`, exit 65, no image
+(`examples/arrays-num.krt`). The composition it would need is `__i2s` per element and `, ` between
+them — the routine exists and the composition does not — and `[1, 2, 3]` printed as one address is
+the failure rule 14 forbids. A row with a number on it and a fixture behind it is the honest form of
+"not yet".
+
+**Two bugs, and neither was a crash in the interesting case.** `mov rax, [rcx]` was written with
+ModRM `0x00` — that is `[rax]`, not `[rcx]` — and the image died with `0xC0000005` on the first
+print, which is the easy version. Then, with the addressing right, both lines printed **blank**: the
+routine was called before the stream handle was read, and `__astr` uses `rdx` on its way through, so
+`WriteFile` was handed whatever the routine left there. The fix is the order — object first, handle
+second — and it is the reason the branch reloads `[rbp-16]` after the call instead of keeping `rax`.
+
+The fixture moved with the code. It used to be the gate's one refusal-with-a-number check — exit 65,
+`check 94`, no image — and a refusal is only correct while the question has no answer. It is now one
+of the byte-for-byte rows: 37 B of output, eight lines, taken from `karat run` before the image
+existed, through `["a", "bc", ""]` — the empty element included, because an empty object is where a
+length and an address stop agreeing by accident.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -186,9 +186,11 @@ $expected = @{
     'parencast' = "100.000`n2400.000`n10.000 0.000`n1.500`n"
     'f64cmp'  = "false true false true false true`ntrue false true false false true`ntrue false false`n3`n"
     'methods' = "[0]`n[42]`n[-9223372036854775808]`n[-75]`n[ababab]`n[]`n[2.500]`n[-1.00]`n[3.1416]`n[id:    ]`n[hi]`n[7]`n[8]`n"
+    'slots'   = "inc 6`nzero unit odd`n---- 3`n[ 1 2 3]`nlexer -> parser -> evaluator`nfalse true`n[    42] [ab    ]`nn       7`n44 4464 5`n"
+    'arrays-str' = "[a, bc, ]`na`nbc`n[]`na-bc-`na, bc, `n0. a`n1. bc`n2. `n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -306,18 +308,24 @@ if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not fi
 $said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
 $empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
 Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*the window module*ui*not in this compiler*') ("stage 0 refused gui-demo by name, wrote no image, exit 65: `"$said`"")
+#    A refusal with a number on it, and the number is the point: `{}` on a `[str]` is the
+#    interpreter's own rendering now, but `{}` on a number array would need every element through
+#    `__i2s` and the `, ` composed between them, and this compiler has the routine and not the
+#    composition. `[1, 2, 3]` would print one address; `check 99` is the answer that is not a lie
+#    (`12 § 8.36`).
+$numArrSrc = Join-Path $crate 'examples\arrays-num.krt'
+$numArrExe = Join-Path $work 'arrays-num.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $numArrSrc + '"'), ('"' + $numArrExe + '"') -RedirectStandardOutput (Join-Path $work 'anum.out') -RedirectStandardError (Join-Path $work 'anum.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'arrays-num: stage 0 did not finish in 30 s' }
+$said = (Get-Content (Join-Path $work 'anum.err') -Raw).Trim()
+$empty = (-not (Test-Path $numArrExe)) -or ((Get-Item $numArrExe).Length -eq 0)
+Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 99*') ("stage 0 refused ``{}`` on a number array by name, wrote no image, exit 65: `"$said`"")
 
-#    A refusal with a number on it, and the number is the point: `["a", "b"]` would store two
-#    addresses where the interpreter stores two strings, so `{}` on a read would print an address
-#    and `karat run` would print text — the two engines answering differently (`12 § 8.28`). The
-#    program is refused at `check 94` instead, which is the only answer that is not a lie.
-$strArrSrc = Join-Path $crate 'examples\arrays-str.krt'
-$strArrExe = Join-Path $work 'arrays-str.exe'
-$p = Start-Process $stage0 -ArgumentList ('"' + $strArrSrc + '"'), ('"' + $strArrExe + '"') -RedirectStandardOutput (Join-Path $work 'astr.out') -RedirectStandardError (Join-Path $work 'astr.err') -PassThru -NoNewWindow
-if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'arrays-str: stage 0 did not finish in 30 s' }
-$said = (Get-Content (Join-Path $work 'astr.err') -Raw).Trim()
-$empty = (-not (Test-Path $strArrExe)) -or ((Get-Item $strArrExe).Length -eq 0)
-Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 94*') ("stage 0 refused a `str` array element, wrote no image, exit 65: `"$said`"")
+#    `["a", "b"]` used to be refused at `check 94`, because an array was eight-byte words with no
+#    element type and `{}` on a read would have printed an address where `karat run` prints text.
+#    The array now carries the kind (`KIND_ARRSTR`), so reading an element is the object stored
+#    there and the two engines answer the same thing — the fixture moved from a refusal to the
+#    byte-for-byte table above (`12 § 8.36`).
 
 # 7. The status is part of the interface. `exit(code)` is a builtin now because a driver has two
 #    answers and `return` can only express one: a compiler that exits 0 after refusing a program
@@ -716,6 +724,29 @@ $cIdx1 = RunSay $idx1 @() $eIdx1 'index-s1'
 $gotIdx1 = ((Get-Content (Join-Path $work 'index-s1.out') -Raw) -replace "`r`n","`n")
 Say ($cIdxI -eq 0 -and $cIdx0 -eq 0 -and $cIdx1 -eq 0 -and $gotIdx0 -eq $wantIdx -and $gotIdx1 -eq $wantIdx) `
     ("examples/index compiled with no C prints the interpreter's four lines (index: by_constant 90 / by_loop 36 / by_argument 12 / total 138)")
+
+# 15. The crate this whole line of work was for: `examples/cli-demo` is two files (`vendor/cli` and
+#     the demo), a table with a formatted column, a `match` that answers a string, a `while` with
+#     its clauses, `now_ms`, `join`, `to_string` on four kinds and a narrowing cast. Compiled by the
+#     compiler written in Karat, with no C anywhere, its 36 lines must be the interpreter's 36 lines
+#     once the wall-clock columns are masked — the two engines are allowed to take different times
+#     and are not allowed to print different answers (`12 § 8.34`, `12 § 8.35`).
+$cliCrate = Join-Path $root 'examples\cli-demo'
+$cliUnit = @((Join-Path $root 'vendor\cli\src\lib.krt'), (Join-Path $cliCrate 'src\main.krt'))
+$eCliI = Join-Path $work 'cli-i.err'
+$cCliI = RunSay $karat @('run', ('"' + $cliCrate + '"')) $eCliI 'cli-i'
+$mask = { param($p) ((Get-Content $p -Raw) -replace "`r`n","`n") -replace '\d+ ms','N ms' }
+$wantCli = & $mask (Join-Path $work 'cli-i.out')
+$cliExe = Join-Path $work 'cli.s0.exe'
+if (Test-Path $cliExe) { Remove-Item $cliExe }
+$eCli = Join-Path $work 'cli-s0.err'
+$line = '"' + $stage0 + '" "' + $cliUnit[0] + '" "' + $cliUnit[1] + '" "' + $cliExe + '" 2> "' + $eCli + '"'
+$null = cmd /c $line
+if (-not (Test-Path $cliExe)) { throw "cli-demo: the compiler wrote no image: $((Get-Content $eCli -Raw).Trim())" }
+$cCli0 = RunSay $cliExe @() (Join-Path $work 'cli-s0.err2') 'cli-s0'
+$gotCli = & $mask (Join-Path $work 'cli-s0.out')
+Say ($cCliI -eq 0 -and $cCli0 -eq 0 -and $gotCli -eq $wantCli) `
+    ("examples/cli-demo compiled with no C prints the interpreter's 36 lines, every one of them (v0.54)")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

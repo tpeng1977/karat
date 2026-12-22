@@ -1000,3 +1000,37 @@ and **98 B** of output, the same from stage 0, stage 1, stage 2 and the interpre
 Next, still by name (`12 § 8.34`): `for n in 2..=LIMIT`, `match` as a value, a `[str]` literal and
 `.join(sep)` on it, `.to_string()` on a `bool`, and the alignment slots `{:<12}` / `{:>10}` / `{:>14}`.
 `karatn` reads `vendor/cli` up to `classify`'s `match` today and stops with `check 21`.
+
+## Baseline, re-measured 2026-12-23, after cli-demo compiled with no C and a `[str]` learned what it holds
+
+`karatn vendor/cli/src/lib.krt examples/cli-demo/src/main.krt cli-demo.exe` writes an image with no
+C compiler anywhere in the chain, and that image prints the 36 lines `karat run examples/cli-demo`
+prints once the wall-clock columns are masked. Six shapes and one builtin got it there: `..=` (a
+closed range breaks on `CC_G`; `CC_L` is the opposite question and made the body dead), `match` as a
+value (`expr_match`, one compare per arm, `_` for the arm with no compare), a `str` constant
+(`S_TCONST`, found by *text* — the offset version never found a name used twice), three runtime
+routines emitted as assembly (`__pad`, `__b2s`, `__join`), `now_ms()` (`GetTickCount64`, the ninth
+import, `ILT_SIZE` 80, `HN_SIZE` 132 — 130 was one byte short of the name and its NUL and every image
+died at startup with `0xC0000139`), and `as` that narrows instead of relabelling.
+
+Three bugs of the "prints a right-looking wrong answer" species: `print_slot` asked "boolean" before
+"string", so `b.to_string()` — an object whatever `b` is — went to the word printer and every `false`
+printed `true`; `as` recorded a width and emitted nothing (`300 as u8` printed 300); and
+`(1 > 2).to_string()` printed `0` because the outermost bracket hid the comparison from `cmp_is_bool`.
+
+A `[str]` is a kind now (`KIND_ARRSTR`): `stmt_let` records it for a literal whose first element is a
+string, `operand_is_str` answers for `x[i]` when the slot carries it, `.join` accepts either array
+kind, and `{}` on the array itself is the interpreter's `[a, bc, ]` through `__astr` (labels
+133–141, two passes, one allocation). `{}` on a number array is refused by name — `check 99`, exit
+65, no image, `examples/arrays-num.krt` — because `__i2s` per element and `, ` between them is a
+composition this compiler does not have and one address is not an answer. Two more bugs came with
+it: `mov rax, [rcx]` emitted with ModRM `0x00` (that is `[rax]`), and the routine called before the
+stream handle was read, so `__astr`'s use of `rdx` left `WriteFile` with garbage and two lines
+printed blank.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 549
+functions / 316 goals**; `diff`/`shape`/`census` report **57 files / 115,298 tokens / 872 items / 585
+functions / 10,475 statements / 0 mismatches**; `bootstrap/karatn.ps1` reports **88/88** with stage 0
+at **473,088 B** and a self-compiled image of **564,736 B** from 8,800 lines of source; `karatn`
+builds `bootstrap/karatc` as a **249,344 B** image with no C, and the C that compiler writes for its
+own source is **134,450 B**, byte-identical from either route and reproduced by one `cc`.

@@ -1647,3 +1647,42 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   C route **526,321 B**, eighteen fixtures (`methods.krt` 10,752 B of image, 98 B of output);
   `karat check examples vendor bootstrap --deny-warnings` 20 crates / 22 files / **540 functions** /
   **310 goals**, 0 error / 0 warning; `main.krt` **7,843 lines**, 229 fn, 101 goals.
+
+## Pass 78 — cli-demo compiles with no C (v0.54)
+
+- **R78-01** The finding that mattered: a `{}` slot chose its printer from the *text* of the piece,
+  and asked "boolean" before "string". `b.to_string()` is a string object whatever `b` is, so the
+  word printer was handed a pointer and printed `true` for every `false` — cli-demo's whole
+  `is_prime(n)` column. The string test now comes first: a value that is already an object needs no
+  conversion. A kind decided from text has to be the *last* question asked, not the first.
+- **R78-02** `as` was a relabel: `300 as u8` printed 300 where the interpreter and the `c` backend
+  print 44. It narrows now, after the `f64` conversion: a 32-bit `and` for the unsigned widths
+  (which zero-extends into `rax` by itself) and `movsx`/`movsxd` for the signed ones. Third release
+  in a row in which a type name in the type position was read as a comment on the value.
+- **R78-03** `(1 > 2).to_string()` printed `0`: `cmp_is_bool` looks for a comparison at depth zero and
+  the piece's own bracket hides it. `expr_is_bool` asks the inside when the piece begins with `(`.
+  Same family as R77-02 — a scanner that is right for the common shape and silent for the bracketed
+  one.
+- **R78-04** `now_ms()` is `GetTickCount64`, the ninth import (`ILT_SIZE` 80, `HN_SIZE` 132). The
+  first `HN_SIZE` was 130, one byte short of the name and its NUL, and every image died at startup
+  with `0xC0000139` (`STATUS_ENTRYPOINT_NOT_FOUND`) — the loader's answer to a hint/name entry that
+  runs into the next. A hand-sized table is verified by running the image, not by reading the sum.
+- **R78-05** `match` as a value is in with named bindings, ranges, enums and tuple patterns refused
+  by name (`check 96`, `check 97`); `..=` breaks on `CC_G` (`CC_L` was the opposite question and made
+  the loop body dead); a `str` constant is found by text, not by offset, which is why `const RULE`
+  exists in an image at all.
+- **R78-06** Measured: `bootstrap/karatn.ps1` reports **88/88** — twenty fixtures, the last three
+  being `slots.krt` (nine lines, expectation taken from `karat run` first), check 15, which compiles
+  cli-demo's two-file unit with stage 0 and diffs its masked 36 lines against the interpreter's, and
+  `arrays-num.krt`, refused at `check 99`. `karat check bootstrap/karatn --deny-warnings` 238
+  functions / 107 goals, 0 error. `karat native bootstrap/karatn` writes a **473,088 B** image; that
+  compiler writes a **564,736 B** image from its own 8,800-line source.
+- **R78-07** A `[str]` printed its address where the interpreter printed `a` — the *one* failure this
+  project treats as a defect rather than a limitation, because both engines exited 0. The array now
+  carries the element kind (`KIND_ARRSTR`), `x[i]` reads through the string writer, `.join` accepts
+  either array kind, and `{}` on the array itself is the interpreter's `[a, bc, ]` through a fourth
+  assembly routine, `__astr`. The old gate check that asserted `check 94` was therefore *wrong the
+  moment the answer existed*: a refusal is correct only while the question has none, so the fixture
+  moved into the byte-for-byte table. A number array keeps a refusal, now with a number on it
+  (`check 99`) and a fixture behind it, because `[1, 2, 3]` as one address is exactly what rule 14
+  forbids.

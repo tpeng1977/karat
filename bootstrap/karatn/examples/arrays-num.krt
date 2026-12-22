@@ -1,0 +1,9 @@
+//! arrays-num: refused by name, not answered differently. `{}` on a `[str]` is the interpreter's
+//! rendering; `{}` on a number array would need every element through `__i2s` and the `, ` between
+//! them, and this compiler has the first routine and not the second composition (`12 § 8.36`).
+//! `check 99`, exit 65, no image.
+
+fn main() {
+    let a = [1, 2, 3];
+    println!("{}", a);
+}
