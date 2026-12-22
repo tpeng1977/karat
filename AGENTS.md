@@ -828,3 +828,20 @@ fixpoint image is six buffers). And Windows Defender quarantined the freshly wri
 being used by another process", then "the system cannot execute the specified program", then a missing
 file — so the gate's byte reads open with `FileShare::ReadWrite` and retry for two minutes, and the box
 carries an exclusion for `%TEMP%`; without that exclusion `karatn`'s output does not survive here at all.
+## Baseline, re-measured 2026-12-22, after a `const` could hold a struct
+
+`gui-demo`'s first nine constants are the shape `check 92` refused; a constant now holds a struct
+value, built once at the top of `main` into a hidden local, so `BASE.x`, `BASE.sum()` and arithmetic
+with it need no second rule (`12 § 8.26`). The new refusal is `check 93` — a value that is neither a
+number nor a struct construction — and `const PI: f64 = 3.14;` is in it on purpose, because a fold
+with no type beside it is right in one context and wrong in the other. New fixture
+`bootstrap/karatn/examples/sconsts.krt` prints six lines identically from the interpreter and from
+stages 0, 1 and 2.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 520
+functions / 295 goals**; `bootstrap/karatn.ps1` **59/59** with stage 0 at 350,208 B (native) and
+488,080 B (C route) and the fixpoint at **413,696 B**, identical from the pipe, from an argument,
+from the compiler's own `write_bytes` and from the C route; `karatn` on `karatc/src/main.krt` still
+247,296 B. `gui-demo` is still compiled by `karatc` and not by `karatn`: its constants are `Color`s,
+and `Color` is a `ui` type — the types row of the table in `12 § 8.25` is where the next release
+starts.

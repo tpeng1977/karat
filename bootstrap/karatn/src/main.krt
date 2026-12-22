@@ -58,7 +58,8 @@ const S_CONST = 135232; // 2 words per constant: packed name, value
 const S_SD = 136256;    // 4 words per struct: packed name, first field, field count
 const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
 const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
-const S_CAP = 143936;   // one past the last region: the state array must be at least this
+const S_SCONST = 143936; // 4 words per struct-valued constant: name start, name end, value start, value end
+const S_CAP = 147008;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
@@ -72,6 +73,7 @@ const S_NLBL = 13;     // labels handed out so far (user code starts at 100)
 const S_NFN = 14;      // functions defined so far
 const S_NLOOP = 15;    // loops entered, and not yet left
 const S_NCONST = 17;   // named numbers known at compile time
+const S_NSCONST = 25;  // named structs built once, before `main`'s first statement
 const S_NSD = 21;      // structs declared so far
 const S_NFLD = 22;     // fields declared so far, across every struct
 const S_NMT = 23;      // methods declared so far
@@ -5386,6 +5388,15 @@ fn kw(src: str, S: [i64], w: str) -> bool {
 fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
     let mut p = skipws(src, S[S_POS]);
     S[S_POS] = p;
+    // `main` builds every struct-valued constant before its first statement, because the value is
+    // a pointer and a pointer needs this frame (`12 § 8.26`). The items are compiled in source
+    // order, so a constant may name an earlier one.
+    if S[S_INMAIN] == 1 {
+        if !struct_consts(src, S, C) {
+            return false;
+        }
+        p = S[S_POS];
+    }
     loop invariant { S[S_POS] >= 0 } {
         p = skipws(src, S[S_POS]);
         S[S_POS] = p;
@@ -6372,8 +6383,29 @@ fn parse_const(src: str, S: [i64]) -> bool {
         i += 1;
     }
     if i == q {
-        S[S_ERR] = 92;
-        return false;
+        // Not a number, so it has to build a struct: `const C: V = V::new(1, 2);`. The value is a
+        // pointer to memory, and memory needs a frame, so the initializer is compiled once at the
+        // top of `main` instead of being folded here (`12 § 8.26`). Anything that is not a struct
+        // constructor is refused by name at `check 93` — a float constant would need a type in the
+        // table and a reader to honour it, and neither exists yet.
+        let mut e = q;
+        loop invariant { e >= q } {
+            let c = byte_at(src, e);
+            if c == 0 || c == 59 {   // ';' — the initializer ends where the item does
+                break;
+            }
+            e += 1;
+        }
+        if sconst_find(S, a, b) < 0 {
+            let m = S[S_NSCONST];
+            S[S_SCONST + m * 4] = a;
+            S[S_SCONST + m * 4 + 1] = b;
+            S[S_SCONST + m * 4 + 2] = q;
+            S[S_SCONST + m * 4 + 3] = e;
+            S[S_NSCONST] = m + 1;
+        }
+        S[S_POS] = e;
+        return expect(src, S, ";");
     }
     S[S_POS] = i;
     // The first pass has already registered every constant, including this one; registering it
@@ -6385,6 +6417,54 @@ fn parse_const(src: str, S: [i64]) -> bool {
         S[S_NCONST] = n + 1;
     }
     expect(src, S, ";")
+}
+
+/// Whether a struct-valued constant of this name is already recorded. The first pass registers
+/// every `const` before the main loop reaches it, so the second visit must find it and add nothing.
+fn sconst_find(S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_SCONST + k * 4] == a && S[S_SCONST + k * 4 + 1] == b {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+/// Build every struct-valued constant, once, at the top of `main`.
+///
+/// A `const` that holds a number is folded into the code that reads it (`const_find`). A `const`
+/// that holds a struct is a pointer to `n` words, and a pointer needs an arena, which is why this
+/// cannot happen while parsing: there is no frame and no `LBL_ALLOC` yet. So the item is recorded
+/// where it is written (`parse_const`) and the initializer is compiled here, where `main`'s frame
+/// exists, into a hidden local that carries the constant's name. The name then reads like any
+/// other local, which is exactly what it is (`12 § 8.26`).
+fn struct_consts(src: str, S: [i64], C: [i64]) -> bool {
+    let n = S[S_NSCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        let a = S[S_SCONST + k * 4];
+        let b = S[S_SCONST + k * 4 + 1];
+        let vp = S[S_SCONST + k * 4 + 2];
+        let save = S[S_POS];
+        S[S_POS] = vp;
+        let kind = expr_struct_kind(src, S, vp);
+        if kind <= 0 {
+            S[S_ERR] = 93;          // a constant whose value is neither a number nor a struct
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        let slot = sym_add(S, a, b);
+        mov_store(S, C, slot_of(S, slot));
+        sym_set_str(S, slot, kind);
+        S[S_POS] = save;
+        k += 1;
+    }
+    true
 }
 
 /// The value of the constant at `[a, b)`, or -1.

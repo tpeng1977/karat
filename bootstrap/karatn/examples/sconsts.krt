@@ -1,0 +1,44 @@
+// A `const` that holds a struct, not a number — the shape `examples/gui-demo` opens with
+// (`const BG_TOP: Color = Color::rgb(19, 26, 43);`) and the first thing this compiler refused with
+// `check 92` at byte 478 of that file.
+//
+// A number constant is folded into the code that reads it; a struct constant is a pointer to `n`
+// words, and a pointer needs a frame, so the initializer is compiled once at the top of `main`
+// into a hidden local that carries the constant's name (`12 § 8.26`). The name then reads like any
+// other local — which is what it is — so a field of it, a method on it and arithmetic with it all
+// work without a second rule. The expected output was written down from the language before the
+// file was compiled (`00 § rule 9`).
+
+struct Vec2 {
+    x: i64,
+    y: i64,
+}
+
+impl Vec2 {
+    fn new(x: i64, y: i64) -> Vec2 {
+        Vec2 { x: x, y: y }
+    }
+
+    fn sum(&self) -> i64 {
+        self.x + self.y
+    }
+}
+
+const ORIGIN: Vec2 = Vec2::new(0, 0);
+const BASE: Vec2 = Vec2::new(3, 4);
+
+fn main() {
+    println!("origin {} {}", ORIGIN.x, ORIGIN.y);
+    println!("base {} {}", BASE.x, BASE.y);
+    println!("sum {}", BASE.sum());
+    println!("mixed {}", BASE.x + ORIGIN.y + 10);
+    let local = Vec2::new(BASE.y, BASE.x);
+    println!("local {} {}", local.x, local.y);
+    let mut i = 0;
+    let mut acc = 0;
+    while i < BASE.x {
+        acc += ORIGIN.y + i;
+        i += 1;
+    }
+    println!("acc {}", acc);
+}

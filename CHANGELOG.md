@@ -1,3 +1,37 @@
+## v0.46 — a `const` that holds a struct
+
+`gui-demo` opens with nine constants, the first of them
+`const BG_TOP: Color = Color::rgb(19, 26, 43);`, and `karatn` refused every one of them. v0.45 made
+that refusal say *why*; this release removes half of the reason. A constant may now hold a **struct
+value**, built by a declared constructor, and the shape is compiled rather than refused.
+
+The two kinds of constant are different objects and cannot share a mechanism. A number constant is
+folded — `const N = 7;` puts `7` in a table and every use emits `7`. A struct constant is a pointer
+to `n` words, a pointer needs a frame, and the parser has no frame. So the item is recorded where it
+is written (`parse_const` puts four byte offsets in `S_SCONST`) and built where a frame exists:
+`compile_body`, on entry to `main` only, walks that table in source order, compiles each initializer
+with the same `expr` a `let` uses, allocates through the same `LBL_ALLOC`, and stores the result in a
+hidden local carrying the constant's name. After that the name *is* a local, so `BASE.x`,
+`BASE.sum()` and `BASE.x + ORIGIN.y + 10` need no second rule and no second table — and a constant
+whose initializer names an earlier one works, because the walk is in source order.
+
+The new refusal is `check 93`: the first token after `=` must start a struct literal (`V { … }`) or an
+associated call whose declared answer is a struct (`V::new(…)`) — the same question `expr_struct_kind`
+already answers for `let`. Anything else is refused, and `const PI: f64 = 3.14;` is in that
+"anything else" on purpose: `const_find` answers one word with no type beside it, and an `f64` shares
+that word with an integer, so folding a float would be right in one context and wrong in the other.
+A silent miscompile is the one failure this repository does not ship.
+
+New fixture `bootstrap/karatn/examples/sconsts.krt` — `Vec2`, its `impl`, two struct constants, field
+access, a method on a constant, mixed arithmetic, and a loop that accumulates through both — prints
+its six lines identically from the interpreter, from stage 0, from stage 1 and from stage 2. Gate
+`bootstrap/karatn.ps1` is **59/59**, stage 0 is 350,208 B and the fixpoint is **413,696 B** from the
+pipe, from a filename argument, from the compiler's own `write_bytes` and from the C route.
+
+**`gui-demo` still does not compile here, and the row that blocks it is unchanged.** Its constants
+are `Color`s, and `Color` is a `ui` type: no declaration, no field list, no lowering for
+`Color::rgb`, and no host behind `Canvas`. v0.46 removes the parser's objection and leaves the table
+in `12 § 8.25` standing — types, closures, host, in that order. The next release starts at types.
 ## v0.45 — the boundary says its name
 
 `karatn` cannot compile `ui`, and until this release it said so in the least useful way available:

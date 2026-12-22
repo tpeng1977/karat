@@ -175,9 +175,10 @@ $expected = @{
     'bool'    = "true false false`ntrue false`nfalse true`n10 true`n"
     'consts'  = "1 193`n42`n"
     'structs' = "dot 7.25`nscaled 2.5 5.0 7.5`nsum 15.000`npair 7 1.50`nhalf 1.500`nint 3 true`ncast 10 3.0`nneg -1.50 -2.25`nacc 1.00 true`n"
+    'sconsts' = "origin 0 0`nbase 3 4`nsum 7`nmixed 13`nlocal 4 3`nacc 3`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

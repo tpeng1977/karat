@@ -1833,7 +1833,56 @@ printed byte for byte, plus the named refusal above. The fixpoint is **409,600 B
 from the pipe, from a filename argument, from the compiler's own `write_bytes`, and from the C
 route; stage 0 is 346,624 B through `karat native`.
 
+### 8.26 A `const` that holds a struct is built once, at the top of `main`
+
+`8.25` gave the subset structs and `f64`. A constant was still a number and nothing else: `parse_const`
+read digits after the `=` and refused everything else with `check 92`. That is the check
+`examples/gui-demo` hits first, at byte 478, on `const BG_TOP: Color = Color::rgb(19, 26, 43);` — and
+the byte offset is the smaller half of the problem: the shape is legal Karat, it is the first line of
+a real crate, and a compiler whose answer to it is "cannot parse" is a compiler that has not said
+what it cannot do.
+
+The two kinds of constant are not the same kind of thing, and that is why they cannot share a
+mechanism. A number constant is **folded**: `const N = 7;` puts `7` in a table and every use of `N`
+puts `7` in the code (`const_find`). A struct constant is a **pointer** to `n` eight-byte words, and
+a pointer is not a value the parser can invent — it has to be allocated, at run time, in a frame.
+So the item is recorded where it is written and built where a frame exists:
+
+| where | what happens |
+|---|---|
+| `parse_const` | the initializer is not digits, so its byte range is recorded in `S_SCONST` (four words per constant: name start, name end, value start, value end) and the item is skipped to its `;` |
+| `compile_body`, only when `S_INMAIN == 1` | `struct_consts` walks that table in source order, compiles each initializer with the same `expr` a `let` uses, allocates through the same `LBL_ALLOC`, and stores the result in a hidden local that carries the constant's name |
+
+The constant then reads exactly like a local — because that is what it is — so a field of it
+(`BASE.x`), a method on it (`BASE.sum()`) and arithmetic with it need no second rule and no second
+table. The kind is recorded with `sym_set_str`, so `{}` on a `const` holding a `str` field would print
+text, and a `const` naming an earlier one works because the walk is in source order.
+
+**What it refuses, and why that is the honest answer.** The value must build a struct: the first
+token after `=` has to start a struct literal (`V { … }`) or an associated call whose declared answer
+is a struct (`V::new(…)`), which is the same `expr_struct_kind` a `let` already asks. Anything else —
+`const PI: f64 = 3.14;` included — is `check 93`. A float constant would need a *type* in the symbol
+table and a reader that honours it at every use site; `const_find` answers one word with no type
+beside it, and `f64` lives in the same word as an integer, so a fold would produce a number that is
+right in one context and wrong in the other. That is the failure mode this repository does not ship
+(`8.25`), so the shape waits for a typed constant rather than arriving as a silent miscompile.
+
+**`gui-demo` is still not compilable here, and the reason has not moved.** Its nine `const`s are
+`Color`s, and `Color` is a `ui` type: no declaration in the crate, no field list, no constructor
+this compiler has a lowering for, and no host behind the methods that follow. What `8.26` removes is
+the *parser's* objection — the one that said "cannot parse near byte 478". The remaining three layers
+are the table in `8.25`, and the first of them is the one that gives `Color` a representation.
+
+**Measured** — `bootstrap/karatn` is 6,646 lines and 209 functions (86 goals, 0 warnings under
+`--deny-warnings`); `sconsts.krt` compiles to a 7,680-byte PE32+ that prints 51 bytes, identical from
+stage 0, stage 1 and stage 2 and identical to the interpreter; stage 0 is 350,208 B of image and the
+fixpoint is **413,696 B** from the pipe, from a filename argument, from the compiler's own
+`write_bytes` and from the C route (488,080 B of exe); `bootstrap/karatn.ps1` reports **59/59**, and
+`karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates / 22 files / 520
+functions / 295 goals.
+
 ## 9. Every core, and the device when there is one
+
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:
 
