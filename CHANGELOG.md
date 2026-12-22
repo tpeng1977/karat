@@ -1,3 +1,23 @@
+## v0.48 — an array literal is one allocation, so its count is read first
+
+`[10, 20, 30]` is the shape `zeros(n)` already built — `[i64 n][e0][e1][e2]` (`01 § 19`) — so
+`len`, `a[i]` and a `while` over it needed no new code at all. The buffer is one allocation, so its
+length word has to be written before the first element compiles, and the elements are expressions
+that may call. `lit_count` reads the count off the source (skipping string literals whole, so a `,`
+inside one is not a separator); one `zeros(n)` writes the buffer; the base pointer waits on this
+compiler's own stack (`push rax` … `pop rax`) while each element evaluates, because a call is free to
+use every register; each value is stored at `8 + 8k` through `[rsp]`.
+
+`["a", "b"]` is refused at `check 94`: an array here is eight-byte words with no element type, so a
+`str` element would be stored as an address and `{}` on a read would print it where the interpreter
+prints the text — two engines answering the same program differently, which is the one thing this
+project does not do. The gate asserts the refusal with its number.
+
+Measured: `bootstrap/karatn.ps1` 65/65 — `arrays.krt` prints the five lines the interpreter prints,
+identical from stages 0, 1 and 2; `arrays-str.krt` is refused by all three. `karatn` is 6,829 lines /
+213 functions; stage 0 is 357,888 B of image and the fixpoint is 421,376 B (491,825 B through the C
+route); `arrays.krt` compiles to a 6,656-byte image that prints 15 bytes.
+
 ## v0.47 — a unit, not a file
 
 `karatn` read one file. Every crate outside `bootstrap/` is two or three — `use math::Vec3`,

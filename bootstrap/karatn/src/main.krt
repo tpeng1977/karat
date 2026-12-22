@@ -3411,6 +3411,9 @@ fn fn_ret_kind(S: [i64], lbl: i64) -> i64 {
 /// byte for `bytes`, and neither one is a string, no matter what the name of the call looks like.
 fn let_is_arr(src: str, p: i64) -> bool {
     let q = skipws(src, p);
+    if byte_at(src, q) == 91 {       // `[1, 2, 3]` is an array, and says so
+        return true;
+    }
     let e = ident_end(src, q);
     if e == q {
         return false;
@@ -3982,9 +3985,122 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
+/// `mov rcx, imm64` — `zeros` wants its count in `rcx`, and `mov_imm` writes `rax`.
+fn mov_imm_c(S: [i64], C: [i64], v: i64) {
+    tb(S, C, 72);
+    tb(S, C, 185);
+    t32(S, C, v & 4294967295);
+    t32(S, C, (v >> 32) & 4294967295);
+}
+
+/// How many elements `[a, b, c]` has, counted from the source without evaluating anything: the
+/// buffer is one allocation, so the count has to be known before the first element is compiled
+/// (`docs/12 § 8.28`). `-1` when the bracket never closes. A string literal in an element is
+/// skipped whole, so a `,` or a `]` inside one does not count.
+fn lit_count(src: str, p: i64) -> i64 {
+    let mut i = p + 1;
+    let mut depth = 0;
+    let mut commas = 0;
+    let mut any = 0;
+    loop invariant { i > p } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            return -1;
+        }
+        if depth == 0 && c == 93 {   // ']'
+            if any == 0 {
+                return 0;
+            }
+            return commas + 1;
+        }
+        if c == 34 {
+            any = 1;
+            i = strbody(src, i) + 1;
+            continue;
+        }
+        if c == 40 || c == 91 || c == 123 {
+            depth += 1;
+            any = 1;
+            i += 1;
+            continue;
+        }
+        if c == 41 || c == 93 || c == 125 {
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if c == 44 && depth == 0 {
+            commas += 1;
+            i += 1;
+            continue;
+        }
+        if c != 32 && c != 10 && c != 13 && c != 9 && depth == 0 {
+            any = 1;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// `[a, b, c]` — a fresh array, `[i64 n][a][b][c]`, the same shape `zeros(n)` builds, so `len`,
+/// `a[i]` and a `for` over it need no new code (`docs/01 § 19`). The base pointer waits on this
+/// compiler's own stack while the elements evaluate, because an element may call and a call is
+/// free to use every register.
+fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
+    let p = S[S_POS];                // at '['
+    let n = lit_count(src, p);
+    if n < 0 {
+        S[S_ERR] = 20;
+        return false;
+    }
+    mov_imm_c(S, C, n);
+    call_l(S, C, LBL_ZEROS);         // rax = the buffer, its length word already written
+    tb(S, C, 80);                    // push rax — the buffer, held across the elements
+    S[S_POS] = p + 1;
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        S[S_POS] = skipws(src, S[S_POS]);
+        // An array here is eight-byte words with no element type, so a `str` element would be
+        // stored as an address and `{}` on a read would print that address — the interpreter
+        // prints the text. Refused rather than answered differently (`12 § 8.28`).
+        if expr_is_str(src, S, S[S_POS]) {
+            S[S_ERR] = 94;
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 76);
+        tb(S, C, 36);
+        tb(S, C, 0);                 // mov rcx, [rsp] — the buffer
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 129);               // mov [rcx + disp32], rax — element k, at 8 + 8k
+        t32(S, C, 8 + 8 * k);
+        S[S_POS] = skipws(src, S[S_POS]);
+        if byte_at(src, S[S_POS]) == 44 {
+            S[S_POS] = S[S_POS] + 1;
+        }
+        k += 1;
+    }
+    S[S_POS] = skipws(src, S[S_POS]);
+    if byte_at(src, S[S_POS]) != 93 {
+        S[S_ERR] = 20;
+        return false;
+    }
+    S[S_POS] = S[S_POS] + 1;
+    tb(S, C, 88);                    // pop rax — the array is the value
+    return true;
+}
 fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let c = byte_at(src, p);
+    if c == 91 {                     // '[' — an array literal
+        S[S_POS] = p;
+        return array_lit(src, S, C);
+    }
     if c == 34 {                     // a string literal is its address
         let e = strbody(src, p);
         if byte_at(src, e) != 34 {

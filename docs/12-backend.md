@@ -1921,6 +1921,42 @@ free function) plus `unit.krt` (which declares `main` and names all four) compil
 PE32+ that prints the four lines the interpreter prints for the same two files, identical from stage
 0, stage 1 and stage 2; `bootstrap/karatn.ps1` reports that as one row of its **61/61**.
 
+### 8.28 An array literal is one allocation, so the count is read before the first element
+
+`[10, 20, 30]` is the shape `zeros(n)` already builds — `[i64 n][e0][e1][e2]` (`01 § 19`) — which is
+why `len`, `a[i]` and a `while` over it needed no new code at all. What is new is the order of work:
+the buffer is a single allocation, so its length word has to be written before the first element is
+compiled, and the elements are expressions that may call. Three steps, then:
+
+1. **The count comes from the source, not from evaluation.** `lit_count` walks from `[` to the
+   matching `]` at bracket depth zero and counts commas. A string literal is skipped whole
+   (`strbody`), so a `,` inside one is not a separator. `[]` is zero, `[a]` is one, `-1` is a
+   bracket that never closes (`check 20`).
+2. **One `zeros(n)`, whose answer waits on this compiler's own stack.** `push rax` after the call,
+   `pop rax` after the last store: an element is a call in the general case, and a call is free to
+   use every register. `zeros` realigns `rsp` for itself and restores it with `leave`, so the pushed
+   word is untouched by anything the element does.
+3. **Each element is stored at `8 + 8k`** through `[rsp]`, which is the only addressing this needs:
+   `mov rcx, [rsp]` then `mov [rcx + disp32], rax`. The displacement is 32 bits, so an array literal
+   is not limited to fifteen elements by its own encoding.
+
+**One refusal, with a number.** `["a", "b"]` would store two addresses; this compiler has eight-byte
+words and no element type, so `{}` on a read would print the first address where `karat run` prints
+the text. That is the one thing this project does not do — two engines answering the same program
+differently (`AGENTS.md` rule 14) — so the literal is refused at `check 94` instead. The gate asserts
+that refusal with its number, because a boundary that is only written down is a boundary that moves.
+
+**What it still refuses.** `for i in 0..len(xs)` is `check 21` (no `for` over a range in this
+subset); a function whose body ends in an expression instead of `return` is not lowered; and an
+element that is itself an `if` is refused, as `if`-as-a-value is everywhere in this compiler
+(`8.19`). `examples/index` uses all three of the first two and is therefore still refused, one
+construct further along than before.
+
+**Measured** — `bootstrap/karatn/examples/arrays.krt` compiles to a 7,168-byte PE32+ that prints the
+five lines the interpreter prints (`3 / 60 / 60 / 0 / 4 99`), identical from stage 0, stage 1 and
+stage 2, and `arrays-str.krt` is refused at `check 94` by all three; both are rows of
+`bootstrap/karatn.ps1`'s **65/65**.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

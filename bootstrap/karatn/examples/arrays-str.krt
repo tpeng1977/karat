@@ -1,0 +1,8 @@
+//! arrays-str: refused, not answered differently. An array in this compiler is eight-byte words
+//! with no element type, so `["a", "b"]` would store two addresses and `{}` on a read would print
+//! the first one where the interpreter prints the text (`docs/12 § 8.28`). `check 94`.
+
+fn main() {
+    let names = ["a", "b"];
+    println!("{}", names[0]);
+}

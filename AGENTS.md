@@ -868,3 +868,22 @@ functions / 297 goals**; `bootstrap/karatn.ps1` **61/61** with stage 0 at 352,25
 the compiler's own `write_bytes` and from the C route — and a two-file unit that prints 36 B
 identically from stages 0, 1 and 2; `bootstrap/ladder.ps1` **7/7**. `gui-demo` is still compiled by
 `karatc` and not by `karatn`: the three layers in `12 § 8.25` stand, and the types row is next.
+
+## Baseline, re-measured 2026-12-22, after an array literal became one allocation
+
+`[10, 20, 30]` is lowered by `karatn` now: `lit_count` reads the number of elements off the source
+(skipping a string literal whole, so a `,` inside one is not a separator), one `zeros(n)` writes the
+buffer `[i64 n][e0][e1]…`, the base pointer waits on the compiler's own stack across the elements
+(`push rax` … `pop rax`, because an element may call and a call may use every register), and each
+value is stored at `8 + 8k` through `[rsp]`. `["a", "b"]` is refused at `check 94`: an array here has
+no element type, so `{}` on a read would print an address where the interpreter prints the text.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 524
+functions / 299 goals**; `bootstrap/karatn.ps1` **65/65** — `arrays.krt` 6,656 B printing 15 B
+identically from stages 0, 1 and 2, `arrays-str.krt` refused by all three, stage 0 at 357,888 B
+(native) and 491,825 B (C route), the fixpoint at **421,376 B** from the pipe, from an argument, from
+the compiler's own write and from the C route; `karatn` is 6,829 lines and 213 functions.
+`examples/index` is one construct closer: `for i in 0..len(xs)` is `check 21` now instead of the array
+literal before it, and a function whose body ends in an expression instead of `return` is the one
+after that. `gui-demo` is still compiled by `karatc` and not by `karatn`; the three layers in
+`12 § 8.25` stand.

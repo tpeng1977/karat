@@ -1,0 +1,28 @@
+//! arrays: `[a, b, c]` is one allocation, laid out as `[i64 n][a][b][c]` — the shape `zeros(n)`
+//! already built, so `len`, `a[i]` and a `while` over it need no new code (`docs/12 § 8.28`).
+//!
+//! The count is read off the source before the first element compiles, because the buffer is one
+//! allocation; the base pointer waits on the compiler's own stack while the elements evaluate,
+//! because an element may call and a call is free to use every register.
+
+fn main() {
+    let t = [10, 20, 30];
+    println!("{}", len(t));
+    println!("{}", t[0] + t[1] + t[2]);
+
+    let mut i = 0;
+    let mut s = 0;
+    while i < len(t) {
+        s += t[i];
+        i += 1;
+    }
+    println!("{}", s);
+
+    let e = [];
+    println!("{}", len(e));
+
+    // An element is an expression, not a literal: `t[0] * 2` reads the array above.
+    let big = [t[0] * 2, t[1] * 3, t[2] * 4, 99];
+    println!("{} {}", len(big), big[3]);
+
+}

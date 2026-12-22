@@ -180,9 +180,10 @@ $expected = @{
     'consts'  = "1 193`n42`n"
     'structs' = "dot 7.25`nscaled 2.5 5.0 7.5`nsum 15.000`npair 7 1.50`nhalf 1.500`nint 3 true`ncast 10 3.0`nneg -1.50 -2.25`nacc 1.00 true`n"
     'sconsts' = "origin 0 0`nbase 3 4`nsum 7`nmixed 13`nlocal 4 3`nacc 3`n"
+    'arrays'  = "3`n60`n60`n0`n4 99`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -300,6 +301,18 @@ if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not fi
 $said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
 $empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
 Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*the window module*ui*not in this compiler*') ("stage 0 refused gui-demo by name, wrote no image, exit 65: `"$said`"")
+
+#    A refusal with a number on it, and the number is the point: `["a", "b"]` would store two
+#    addresses where the interpreter stores two strings, so `{}` on a read would print an address
+#    and `karat run` would print text — the two engines answering differently (`12 § 8.28`). The
+#    program is refused at `check 94` instead, which is the only answer that is not a lie.
+$strArrSrc = Join-Path $crate 'examples\arrays-str.krt'
+$strArrExe = Join-Path $work 'arrays-str.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $strArrSrc + '"'), ('"' + $strArrExe + '"') -RedirectStandardOutput (Join-Path $work 'astr.out') -RedirectStandardError (Join-Path $work 'astr.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'arrays-str: stage 0 did not finish in 30 s' }
+$said = (Get-Content (Join-Path $work 'astr.err') -Raw).Trim()
+$empty = (-not (Test-Path $strArrExe)) -or ((Get-Item $strArrExe).Length -eq 0)
+Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 94*') ("stage 0 refused a `str` array element, wrote no image, exit 65: `"$said`"")
 
 # 7. The status is part of the interface. `exit(code)` is a builtin now because a driver has two
 #    answers and `return` can only express one: a compiler that exits 0 after refusing a program
