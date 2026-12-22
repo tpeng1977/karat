@@ -6,6 +6,9 @@
 # without Rust (`tools/karat/target/release/karat.exe`) and climbs:
 #
 #   stage 0  karat build bootstrap/karatc            -> karatc (a compiler written in Karat)
+#   stage 0b karat native bootstrap/karatc           -> the same compiler as machine code, with no
+#                                                       C anywhere, and it must write the same C
+#                                                       for karatn as stage 1 does
 #   stage 1  that karatc reads bootstrap/karatn      -> karatn.c (156 KB of C)
 #   stage 2  cc -O2 karatn.c                         -> karatn2.exe (a compiler, no Karat compiler
 #                                                       produced it, only Karat source and cc)
@@ -64,6 +67,16 @@ $kc = Join-Path $work 'karatn.c'
 $code = Compile $karatc0 $karatnSrc $kc
 Say ($code -eq 0 -and (Bytes $kc) -gt 100000) ("stage 1 emitted, " + (Bytes $kc) + " bytes of C")
 
+Write-Host "== 2b. stage 0b: the Rust direct backend builds the same compiler, with no C in the path"
+$karatcN = Join-Path $work 'karatc-native.exe'
+& $karat native (Join-Path $root 'bootstrap/karatc') --out $karatcN *> (Join-Path $work 'native.log')
+Say ($LASTEXITCODE -eq 0 -and (Test-Path $karatcN)) ("stage 0b built, " + (Bytes $karatcN) + " bytes of machine code")
+# The same compiler from a different backend must write the same C. This rung is what found the
+# text test that refused `karatc` because a *comment* in it said `use ui::{…}` (v0.43).
+$kcN = Join-Path $work 'karatn-by-native.c'
+$codeN = Compile $karatcN $karatnSrc $kcN
+Say ($codeN -eq 0 -and (Same $kcN $kc)) ("stage 0b writes the same C for karatn (" + (Bytes $kcN) + " bytes)")
+
 Write-Host "== 3. stage 2: cc compiles that C — after this line, Rust is gone"
 $karatn2 = Join-Path $work 'karatn2.exe'
 & $cc.Source -O2 -w -I (Join-Path $root 'bootstrap/karatc') -o $karatn2 $kc *> (Join-Path $work 'cc.log')
@@ -103,7 +116,7 @@ else { Write-Host "ladder: kept $work" }
 
 Write-Host ""
 if ($bad -ne 0) { Write-Host "ladder: $bad failure(s)"; exit 1 }
-Write-Host "ladder: 6/6 — one C compile, no Rust after stage 0, and the compiler reproduces itself"
+Write-Host "ladder: 7/7 — one C compile, no Rust after stage 0, and the compiler reproduces itself"
 
 
 

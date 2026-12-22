@@ -863,14 +863,14 @@ the code generator, the image writer, and a runtime made of instructions rather 
 functions. No `cc`, no assembler, no linker, no object files, no libc. The image calls three
 kernel32 imports (`GetStdHandle`, `WriteFile`, `ExitProcess`) and nothing else.
 
-**Measured** (this machine, `--release`, 23 fixtures in `tests/native`):
+**Measured** (this machine, `--release`, 24 fixtures in `tests/native`):
 
 | | |
 |---|---|
-| images | 3,584 B … 7,168 B; 309,760 B for all twenty-three |
+| images | 3,584 B … 205,312 B; 319,488 B for all twenty-four |
 | runtime | emitted per routine: a program pays only for `rt_str`/`rt_read_file`/`rt_zeros`/`rt_arg`/`rt_write_bytes` that it reaches, plus one copy of the bounds trap (`err_bounds`) however many indexed accesses it has, so `hello` carries one writer and a number printer and nothing else |
 | imports | 3 (`GetStdHandle`, `WriteFile`, `ExitProcess`) … 8, added on first use |
-| encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms |
+| encode + write | 0.1 … 0.3 ms per crate; parse 0.2 … 0.6 ms (30.3 ms to parse and 13.8 ms to encode `bootstrap/karatc`, 117 functions) |
 
 For scale: the same `hello` through `karat build` and `cc` is 93,804 B of C and a 343,159 B
 executable. The direct backend is two orders of magnitude smaller because it carries no libc,
@@ -892,7 +892,7 @@ how long it took.
 | `while` (+ `invariant`/`decreases`), `loop`, `for` over `a..b` and `a..=b`, `break`, `continue` | yes | yes; the two proof clauses are parsed and ignored, exactly as `karat run` ignores them |
 | functions, recursion, any number of parameters | yes | yes; the fifth and later go on the stack — the caller writes `[rsp+32+8(i-4)]`, the callee reads `[rbp+48+8(i-4)]`: the 8-byte return address, the 32-byte shadow space, the pushed `rbp` |
 | `print!`/`println!`/`eprintln!` with `{}`, literal or `const` format string, `{{`/`}}` | yes | yes |
-| `str` values: literals, parameters, returns, `==`/`!=` by content, `{}` of any of them | yes | yes |
+| `str` values: literals, parameters, returns, `==`/`!=` by content, `+` on two of them, `{}` of any of them | yes | yes; `rt_cat` allocates one object whose length word is the sum and copies both bodies, which is also the operator that made `bootstrap/karatc` buildable again once it read a unit (`src = src + one`, § 8.24) |
 | `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, `a[i] op= v` for all five operators, as a parameter and a return type | yes | yes; the compound form reads through the same bounds check as `a[i]`, applies `rt_add`/`rt_sub`/`rt_mul`/`rt_div`/`rt_rem`, and stores through `rt_store`, so an index off the end traps before anything is written |
 | `len` of a `str` or a `[i64]`, `byte_at` with its `0` outside the string | yes | yes |
 | `read_file(path)` | yes | yes, through `CreateFileA`/`ReadFile` on a `VirtualAlloc` buffer |
@@ -1654,6 +1654,74 @@ the closure written where it is used); a closure whose parameter list is not one
 build, and the reason is one construct: `(self.w, self.h)` — a tuple expression inside `vendor/ui`'s
 own `App::size` body, which the subset parser does not read. That is a front-end line, not a window
 one.
+
+### 8.24 The window host, when the compiler is the one written in Karat
+
+`8.23` made the `c` backend lower the window. That left the other compiler — `bootstrap/karatc`,
+which is written in Karat and emits C — refusing the same crate, so `examples/gui-demo` was a
+program the *product* could build and the *self-hosted* toolchain could not. This section is the
+difference closed: `karatc` now accepts `gui-demo`, `cc` links its 6,062 bytes of C, and the binary
+that comes out writes the same three frames as `karat run` — 1,170,653 bytes each, compared with
+`[Linq.Enumerable]::SequenceEqual` and nothing else.
+
+Five things had to enter the subset, and each one is a row here because the boundary of a subset is
+a row in this document and not a sentence in a commit message.
+
+**The five names are the runtime's.** `use ui::{App, Canvas, Color, Rect, Exit}` is a line `karatc`
+skips, and `vendor/ui` declares no fields (`09 § 10`), so `struct_index` finds nothing. They are
+types `8.23`'s table already names, and `karatc` carries the same table as five type codes below
+`TY_STRUCT` (`TY_COLOR 8`, `TY_RECT 9`, `TY_CANVAS 10`, `TY_APP 11`, `TY_EXIT 12`), recognised by
+`native_named` in `parse_ty`, `struct_index`'s place and `ty_of`. `ty_c` prints the same C `8.23`
+prints, including the one rule that matters for the closure: a *borrow* of a handle is the handle,
+so `&mut Canvas` is `krt_canvas*` and `ty_c` does not add a `*` for it.
+
+**The four constructors** arrive as `ND_CALL` with a new owner code: `c == -(100 + ty)` is a
+constructor on a runtime type, `c > 0` is a static call on a struct the unit declared, and `c == -1`
+is still "a path this compiler has no type for". The emitter's three cases are one `emit_native_new`:
+`Color::rgb`/`Rect::new` are compound literals, `App::new` is `krt_app_new`, `Exit::Close` is `0`.
+A `const BG_TOP: Color = Color::rgb(19, 26, 43)` is a *constant*, not an expression, so it never
+became a node: `emit_native_const` reads the three numbers off the token stream and prints the same
+compound literal, which is why the nine `Color` constants at the top of `gui-demo` are nine lines of
+`static const krt_color C_… = ((krt_color){…});`.
+
+**The canvas and the app** are one method table (`native_method_ty` and `emit_native_method`), keyed
+by the receiver's type, returning the types `8.23` says and printing the calls `8.23` prints —
+`krt_canvas_fill`, `…_fill_rect`, `…_vgrad`, `…_round_rect`, `…_circle`, `…_ring`, `…_line`,
+`…_text`, `…_text_centered`, `…_text_at`, and the reads. `clear` is `fill`, `line`'s sixth argument
+defaults to 1, and `Rect`'s four fields are the runtime's, so `bar.x` is `(bar).x` with `TY_I64` and
+no field table anywhere.
+
+**The closure** is where the two compilers differ mechanically, because `karatc` parses and emits in
+one interleaved walk and C will not put a function definition inside a function. `cgen` numbers the
+draw functions in the order emission reaches them; `karatc` cannot, because the numbers have to be
+known before the prototypes are printed and the `on_draw` site is inside a body. So a separate pass
+reads the *tokens* before the prototypes: a `|` followed by an identifier followed by a `:` is a
+closure parameter list — nothing else in this language writes those three in a row — and the `{`
+after the closing `|` is registered with its parameter. The prototypes come out with the functions,
+`primary` reads `|canvas: &mut Canvas| { .. }` as `ND_CLOSURE` (body skipped), `on_draw` lowers to
+`krt_app_on_draw(app, krt_draw_N)`, and `emit_closures` emits the bodies after every function of the
+unit by seeking the token cursor back to the recorded `{`. `gui-demo`'s closure captures nothing, so
+the capture slots `8.23` needs do not exist here yet — a closure that reads an outer name is still
+refused, by name, and that refusal is the honest half of this paragraph.
+
+**And `#define KRT_UI 1`.** The header is `karat build --emit-runtime`'s output, and the window host
+inside it is behind that macro, so the emitter asks whether the unit names `Canvas`, `App` or `Color`
+and prints the define in front of the include. A unit that does not is the byte-identical C it was.
+
+**Two defects this found, both older than this section.** The first: a `Type::name(..)` call used to
+push `call_args`'s *node* as the argument list, so every constructor and every static call emitted
+one extra `0` — `m_S_Stats_new(1, 2, 3, 0)` against a three-parameter declaration. The second: every
+function written in an `impl` was given a `struct S_* self` parameter even when it declares none, so
+`Stats::new` — a static — expected one argument, and the stray `0` above was exactly the argument
+that made it link. Neither could be seen until one of them was removed: `gc` said `too few arguments`
+the moment the `, 0` was fixed. `takes_self` now reads the parameter list, and the two rules agree
+in both directions, which is what `subset.ps1`'s third row measures.
+
+**What this is worth.** `bootstrap/gui.ps1` grew a fifth section: `karatc` compiles `gui-demo`,
+`cc -lgdi32 -luser32` links it, the binary draws 6 frames every 2, and the three PNGs must equal
+`karat run`'s three byte for byte. `bootstrap/subset.ps1` grew the same crate as a row, so the
+subset lists `index`, `cli-demo` and `gui-demo` as *inside* it and prints `karatc`'s own sentence for
+the four it still refuses.
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

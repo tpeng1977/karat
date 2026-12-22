@@ -1,3 +1,90 @@
+## v0.43 — the compiler written in Karat draws
+
+v0.42 gave the *Rust* backend the window host, so `karat build examples/gui-demo` drew. The
+compiler written in Karat did not: `bootstrap/karatc` answered `examples/gui-demo` with 28 errors
+and exit 65 and emitted 2,193 bytes of nothing. It draws now, and the pixels are the evaluator's,
+byte for byte — 6,062 bytes of C, one `cc`, three `frame_*.png` at 1,170,653 bytes each, identical
+to `karat run`'s. That is the difference between "self-hosted" as a claim about a compiler and
+"self-hosted" as a claim about a toolchain: the same source that the Rust front end accepts is now
+accepted by the compiler that front end built, all the way to a window (`12 § 8.24`).
+
+**Five runtime types, by the numbers the emitter already had.** `Color`/`Rect`/`Canvas`/`App`/
+`Exit` are `TY_COLOR 8 … TY_EXIT 12`, under `TY_STRUCT 1000`, so a source struct is still
+`1000 + n` and no table grew. A constructor on one of them is encoded `-(100 + ty)` — negative, so
+it cannot collide with a source struct's static call — and `emit_native_new` writes
+`(krt_color){…}`, `(krt_rect){…}`, `krt_app_new`, `0`/`2` for `Exit`. A borrow of a handle is the
+handle: `&mut Canvas` is `krt_canvas*`, not `krt_canvas**`.
+
+**The methods are a table, not a guess.** `width height frame fps bounds fill clear fill_rect
+vgrad round_rect circle ring line text text_centered text_at run on_draw title` each name their C
+call and its result type; `line` with five arguments fills in the width `1`, because `emit_list_k`
+writes the first *k* only. `Rect`'s fields (`bar.x`) type as `i64` and emit as `(recv).x`, which
+the field rule already had.
+
+**Closures, found by a token scan rather than a parser.** `on_draw(|canvas| { … })` is the one
+closure position `karatc` lowers, so `scan_closures` looks for `|` `ident` `:` as a token triple
+and records the `{` that follows; `emit_closures`, after every function, writes each body as
+`static void krt_draw_N(krt_canvas* canvas)`, with a prototype in the declaration list so the call
+site can name it. Parameters are fixed at one `Canvas` — a second capture is refused, not
+approximated.
+
+**Two older defects came out of the same hole, and they were hiding each other.** `primary`'s `::`
+branch stored the *call node* `call_args` returned where an argument list belonged, so every
+constructor and static call carried a trailing `0` (`m_S_Stats_new(1,2,3,0)`); and `print_params`
+gave every `impl` function a `self` it had not declared. The extra `0` exactly offset the extra
+`self`, so fixing either alone produced `too few arguments`. Both are fixed, and `takes_self` now
+counts the receiver from the declaration.
+
+**A comment is not an import.** `karat native` refused any crate whose *text* contained `use ui` or
+`ui::` — and this delivery's own compiler source contains the sentence "`use ui::{…}` is …" in a
+comment, which turned the Rust direct backend's refusal into a false one and stopped
+`karat native bootstrap/karatc` building a compiler it had built since v0.24. The test is on the
+token stream now (`lex::lex`, `id("ui")` followed by `::` or `;`).
+
+**`+` on two strings, in the direct backend.** That comment was not the only thing the ladder's
+new rung found: `karatc` has read a multi-file unit since v0.41 (`src = src + one`), `karatn`
+lowered the operator since v0.36, and `karat native` still answered `` the operator `+` on `str` ``
+— so the two "direct" paths disagreed about an operator, which is the one thing `12 § 8.8` exists
+to keep visible. `rt_cat` allocates one object whose length word is the sum and copies both bodies
+into it; `ty_of`'s `+` arm now answers `Str` when both sides are text, which is the other half of
+the bug — the first run printed the *address* of the new object (`122880000`) where the evaluator
+printed `karat`, because a format slot decides what to print from the type alone. `tests/native`
+`n24-cat` is the fixture: empty strings, a three-term chain, a comparison of the result, 40
+concatenations in a loop (the shape the compiler's own reader has), and two lengths.
+
+**`bootstrap/ladder.ps1` is 7/7** with one new rung: stage 0b builds `karatc` with `karat native`
+— 206,336 bytes of machine code, 117 functions, no C compiler in the path — and requires it to
+write the same 163,148 bytes of C for `karatn` as the C-route `karatc` writes. That rung is what
+found both of the defects above.
+
+Measured, all fourteen gates green:
+
+  check examples vendor bootstrap --deny-warnings   20 crates / 22 files, 459 functions, 260 goals
+  tests/run.ps1                                     6/6
+  tests/agree.ps1                                   19 checks, 0 failures — 6 crates inside
+                                                    karatc's subset, 9 refused by name
+  bootstrap/diff.ps1                                44 files / 85,731 tokens / 0
+  bootstrap/shape.ps1                               44 files / 654 items / 0
+  bootstrap/census.ps1                              44 files / 463 fn / 7,512 st / 0
+  bootstrap/selfhost.ps1                            fixpoint 133,591 B,
+                                                    FNV 5949FDF6E9D6DC07, stage 2 334,888 B, 4/4
+  bootstrap/karatn.ps1                              52/52
+  tests/native.ps1                                  24/24, 319,488 B of image
+  tests/proofs.ps1 -Fuzz 30                         10 crates / 112 comparisons / 0 failures
+  tests/bench.ps1                                   every kernel inside its ceiling
+  bootstrap/ladder.ps1                              7/7 — karatc 396,487 B → 163,148 B of C →
+                                                    cc 345,599 B → a 316,416 B image → the same
+                                                    image from it → karatc as machine code at
+                                                    246,784 B → the same 163,148 B of C from it,
+                                                    plus stage 0b's 206,336 B of machine code
+  bootstrap/subset.ps1                              3/3 by karatc, 5/5 by `karat build`,
+                                                    4 refused by name
+  bootstrap/gui.ps1                                 14/14 — and 3 of those 14 are a
+                                                    Karat-built compiler's frames
+
+Docs: `12 § 8.24` (the window host, when the compiler is Karat's), `12 § 8.9`'s `str` row and image
+sizes, `00 § Canonical numbers`, `README`, `AGENTS`, and review log Pass 67.
+
 ## v0.42 — the window, in the binary
 
 `karat run` could open a window and `karat build` could not. That is not a feature difference, it is

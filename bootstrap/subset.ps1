@@ -41,9 +41,15 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 # `vendor/math` is a real crate with real bodies; `vendor/core`, `vendor/net` and `vendor/ui` are
 # declarations only (`09 § 10`), so a crate that calls one of them cannot be compiled to C at all
 # — the window host and the OS calls live in the evaluator (`11`, `12 § 4`).
+#
+# `gui-demo` is here because the window host is inside the subset now (`12 § 8.24`): both engines
+# write the same three frames into the same directory, so their `wrote …` lines are comparable
+# and the PNGs are compared byte for byte in gate 14.
+$shots = Join-Path $work 'shots'
 $cases = @(
     @{ name = 'index';    files = @('examples/index/src/main.krt');                                  args = @() }
     @{ name = 'cli-demo'; files = @('examples/cli-demo/src/main.krt');                              args = @() }
+    @{ name = 'gui-demo'; files = @('examples/gui-demo/src/main.krt');                              args = @('--frames','6','--shot',$shots,'--every','2'); libs = @('-lgdi32','-luser32') }
 )
 
 # Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
@@ -86,7 +92,9 @@ foreach ($case in $cases) {
     Say ($p.ExitCode -eq 0) "karatc emitted $(if (Test-Path $c) { (Get-Item $c).Length } else { 0 }) bytes of C$(if ($err) { " — $err" })"
     if ($p.ExitCode -ne 0) { continue }
 
-    & $cc -std=c11 -O2 -I (Join-Path $root 'bootstrap/karatc') $c -o $exe 2> "$c.ccerr" | Out-Null
+    $ccArgs = @('-std=c11', '-O2', '-I', (Join-Path $root 'bootstrap/karatc'), $c, '-o', $exe)
+    if ($case.libs) { $ccArgs += $case.libs }
+    & $cc @ccArgs 2> "$c.ccerr" | Out-Null
     $ccErr = (Get-Content "$c.ccerr" -ErrorAction SilentlyContinue | Select-Object -First 2) -join '; '
     Say ($LASTEXITCODE -eq 0 -and (Test-Path $exe)) "cc built the binary$(if ($ccErr) { " — $ccErr" })"
     if ($LASTEXITCODE -ne 0) { continue }

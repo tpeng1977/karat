@@ -944,7 +944,27 @@ fn cmd_native(paths: &[String], flags: &Flags) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        if text.contains("use ui") || text.contains("ui::") {
+        // The window host is refused by name — but by name *in the token stream*, not in the
+        // text: a comment that says `use ui::{…}` is documentation, and v0.43 shipped exactly
+        // that sentence in `bootstrap/karatc` and turned this check into a false refusal of the
+        // compiler the ladder builds.
+        let mut draws = false;
+        if let Ok(toks) = lex::lex(&text) {
+            for (i, t) in toks.iter().enumerate() {
+                if !t.is_id("ui") {
+                    continue;
+                }
+                let next = toks.get(i + 1);
+                let code = match next {
+                    Some(n) => n.is_p("::") || n.is_p(";"),
+                    None => false,
+                };
+                if code {
+                    draws = true;
+                }
+            }
+        }
+        if draws {
             eprintln!("error[E-0001]: direct backend: this crate draws with `ui`, which needs the window host");
             eprintln!("  help: `karat run {}` runs it a frame at a time (docs/12 § 4)", slash(dir));
             return ExitCode::from(3);

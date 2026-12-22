@@ -775,7 +775,21 @@ impl<'a> Gen<'a> {
                 }
             },
             Expr::Binary(op, a, b) => match op.as_str() {
-                "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" => Ok(Ty::Int),
+                // `+` on two strings is a concatenation (`01 § 5`), and a format slot decides how
+                // to print a value from this type alone: answering `Int` here printed the address
+                // of the new object (`122880000`) where the evaluator printed `karat`.
+                "+" => {
+                    let ta = self.ty_of(a).unwrap_or(Ty::Int);
+                    let tb = self.ty_of(b).unwrap_or(Ty::Int);
+                    if matches!(ta, Ty::Str) && matches!(tb, Ty::Str) {
+                        Ok(Ty::Str)
+                    } else if matches!(ta, Ty::Str) || matches!(tb, Ty::Str) {
+                        Err(Refused::new("an operation between a `str` and a number"))
+                    } else {
+                        Ok(Ty::Int)
+                    }
+                }
+                "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" => Ok(Ty::Int),
                 "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" => Ok(Ty::Bool),
                 other => {
                     let _ = (a, b);
@@ -1288,6 +1302,16 @@ impl<'a> Gen<'a> {
                     self.em.mov_ri32(RCX, 1);
                     self.em.xor_rr(RAX, RCX);
                     Ok(Ty::Bool)
+                }
+                "+" => {
+                    // Concatenation: a new object with the two lengths summed and both bodies
+                    // copied. This was the one operator `karatn` lowered and this backend refused,
+                    // which is why `karat native bootstrap/karatc` stopped building the compiler
+                    // once that compiler read a multi-file unit (`src = src + one`). Two engines
+                    // that both call themselves direct cannot disagree about `+` on text.
+                    self.used.str = true;
+                    self.call_rt("rt_cat");
+                    Ok(Ty::Str)
                 }
                 other => Err(Refused::new(format!("the operator `{other}` on `str`"))),
             };
@@ -2228,6 +2252,83 @@ impl<'a> Gen<'a> {
         self.em.ret();
         self.em.label(&differ);
         self.em.xor_rr(RAX, RAX);
+        self.em.ret();
+
+        // `rt_cat(rcx = a, rdx = b)` → a new string object: one length word, the two bodies in
+        // order, and a tail that is already zero because `VirtualAlloc` hands back zeroed pages.
+        // The only failure is a heap that will not grow, and it exits 1 rather than hand back
+        // half a string.
+        self.em.label("rt_cat");
+        self.em.push_rbp();
+        self.em.mov_rr(RBP, RSP);
+        self.em.align_stack();
+        self.em.sub_rsp();
+        let at = self.em.code.len() - 4;
+        self.em.code[at..at + 4].copy_from_slice(&64i32.to_le_bytes());
+        self.em.store(RCX, -8);
+        self.em.store(RDX, -16);
+        self.em.mov_r_indirect(R8, RCX); // len a
+        self.em.mov_r_indirect(R9, RDX); // len b
+        self.em.add_rr(R8, R9);
+        self.em.store(R8, -32); // total
+        // VirtualAlloc(NULL, total + 16, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)
+        self.em.xor_rr(RCX, RCX);
+        self.em.mov_rr(RDX, R8);
+        self.em.add_imm8(RDX, 16);
+        self.em.mov_ri64(R8, 0x3000);
+        self.em.mov_ri64(R9, 4);
+        self.em.call_import("VirtualAlloc");
+        self.em.test(RAX);
+        let cat_ok = self.next("cat_ok");
+        let cat_bad = self.next("cat_bad");
+        self.em.jcc(CC_NE, &cat_ok);
+        self.em.jmp(&cat_bad);
+        self.em.label(&cat_ok);
+        self.em.store(RAX, -40); // the object
+        self.em.load(RCX, -32);
+        self.em.mov_disp8_r(RAX, 0, RCX); // [obj] = total
+        // The body of `a`.
+        self.em.load(RCX, -8);
+        self.em.mov_r_indirect(R8, RCX);
+        self.em.lea_disp8(R10, RCX, 8);
+        self.em.load(R11, -40);
+        self.em.lea_disp8(R11, R11, 8);
+        self.em.xor_rr(R9, R9);
+        let cat_a = self.next("cat_a");
+        let cat_a_done = self.next("cat_a_done");
+        self.em.label(&cat_a);
+        self.em.cmp_rr(R9, R8);
+        self.em.jcc(CC_GE, &cat_a_done);
+        self.em.movzx_disp8(RAX, R10, 0);
+        self.em.mov_byte_indirect(R11, RAX);
+        self.em.add_imm8(R10, 1);
+        self.em.add_imm8(R11, 1);
+        self.em.add_imm8(R9, 1);
+        self.em.jmp(&cat_a);
+        self.em.label(&cat_a_done);
+        // The body of `b`, continuing where `a` stopped: `r11` is still the write cursor.
+        self.em.load(RCX, -16);
+        self.em.mov_r_indirect(R8, RCX);
+        self.em.lea_disp8(R10, RCX, 8);
+        self.em.xor_rr(R9, R9);
+        let cat_b = self.next("cat_b");
+        let cat_b_done = self.next("cat_b_done");
+        self.em.label(&cat_b);
+        self.em.cmp_rr(R9, R8);
+        self.em.jcc(CC_GE, &cat_b_done);
+        self.em.movzx_disp8(RAX, R10, 0);
+        self.em.mov_byte_indirect(R11, RAX);
+        self.em.add_imm8(R10, 1);
+        self.em.add_imm8(R11, 1);
+        self.em.add_imm8(R9, 1);
+        self.em.jmp(&cat_b);
+        self.em.label(&cat_b_done);
+        self.em.load(RAX, -40);
+        self.em.leave();
+        self.em.ret();
+        self.em.label(&cat_bad);
+        self.em.mov_ri32(RCX, 1);
+        self.em.call_import("ExitProcess");
         self.em.ret();
 
         if self.used.read {

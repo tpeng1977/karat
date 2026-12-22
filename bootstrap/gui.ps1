@@ -122,6 +122,46 @@ $p.WaitForExit()
 Say ($p.ExitCode -eq 0) "3 frames offscreen, exit 0"
 $checks += 1
 
+Write-Host "== 5. the same crate through the compiler written in Karat"
+# `bootstrap/karatc` is the compiler in Karat, and `12 § 8.24` teaches it the window host: the
+# five types, the four constructors, the canvas methods, `#define KRT_UI 1`, and the closure as a
+# `static void krt_draw_1`. The evidence is the frames `karat run` already drew in step 1.
+$karatc = Join-Path $root 'bootstrap/karatc/target/c/karatc.exe'
+if (-not (Test-Path $karatc)) {
+    Write-Host "  skip: no karatc — build bootstrap/karatc first"
+} else {
+    $c = Join-Path $work 'gui-demo.karatc.c'
+    $e = Join-Path $work 'gui-demo.karatc.exe'
+    $p = Start-Process -FilePath $karatc -ArgumentList @((Join-Path $root 'examples/gui-demo/src/main.krt')) `
+        -RedirectStandardOutput $c -RedirectStandardError (Join-Path $work 'karatc.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    $first = ''
+    if (Test-Path (Join-Path $work 'karatc.err')) {
+        $first = (Get-Content (Join-Path $work 'karatc.err') | Select-Object -First 1)
+    }
+    Say ($p.ExitCode -eq 0) "karatc accepted gui-demo$(if ($p.ExitCode -ne 0) { " — $first" })"
+    $checks += 1
+    & cc -std=c11 -O2 -I (Join-Path $root 'bootstrap/karatc') $c -o $e -lgdi32 -luser32 *> (Join-Path $work 'karatc.cc.log')
+    Say ($LASTEXITCODE -eq 0) "cc linked the C karatc wrote$(if ($LASTEXITCODE -ne 0) { ' — ' + ((Get-Content (Join-Path $work 'karatc.cc.log') | Select-Object -First 1)) })"
+    $checks += 1
+    $karatcShots = Join-Path $work 'karatc-shots'
+    $p = Start-Process -FilePath $e -ArgumentList @('--frames', '6', '--shot', $karatcShots, '--every', '2') `
+        -RedirectStandardOutput (Join-Path $work 'karatc.txt') -RedirectStandardError (Join-Path $work 'karatc-run.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    Say ($p.ExitCode -eq 0) "the karatc-built binary drew 6 frames and exited 0"
+    $checks += 1
+    $kPngs = @(Get-ChildItem $karatcShots -Filter 'frame_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+    $same = 0
+    if ($kPngs.Count -eq 3 -and $theirsPngs.Count -eq 3) {
+        for ($i = 0; $i -lt 3; $i++) {
+            if ($kPngs[$i].Name -ne $theirsPngs[$i].Name) { break }
+            if (Same-Bytes $kPngs[$i].FullName $theirsPngs[$i].FullName) { $same++ }
+        }
+    }
+    Say ($same -eq 3) "3/3 frames identical to the evaluator's — a Karat-written compiler drew them"
+    $checks += 1
+}
+
 Write-Host ""
 if ($bad -eq 0) {
     Write-Host "gui: $checks/$checks — a compiled binary and the evaluator drew the same bytes"

@@ -39,13 +39,14 @@ number is what a buyer acts on. That is what `karat trust` prints — how much o
 proved, how much is kept as a run-time check, and how much is assumed. The language is named
 after the reading, not the metal, which is why the receipt is the product.
 
-Status: **v0.42 is self-hosted — one C compile, no Rust after it, the compiler reproduces itself byte for byte — it compiles demos, and a compiled binary now opens a window: `examples/gui-demo` and `examples/raytracer` draw the same pixels from the binary and from `karat run`, byte for byte.** The ladder is a gate (`bootstrap/ladder.ps1`, 6/6) and the two Karat-written compilers each compile the other. Each compiles
+Status: **v0.43 is self-hosted — one C compile, no Rust after it, the compiler reproduces itself byte for byte — it compiles demos, a compiled binary opens a window, and the compiler written in Karat now compiles one: `examples/gui-demo` through `karatc` and `cc` draws the same three PNGs as `karat run`, byte for byte.** The ladder is a gate (`bootstrap/ladder.ps1`, 7/7) and the two Karat-written compilers each compile the other. Each compiles
 itself twice — through C, and straight to machine code — takes the source it compiles from a
 filename as well as from a pipe, writes the image it produced to a file it opens itself, and
 refuses an index off the end with the same sentence and the same status the evaluator uses — on a
 read as well as on a store. `karatc` reads `karatn`'s source and prints 163,148 bytes
-of C for it; `karatn` compiles `karatc` into 217,600
-bytes of machine code. **That C, compiled once by `cc`, is a `karatn` that produces the same
+of C for it; `karatn` compiles `karatc` into 246,784
+bytes of machine code, and so does `karat native` — 206,336 bytes from a Karat source with no C
+compiler anywhere in the chain. **That C, compiled once by `cc`, is a `karatn` that produces the same
 316,416-byte image as the native one** — so one C compile is
 enough to get from a Karat-written compiler to a self-reproducing Karat compiler, and the Rust
 backend is needed only for the first `karatc` (`tests/agree.ps1` and `bootstrap/ladder.ps1`). Between
@@ -65,13 +66,14 @@ executable**: the AST is lowered to readable C, and the system C compiler does t
 
 Self-hosting is done twice, and gated. `bootstrap/lexer`, written in Karat, is the front end
 in three stages, each diffed against the Rust side: the lexer (`bootstrap/diff.ps1`, **44 files,
-82,476 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **44 files, 633 items, 0
-mismatches**) and the statement grammar (`bootstrap/census.ps1`, **44 files, 450 functions, 7,238
+85,731 tokens, 0 mismatches**), the item grammar (`bootstrap/shape.ps1`, **44 files, 654 items, 0
+mismatches**) and the statement grammar (`bootstrap/census.ps1`, **44 files, 463 functions, 7,512
 statements, 0 mismatches**).
 
-`bootstrap/karatc` (3,316 lines of Karat) is the compiler itself: it reads a `.krt` file and
-prints C. `karat native` builds it (140,288 bytes, 89 functions) and `karatn` compiles it
-(217,600 bytes), so the C path is reachable without a C compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
+`bootstrap/karatc` (3,804 lines of Karat) is the compiler itself: it reads a `.krt` file — or a
+whole unit, dependencies first — and prints C. `karat native` builds it (206,336 bytes, 117
+functions) and `karatn` compiles it (246,784 bytes), so the C path is reachable without a C
+compiler having built the C compiler. `bootstrap/selfhost.ps1` is the gate that says so — stage 1 (built by the Rust backend)
 compiles the compiler into `stage1.c`, `cc` builds that into stage 2, stage 2 compiles the same
 source into `stage2.c`, and **the two are byte-identical**. Four test programs must print exactly
 what was written down for them before the tool ran. A compiler that reproduces itself and gets
@@ -122,7 +124,7 @@ with `+`, so `f("hi")` and `f("hi" + "!")` print the same thing in an image as i
 (`12 § 8.11`, `bootstrap/karatn.ps1` 52/52). The bug that paragraph used to describe — slot 1 of one
 function reading the kind of slot 1 of the function above it, so an array parameter was read one byte
 at a time as text — is closed by `sym_add` clearing the kind it hands out, and the compiler that
-compiles the compiler compiles `karatc` again: 217,600 B, and the same 2,044 B of C (`12 § 8.11`).
+compiles the compiler compiles `karatc` again: 246,784 B, and the same 2,044 B of C (`12 § 8.11`).
 `karat native` answers a different question: what does Karat compile to when nobody else is
 compiling? It emits x86-64 and writes the PE32+ image itself — no `cc`, no assembler, no linker,
 three kernel32 imports, a runtime made of instructions. `hello` is 3,584 bytes and takes 0.1 ms;
@@ -257,7 +259,7 @@ The two crates under `vendor/` that are **libraries** rather than declarations �
 `karat build` resolve by splicing sources (`04 § 3`, `09 § 10`). `vendor/core`, `net` and `ui`
 are still checked slices with no bodies.
 
-## What v0.42 does not do
+## What v0.43 does not do
 
 - No typecheck and no borrow check: `check` is structure. `karat build` is a **real** compiler
   to native code, but only over the subset in `docs/12 § 2` — tuples, generics, traits, `enum`
@@ -287,14 +289,16 @@ are still checked slices with no bodies.
   position, a repeated-vector literal — with a `file:line`.
 - The trust report is a measurement of source, not a theorem about a binary.
 - Karat compiles itself for the subset it is written in, and that is a smaller claim than "Karat
-  compiles Karat". `bootstrap/karatc` reads a `.krt` file and prints C, and `stage1.c` equals
-  `stage2.c` byte for byte; it also refuses `match`, closures, traits, generics, `enum` and the
-  `ui` module by name. Measured (`tests/agree.ps1`), it writes a unit for three of the fifteen
-  sources in this repository — its own, `bootstrap/karatn`'s, and `examples/index` — and refuses
-  the other twelve with a named error and exit 65. Those twelve are the eleven example crates that
-  use `::` paths, `&` parameters or `push`, plus `bootstrap/lexer`, which stops at the same `::`.
-  The examples run on the Rust backend, which is what `karat build` and `karat native` are.
-  `bootstrap/lexer` covers the front end up to statements.
+  compiles Karat". `bootstrap/karatc` reads a unit and prints C, and `stage1.c` equals
+  `stage2.c` byte for byte; it also refuses traits, generics, `enum`, `match`, a growable array
+  and a closure outside `on_draw` by name. Measured (`tests/agree.ps1`), it writes a unit for six
+  of the fifteen sources in this repository — its own, `bootstrap/karatn`'s, `bootstrap/lexer`'s,
+  `examples/index`, `examples/cli-demo` and `examples/gui-demo` (the window host, `12 § 8.24`) —
+  and refuses the other nine with a named error and exit 65. Those nine are the example crates that
+  reach a crate `09 § 10` declares and does not implement, a `&` parameter in a shape the subset
+  has no rule for, or `push` in a place it cannot prove. The examples run on the Rust backend,
+  which is what `karat build` and `karat native` are, and `karatc`'s C runs through `cc` and draws
+  the same pixels.
   `12 § 7`–`§ 7.3` are the honest scoreboard, and `§ 8.8` is the list of gaps.
 
 Read `docs/00-task.md` for the milestones that turn each of those into a `yes`, and

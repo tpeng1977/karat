@@ -1,0 +1,41 @@
+//! `+` on two strings, which the interpreter, the `c` backend and now the direct backend all
+//! lower as one concatenation.
+//!
+//! This fixture exists because the two direct paths disagreed about it: `karatn` had built the
+//! sum since v0.36, and `karat native` answered `the operator `+` on `str``, which is how a
+//! 3,804-line compiler written in Karat quietly stopped being buildable by the Rust direct
+//! backend the day it learned to read a multi-file unit (`src = src + one`). The expected output
+//! below was written down from the language before either engine ran (`12 § 8.9`).
+//!
+//! The edges that matter are the two empty strings, a chain of three, the length of the result
+//! (a concatenation returns a new object whose length word must be the sum, not either half),
+//! and a string grown 40 times in a loop, which is the shape the compiler's own reader has.
+
+fn main() {
+    let a = "ka";
+    let b = "rat";
+    println!("{}", a + b);
+    println!("{}", a + ":" + b);
+    println!("[{}]", "" + "");
+    let s = a + b;
+    println!("{} {}", s, s == "karat");
+
+    let mut acc = "";
+    let mut i = 0;
+    while i < 5 {
+        acc = acc + "x";
+        i += 1;
+    }
+    println!("{} {}", acc, len(acc));
+
+    let mut big = "";
+    let mut k = 0;
+    while k < 40 {
+        big = big + "0123456789";
+        k += 1;
+    }
+    println!("{}", len(big));
+
+    let e = "";
+    println!("{} {}", len(a + e), len(e + b));
+}

@@ -31,7 +31,8 @@ const FN: i64 = 4368;         // function table, five words each: name, return t
 const CN: i64 = 5648;         // const table
 const FT: i64 = 6240;         // first line of each input file, one word per file
 const NFILES: i64 = 16;       // how many files one unit may hold
-const NS: i64 = 6256;         // words in S
+const CLS: i64 = 6256;        // closure table, three words each: the `{` token, param, type
+const NS: i64 = 6400;         // words in S
 const S_SPECW: i64 = 17;      // the width a format slot asked for (`12 § 8.18`)
 const S_SPECA: i64 = 18;      // its alignment
 const S_SPECP: i64 = 19;      // its precision, -1 for none
@@ -64,6 +65,9 @@ const ND_FLIST: i64 = 16;
 const ND_IF: i64 = 17;
 const ND_MATCH: i64 = 18;
 const ND_ARM: i64 = 19;
+// `|canvas: &mut Canvas| { .. }` — `a` is unused, `b` is the `{` token, `c` is the number the
+// emitted function carries (`krt_draw_<c>`) (`12 § 8.24`).
+const ND_CLOSURE: i64 = 20;
 
 // types
 const TY_I64: i64 = 1;
@@ -77,6 +81,16 @@ const TY_UNK: i64 = 6;
 // It sits below TY_STRUCT and TY_ARR so that the `>=` tests keep meaning
 // "aggregate of known layout".
 const TY_BYTES: i64 = 7;
+// The window host's five names, which `vendor/ui` declares and no crate defines: `Color` and
+// `Rect` are value structs in the runtime, `Canvas` and `App` are handles (already an address,
+// so `&mut Canvas` must not become `krt_canvas**`), and `Exit` is a process status. They sit
+// below `TY_STRUCT` because they are not in the source's struct table: the runtime names them,
+// not the unit (`12 § 8.23`, `12 § 8.24`).
+const TY_COLOR: i64 = 8;
+const TY_RECT: i64 = 9;
+const TY_CANVAS: i64 = 10;
+const TY_APP: i64 = 11;
+const TY_EXIT: i64 = 12;
 const TY_STRUCT: i64 = 1000;
 const TY_ARR: i64 = 2000;
 // `&T` and `&mut T` are one type here: a pointer in C, and the difference between them is a
@@ -104,6 +118,10 @@ const S_UID: i64 = 14;
 // path dependencies its manifest names — and the last free slot in the counter block is
 // exactly what the diagnostics need to say which of them a line came from.
 const S_NFILE: i64 = 15;
+// A closure is a `static` function in this backend, because C has no closures and the runtime's
+// `on_draw` takes a function pointer. The count and the table are a pass of their own: the
+// declaration has to be in front of every body that names it (`12 § 8.24`).
+const S_NCLS: i64 = 20;
 
 // ---- bytes -----------------------------------------------------------------------------
 
@@ -622,11 +640,14 @@ fn ty_narrow(src: str, T: [i64], S: [i64], tok: i64, ty: i64) {
 fn ty_c(src: str, S: [i64], ty: i64) {
     if ty >= TY_REF {
         // `&T` is `T*`. A reference to a reference has no writer in this language, so one
-        // `*` per level is all this needs to say.
+        // `*` per level is all this needs to say. A handle is the exception: `Canvas` is
+        // already a `krt_canvas*`, so `&mut Canvas` is the same pointer and not one more
+        // (`12 § 8.23`).
         ty_c(src, S, ty - TY_REF);
-         print!("*");
-    } else if ty == TY_I64 {
-         print!("int64_t");
+        if ty - TY_REF != TY_CANVAS && ty - TY_REF != TY_APP {
+             print!("*");
+        }
+    } else if ty == TY_I64 || ty == TY_EXIT {         print!("int64_t");
     } else if ty == TY_F64 {
          print!("double");
     } else if ty == TY_BOOL {
@@ -637,6 +658,14 @@ fn ty_c(src: str, S: [i64], ty: i64) {
          print!("void");
     } else if ty == TY_BYTES {
          print!("krt_bytes");
+    } else if ty == TY_COLOR {
+         print!("krt_color");
+    } else if ty == TY_RECT {
+         print!("krt_rect");
+    } else if ty == TY_CANVAS {
+         print!("krt_canvas*");
+    } else if ty == TY_APP {
+         print!("krt_app*");
     } else if ty >= TY_ARR {
          print!("krt_arr");
     } else if ty >= TY_STRUCT {
@@ -649,7 +678,8 @@ fn ty_c(src: str, S: [i64], ty: i64) {
     }
 }
 
-fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {    if is_pat(src, T, S, "&") {
+fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {
+    if is_pat(src, T, S, "&") {
         // `&T`, `&mut T`, `&'a T` — the mutability is the checker's business and the
         // lifetime is erased here, so all three are `TY_REF` over the same inner type.
         adv(S);
@@ -706,7 +736,34 @@ fn parse_ty(src: str, T: [i64], S: [i64]) -> i64 {    if is_pat(src, T, S, "&") 
     if eq_range(src, from, to, "bytes") {
         return TY_BYTES;
     }
+    // The window host's names, which no `struct` item in the unit declares: `use ui::{…}` is
+    // a line this compiler skips, so these five are known by the runtime, not by the source.
+    let nat = native_named(src, from, to);
+    if nat != TY_UNK {
+        return nat;
+    }
     struct_index(src, S, substr(src, from, to))
+}
+
+/// The five names the window host owns (`12 § 8.24`). A type the source does not declare and
+/// the runtime does: `Color`, `Rect`, `Canvas`, `App`, `Exit`.
+fn native_named(src: str, from: i64, to: i64) -> i64 {
+    if eq_range(src, from, to, "Color") {
+        return TY_COLOR;
+    }
+    if eq_range(src, from, to, "Rect") {
+        return TY_RECT;
+    }
+    if eq_range(src, from, to, "Canvas") {
+        return TY_CANVAS;
+    }
+    if eq_range(src, from, to, "App") {
+        return TY_APP;
+    }
+    if eq_range(src, from, to, "Exit") {
+        return TY_EXIT;
+    }
+    TY_UNK
 }
 
 // ---- symbols and tables ----------------------------------------------------------------
@@ -825,6 +882,40 @@ fn const_ty_of(src: str, T: [i64], S: [i64]) -> i64 {
     TY_I64
 }
 
+/// `const BG_TOP: Color = Color::rgb(19, 26, 43);` — a constant whose value is a runtime
+/// struct is a compound literal in C, and its three numbers are tokens, not a tree, because a
+/// `const` never became an expression here (`12 § 8.24`).
+fn emit_native_const(src: str, T: [i64], S: [i64], ty: i64) {
+    adv(S);
+    // `Color :: rgb` — the path, then the parenthesis
+    adv(S);
+    adv(S);
+    adv(S);
+    expect_p(src, T, S, "(");
+    if ty == TY_RECT {
+         print!("((krt_rect)"); print_char(123);
+    } else {
+         print!("((krt_color)"); print_char(123);
+    }
+    let mut first = true;
+    while !is_pat(src, T, S, ")") && peek_k(T, S) != K_EOF
+        invariant { 0 <= S[S_TOK] }
+        decreases { 262144 - S[S_TOK] }
+    {
+        let i = S[S_TOK];
+        if tk_k(T, i) == K_INT || tk_k(T, i) == K_FLOAT {
+            if !first {
+                 print!(", ");
+            }
+            print_num(src, T, i);
+            first = false;
+        }
+        adv(S);
+    }
+    expect_p(src, T, S, ")");
+     print_char(125); print!(")");
+}
+
 fn emit_const_tail(src: str, T: [i64], S: [i64]) {
     // the cursor sits on `=`
     adv(S);
@@ -892,7 +983,13 @@ fn pass_decls(src: str, T: [i64], S: [i64]) {
              print!(" C_");
              print!("{}", tk_text(src, T, name));
              print!(" = ");
-            emit_const_tail(src, T, S);
+            if ty == TY_COLOR || ty == TY_RECT {
+                emit_native_const(src, T, S, ty);
+                 print_char(59);
+                expect_p(src, T, S, ";");
+            } else {
+                emit_const_tail(src, T, S);
+            }
         } else if is_id(src, T, S, "struct") {
             adv(S);
             let name = expect_id(src, T, S);
@@ -1007,10 +1104,33 @@ fn scan_head(src: str, T: [i64], S: [i64]) {
 }
 
 /// `(<params>)` with `self` first when the function is a method.
+/// Does this parameter list start with a receiver — `self`, `&self`, `&mut self`,
+/// `self: &T`? Read from the tokens, because it decides the C signature (`12 § 8.24`).
+fn takes_self(src: str, T: [i64], S: [i64]) -> bool {
+    let i = S[S_TOK];
+    if tk_k(T, i) == K_ID && eq_range(src, tk_s(T, i), tk_e(T, i), "self") {
+        return true;
+    }
+    if tk_k(T, i) == K_P && eq_range(src, tk_s(T, i), tk_e(T, i), "&") {
+        let mut j = i + 1;
+        if tk_k(T, j) == K_ID && eq_range(src, tk_s(T, j), tk_e(T, j), "mut") {
+            j += 1;
+        }
+        if tk_k(T, j) == K_ID && eq_range(src, tk_s(T, j), tk_e(T, j), "self") {
+            return true;
+        }
+    }
+    false
+}
+
 fn print_params(src: str, T: [i64], S: [i64], owner: i64, decl: i64) {
     expect_p(src, T, S, "(");
     let mut first = true;
-    if owner >= 0 {
+    // A function written in an `impl` is a method only if it declares a receiver. `fn new()` is
+    // a static: its first C parameter is its first written parameter, and the call site passes
+    // nothing in front. Printing `self` for it made `Stats::new()` a call with one argument too
+    // few — the `0` that used to be there was the argument-list bug cancelling out (`12 § 8.24`).
+    if owner >= 0 && takes_self(src, T, S) {
          print!("struct S_");
          print!("{}", substr(src, S[SF + owner * 4], S[SF + owner * 4 + 1]));
          print!("* self");
@@ -1083,6 +1203,83 @@ fn print_mangled_name(src: str, T: [i64], S: [i64], owner: i64, name: i64, file:
      print!("{}", tk_text(src, T, name));
 }
 
+// ---- pass 0: closures ----------------------------------------------------------------
+
+/// `|canvas: &mut Canvas| { .. }` is a function in C, so its name has to exist before any body
+/// that mentions it — which means it is found before the prototypes are printed, by reading the
+/// tokens rather than the tree (`12 § 8.24`). A closure is recognised by its parameter list: a
+/// `|`, an identifier, a `:`. Nothing else in this language writes those three in a row.
+fn scan_closures(src: str, T: [i64], S: [i64]) {
+    let n = S[S_NTOK];
+    let i = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        if tk_k(T, i) == K_P && eq_range(src, tk_s(T, i), tk_e(T, i), "|")
+            && i + 2 < n && tk_k(T, i + 1) == K_ID && tk_k(T, i + 2) == K_P
+            && eq_range(src, tk_s(T, i + 2), tk_e(T, i + 2), ":")
+        {
+            let mut j = i + 1;
+            while j < n && !(tk_k(T, j) == K_P && eq_range(src, tk_s(T, j), tk_e(T, j), "|"))
+                invariant { 0 <= j && j <= n }
+                decreases { n - j }
+            {
+                j += 1;
+            }
+            j += 1;
+            if j < n && eq_range(src, tk_s(T, j), tk_e(T, j), "{") {
+                let ci = S[S_NCLS];
+                S[S_NCLS] = ci + 1;
+                S[CLS + ci * 3] = j;
+                S[CLS + ci * 3 + 1] = i + 1;
+                // The one closure this language writes is the frame callback, and its parameter
+                // is the canvas: `on_draw` is the only call that takes one (`09 § 10`).
+                S[CLS + ci * 3 + 2] = TY_CANVAS;
+                i = j;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Which closure the `{` at `at` starts, as a `CLS` index, or -1.
+fn cls_find(S: [i64], at: i64) -> i64 {
+    let n = S[S_NCLS];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        if S[CLS + k * 3] == at {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+/// Does this unit name a value the window host owns? `#define KRT_UI 1` goes in front of the
+/// runtime include when it does, and the runtime is inert when it does not (`12 § 8.23`).
+fn uses_ui(src: str, T: [i64], S: [i64]) -> bool {
+    let n = S[S_NTOK];
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        if tk_k(T, i) == K_ID
+            && (eq_range(src, tk_s(T, i), tk_e(T, i), "Canvas")
+                || eq_range(src, tk_s(T, i), tk_e(T, i), "App")
+                || eq_range(src, tk_s(T, i), tk_e(T, i), "Color"))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 // ---- pass 1: prototypes ----------------------------------------------------------------
 
 fn pass_protos(src: str, T: [i64], S: [i64]) {
@@ -1147,6 +1344,23 @@ fn pass_protos(src: str, T: [i64], S: [i64]) {
         } else {
             adv(S);
         }
+    }
+    // The closures the pre-scan found, as forward declarations. They are `static` like every
+    // other function this file emits, and the runtime's `on_draw` is the only thing that takes
+    // their address.
+    let nc = S[S_NCLS];
+    let ci = 0;
+    while ci < nc
+        invariant { 0 <= ci && ci <= nc }
+        decreases { nc - ci }
+    {
+        nl(S);
+         print!("static void krt_draw_");
+         print!("{}", ci + 1);
+         print!("(krt_canvas* ");
+         print!("{}", tk_text(src, T, S[CLS + ci * 3 + 1]));
+         print!(");");
+        ci += 1;
     }
 }
 
@@ -1314,6 +1528,26 @@ fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
         }
         return node(N, S, ND_MATCH, scrut, head, 0);
     }
+    // `|canvas: &mut Canvas| { .. }` in value position: the body is skipped here and emitted
+    // as a `static` function after every function of the unit, because C has no nested
+    // functions and the runtime's `on_draw` wants an address (`12 § 8.24`).
+    if is_pat(src, T, S, "|") {
+        adv(S);
+        let p = expect_id(src, T, S);
+        if eat_p(src, T, S, ":") {
+            parse_ty(src, T, S);
+        }
+        expect_p(src, T, S, "|");
+        let at = S[S_TOK];
+        let ci = cls_find(S, at);
+        if ci < 0 {
+            fail(src, T, S, "a closure that the scan for closures did not see");
+        }
+        if is_pat(src, T, S, "{") {
+            skip_block(src, T, S);
+        }
+        return node(N, S, ND_CLOSURE, p, at, ci + 1);
+    }
     if k == K_INT {
         adv(S);
         return node(N, S, ND_INT, i, 0, 0);
@@ -1370,6 +1604,7 @@ fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
         let sx = tk_s(T, i);
         let ex = tk_e(T, i);
         let sty = struct_index(src, S, substr(src, sx, ex));
+        let nat = native_named(src, sx, ex);
         adv(S);
         // `Type::name(...)`: a function written on a type, called without a receiver. The
         // two names go into `a` and the type they belong to into `c` — `c == -1` when the
@@ -1380,10 +1615,17 @@ fn primary(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) -> i64 {
             if is_pat(src, T, S, "(") {
                 adv(S);
                 let args = call_args(N, src, T, S, A, m);
-                if sty == TY_UNK {
-                    return node(N, S, ND_CALL, m, args, -1);
+                // A constructor on a name the runtime owns — `Color::rgb`, `Rect::new`,
+                // `App::new`, `Exit::Close` — carries its type in `c` as `-(100 + ty)`, so the
+                // emitter can tell it from a static call on a struct this unit declared
+                // (`c > 0`) and from a path it cannot resolve (`c == -1`).
+                if nat != TY_UNK {
+                    return node(N, S, ND_CALL, m, nd_b(N, args), 0 - (100 + nat));
                 }
-                return node(N, S, ND_CALL, m, args, sty - TY_STRUCT + 1);
+                if sty == TY_UNK {
+                    return node(N, S, ND_CALL, m, nd_b(N, args), -1);
+                }
+                return node(N, S, ND_CALL, m, nd_b(N, args), sty - TY_STRUCT + 1);
             }
             return node(N, S, ND_CALL, m, 0, -1);
         }
@@ -1502,6 +1744,69 @@ fn call_args(N: [i64], src: str, T: [i64], S: [i64], A: [i64], name: i64) -> i64
 
 // ---- types of expressions --------------------------------------------------------------
 
+/// The type a method on a runtime-owned value answers (`12 § 8.24`). `TY_UNK` means "not one of
+/// these", and the caller falls through to the methods the source declares.
+fn native_method_ty(src: str, rt: i64, ms: i64, me: i64) -> i64 {
+    let own = rt;
+    if rt >= TY_REF {
+        own = rt - TY_REF;
+    }
+    if own == TY_CANVAS {
+        if eq_range(src, ms, me, "width") || eq_range(src, ms, me, "height")
+            || eq_range(src, ms, me, "frame")
+        {
+            return TY_I64;
+        }
+        if eq_range(src, ms, me, "fps") {
+            return TY_F64;
+        }
+        if eq_range(src, ms, me, "bounds") {
+            return TY_RECT;
+        }
+        if eq_range(src, ms, me, "fill") || eq_range(src, ms, me, "clear")
+            || eq_range(src, ms, me, "fill_rect") || eq_range(src, ms, me, "vgrad")
+            || eq_range(src, ms, me, "round_rect") || eq_range(src, ms, me, "circle")
+            || eq_range(src, ms, me, "ring") || eq_range(src, ms, me, "line")
+            || eq_range(src, ms, me, "text") || eq_range(src, ms, me, "text_centered")
+            || eq_range(src, ms, me, "text_at")
+        {
+            return TY_UNIT;
+        }
+    }
+    if own == TY_APP {
+        if eq_range(src, ms, me, "title") {
+            return TY_STR;
+        }
+        if eq_range(src, ms, me, "size") {
+            return TY_UNK;
+        }
+        if eq_range(src, ms, me, "on_draw") {
+            return TY_UNIT;
+        }
+        if eq_range(src, ms, me, "run") {
+            return TY_EXIT;
+        }
+    }
+    TY_UNK
+}
+
+/// The type `Type::name(..)` answers, for a name the runtime owns (`12 § 8.24`).
+fn native_static_ty(src: str, ty: i64, s: i64, e: i64) -> i64 {
+    if ty == TY_COLOR && eq_range(src, s, e, "rgb") {
+        return TY_COLOR;
+    }
+    if ty == TY_RECT && eq_range(src, s, e, "new") {
+        return TY_RECT;
+    }
+    if ty == TY_APP && eq_range(src, s, e, "new") {
+        return TY_APP;
+    }
+    if ty == TY_EXIT && eq_range(src, s, e, "Close") {
+        return TY_EXIT;
+    }
+    TY_UNK
+}
+
 fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
     let k = nd_k(N, n);
     if k == ND_INT {
@@ -1535,6 +1840,15 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
     if k == ND_FIELD {
         let ft = nd_b(N, n);
         let st = ty_of(N, src, T, S, nd_a(N, n));
+        let mut own = st;
+        if st >= TY_REF {
+            own = st - TY_REF;
+        }
+        // `Rect`'s four words are the runtime's, not this unit's, so no field table has them
+        // (`12 § 8.24`).
+        if own == TY_RECT {
+            return TY_I64;
+        }
         if is_struct(st) {
             let fi = field_index(src, S, st, tk_text(src, T, ft));
             if fi >= 0 {
@@ -1603,6 +1917,12 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         let rt = ty_of(N, src, T, S, nd_b(N, n));
         let ms = tk_s(T, m);
         let me = tk_e(T, m);
+        // A method on a handle or a value the runtime owns: the answer's type is the runtime's,
+        // and no table in the unit can say so (`12 § 8.24`).
+        let nrt = native_method_ty(src, rt, ms, me);
+        if nrt != TY_UNK {
+            return nrt;
+        }
         if eq_range(src, ms, me, "len") || eq_range(src, ms, me, "parse") {
             return TY_I64;
         }
@@ -1692,8 +2012,12 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         }
         // `Vec3::zero()` carries the type it was written on in `c`, because the same name can
         // be a method of two structs. `c == 0` is a plain call, `c == -1` is a path this
-        // compiler could not resolve to a type it knows (`12 § 8.15`).
+        // compiler could not resolve to a type it knows (`12 § 8.15`), and `c <= -100` is a
+        // constructor on a name the runtime owns (`12 § 8.24`).
         let owner = nd_c(N, n);
+        if owner <= -100 {
+            return native_static_ty(src, 0 - owner - 100, s, e);
+        }
         if owner > 0 {
             let fi = fn_index_owned(src, S, substr(src, s, e), owner - 1);
             if fi >= 0 {
@@ -1808,6 +2132,18 @@ fn emit_list(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64) {
     let next = nd_b(N, head);
     emit_list(N, src, T, S, A, next);
     if next != 0 {
+         print!(", ");
+    }
+    emit(N, src, T, S, A, nd_a(N, head));
+}
+
+fn emit_list_k(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64, k: i64) {
+    if head == 0 || k <= 0 {
+        return;
+    }
+    let next = nd_b(N, head);
+    emit_list_k(N, src, T, S, A, next, k - 1);
+    if k > 1 {
          print!(", ");
     }
     emit(N, src, T, S, A, nd_a(N, head));
@@ -2226,6 +2562,10 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     let owner = nd_c(N, n);
+    if owner <= -100 {
+        emit_native_new(N, src, T, S, A, head, 0 - owner - 100, s, e);
+        return;
+    }
     if owner > 0 {
         // A static call: no receiver, and the name is the type's.
          print!("m_S_");
@@ -2262,6 +2602,116 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     }
      print!("(");
     emit_list(N, src, T, S, A, head);
+     print!(")");
+}
+
+/// `Color::rgb(19, 26, 43)` and its three siblings — the constructors a `const` in a demo is
+/// written with, lowered to a compound literal and a runtime call (`12 § 8.24`). They arrive as
+/// `ND_CALL` nodes whose `c` is `-(100 + ty)`, so the type is already known here.
+fn emit_native_new(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64, ty: i64,
+                   s: i64, e: i64) {
+    if ty == TY_COLOR && eq_range(src, s, e, "rgb") {
+         print!("((krt_color)"); print_char(123);
+        emit_list(N, src, T, S, A, head);
+         print_char(125); print!(")");
+        return;
+    }
+    if ty == TY_RECT && eq_range(src, s, e, "new") {
+         print!("((krt_rect)"); print_char(123);
+        emit_list(N, src, T, S, A, head);
+         print_char(125); print!(")");
+        return;
+    }
+    if ty == TY_RECT && eq_range(src, s, e, "zero") {
+         print!("((krt_rect)"); print_char(123); print!("0, 0, 0, 0"); print_char(125); print!(")");
+        return;
+    }
+    if ty == TY_APP && eq_range(src, s, e, "new") {
+         print!("krt_app_new(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if ty == TY_EXIT && eq_range(src, s, e, "Close") {
+         print!("0");
+        return;
+    }
+    if ty == TY_EXIT && eq_range(src, s, e, "Restart") {
+         print!("2");
+        return;
+    }
+    fail(src, T, S, "a constructor this compiler does not lower");
+     print!("0");
+}
+
+/// The canvas and the app: names the runtime owns, lowered to `krt_canvas_*` and `krt_app_*`
+/// (`12 § 8.24`). The receiver comes first, exactly as the runtime's signatures take it, and
+/// `line` fills in its width of 1 the way the evaluator does.
+fn emit_native_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], recv: i64, args: i64,
+                      rt: i64, s: i64, e: i64) {
+    let mut own = rt;
+    if rt >= TY_REF {
+        own = rt - TY_REF;
+    }
+    if own == TY_APP {
+        if eq_range(src, s, e, "title") {
+             print!("((");
+            emit(N, src, T, S, A, recv);
+             print!(")->title)");
+            return;
+        }
+        if eq_range(src, s, e, "on_draw") {
+            emit_on_draw(N, src, T, S, A, recv, args);
+            return;
+        }
+        if eq_range(src, s, e, "run") {
+             print!("krt_app_run(");
+            emit(N, src, T, S, A, recv);
+             print!(")");
+            return;
+        }
+        fail(src, T, S, "`App` has no method this compiler lowers");
+         print!("0");
+        return;
+    }
+     print!("krt_canvas_");
+    if eq_range(src, s, e, "clear") {
+         print!("fill");
+    } else {
+         print!("{}", substr(src, s, e));
+    }
+     print!("(");
+    emit(N, src, T, S, A, recv);
+    if args != 0 {
+         print!(", ");
+        // `line(x1, y1, x2, y2, colour)` — five arguments mean the default width, and the
+        // runtime's sixth word is 1 (`12 § 8.23`).
+        if eq_range(src, s, e, "line") && count_list(N, args) == 5 {
+            emit_list_k(N, src, T, S, A, args, 5);
+             print!(", 1");
+        } else {
+            emit_list(N, src, T, S, A, args);
+        }
+    }
+     print!(")");
+}
+
+/// `app.on_draw(|canvas: &mut Canvas| { .. })`. The closure became a `static void krt_draw_N`
+/// in the pass that scanned for it, so the call site is one function pointer (`12 § 8.24`).
+fn emit_on_draw(N: [i64], src: str, T: [i64], S: [i64], A: [i64], recv: i64, args: i64) {
+    let mut a0 = 0;
+    if args != 0 {
+        a0 = nd_a(N, args);
+    }
+    if a0 == 0 || nd_k(N, a0) != ND_CLOSURE {
+        fail(src, T, S, "`on_draw` needs a closure this compiler can name");
+         print!("0");
+        return;
+    }
+     print!("krt_app_on_draw(");
+    emit(N, src, T, S, A, recv);
+     print!(", krt_draw_");
+     print!("{}", nd_c(N, a0));
      print!(")");
 }
 
@@ -2302,6 +2752,11 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
             emit_list(N, src, T, S, A, args);
         }
          print!(")");
+        return;
+    }
+    let nat = native_method_ty(src, rt, s, e);
+    if nat != TY_UNK {
+        emit_native_method(N, src, T, S, A, recv, args, rt, s, e);
         return;
     }
     if eq_range(src, s, e, "to_string") {
@@ -3225,16 +3680,49 @@ fn pass_bodies(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     }
 }
 
+/// The closure bodies, after every function of the unit: a `static void krt_draw_N` per
+/// `|canvas: &mut Canvas| { .. }`, emitted from the token the pre-scan recorded (`12 § 8.24`).
+fn emit_closures(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
+    let n = S[S_NCLS];
+    let i = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        nl(S);
+         print!("static void krt_draw_");
+         print!("{}", i + 1);
+         print!("(krt_canvas* ");
+         print!("{}", tk_text(src, T, S[CLS + i * 3 + 1]));
+         print!(")");
+        S[SYM] = 0;
+        declare(src, T, S, S[CLS + i * 3 + 1], S[CLS + i * 3 + 2]);
+        S[S_TOK] = S[CLS + i * 3];
+        S[S_RET] = TY_UNIT;
+        S[S_IMPL] = -1;
+        block(N, src, T, S, A);
+        i += 1;
+    }
+}
+
 // ---- main ------------------------------------------------------------------------------
 
 fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
      print!("/* generated by karatc — the Karat compiler, written in Karat */");
+    // The window host lives behind `KRT_UI`, and a unit that names a canvas or an app needs it
+    // on: the same header is what `karat build` compiles against (`12 § 8.23`).
+    if uses_ui(src, T, S) {
+         print!("\n#define KRT_UI 1");
+    }
      print!("\n#include \"krt_runtime.h\"\n");
     pass_decls(src, T, S);
+    scan_closures(src, T, S);
     S[S_TOK] = 0;
     pass_protos(src, T, S);
     S[S_TOK] = 0;
     pass_bodies(src, T, S, N, A);
+    S[S_TOK] = 0;
+    emit_closures(N, src, T, S, A);
     // A compiler that prints `3 error(s)` and exits 0 tells `make` it succeeded and hands it a
     // `.c` with holes in it. The holes are real: `karatc` writes `(void)();` where it could not
     // lower a statement, which compiles and does nothing (`00 § Open`). So a partial unit is not

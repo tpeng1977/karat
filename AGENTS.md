@@ -73,7 +73,9 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (3,316 lines)
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (3,804 lines);
+                       since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
+                       closure, so a crate that draws compiles here too (`12 § 8.24`)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (937 lines)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
@@ -167,7 +169,7 @@ cargo run --release -- build --emit-runtime ../../bootstrap/karatc/krt_runtime.h
 
 # the direct backend (docs/12 § 8.9): bytes, no C — and the three-way gate
 cargo run --release -- native ../../tests/native/n10-primes --run
-pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 23 fixtures
+pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 24 fixtures
 
 # audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
 pwsh ../../tests/proofs.ps1 -Fuzz 60
@@ -224,11 +226,15 @@ source, with `cc` reproducing that C through the build — because it is the onl
 reaches machine code *without* a C compiler,
 that the fixpoint is a property of the language and not of one backend (a text-mode `stdout` wrote
 every `0x0A` byte as `0x0D 0x0A` and nothing else noticed), and that the language it accepts is the
-language it is written in (`docs/12 § 8.11`). And `bootstrap/ladder.ps1` must report 6/6, because it is the only gate that never goes through the Rust
+language it is written in (`docs/12 § 8.11`). And `bootstrap/ladder.ps1` must report 7/7, because it is the only gate that never goes through the Rust
 backend except at rung 0: `karat build karatc`, then `karatc` writes the C for `karatn`, then one
 `cc -O2`, and after that line nothing but Karat compilers — a `karatn` that writes its own image, a
 compiler that writes the same image, the compiler as machine code, and R60-01 recorded as a known
-defect with its measured shape.
+defect with its measured shape — and, before the `cc`, the one rung that is Rust's *direct* backend
+instead of Rust's C backend: `karat native bootstrap/karatc` must build the same compiler as
+machine code with no C anywhere, and that compiler must write the same C for `karatn` as the
+C-route one does (`docs/12 § 8.24`). That rung is how a false `ui` refusal and a missing `+` on
+`str` were found in the same delivery.
 
 `bootstrap/subset.ps1` must report every crate it lists compiled by `karatc`, linked by `cc`, run, and
 printing what `karat run` prints once the wall-clock numbers are masked, and every crate it does
@@ -721,3 +727,37 @@ compiler's own first line for each instead of paraphrasing it.
 the canvas methods, the closure-to-function-pointer rule and the PNG writer are C text in it),
 `native.rs` 3,210, `interp.rs` 1,605, `main.rs` 1,332, `parse.rs` 1,179, `scan.rs` 565,
 `manifest.rs` 394, `report.rs` 228, `lex.rs` 262, `png.rs` 92.
+
+## Baseline, measured 2026-12-22, after the compiler written in Karat learned to draw
+
+`examples/gui-demo` compiles through `bootstrap/karatc` now: 6,062 B of C, one `cc`, and three
+`frame_*.png` at 1,170,653 bytes each, identical to the evaluator's. `bootstrap/gui.ps1` is the
+gate (14/14) and three of its fourteen checks are a Karat-built compiler's frames (`12 § 8.24`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff`/`shape`/`census` **44 files / 85,731 tokens / 654 items / 463 functions / 7,512 statements /
+0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` **19 checks / 0 failures — 6 crates inside
+`karatc`'s subset (its own source, `karatn`, `lexer`, `index`, `cli-demo`, `gui-demo`), 9 refused by
+name, 0 known defects**; `tests/native.ps1` **24/24** over 319,488 B of image; `tests/proofs.ps1
+-Fuzz 30` **10 crates / 112 comparisons / 0 failures**; `bootstrap/subset.ps1` **3/3 by `karatc`,
+5/5 by `karat build`, 4 refused**; `tests/bench.ps1` inside every ceiling.
+
+`bootstrap/selfhost.ps1` the C fixpoint at **133,591 B** (`stage2.c == stage1.c`, FNV-1a
+`5949FDF6E9D6DC07`), stage 2 334,888 B, 4/4. `bootstrap/karatn.ps1` **52/52**. `bootstrap/ladder.ps1`
+**7/7**: `karat build karatc` 396,487 B → 163,148 B of C for `karatn` → one `cc -O2` → 345,599 B →
+a 316,416 B image → the same 316,416 B from the compiler that image is → `karatc` as machine code
+at **246,784 B** → the same 163,148 B of C out of it; and the new rung 0b, `karat native
+bootstrap/karatc`, **206,336 B of machine code, 117 functions**, writing the same 163,148 B of C.
+
+Three defects in the way of that rung, all of them found by it and none of them new:
+`karat native` refused any crate whose *text* said `use ui` or `ui::`, including this delivery's own
+comment about the module (`main.rs` now tests the token stream); `karat native` had no `+` on `str`
+while `karatn` had lowered it since v0.36, so the compiler that has read a unit since v0.41 could
+not be built by it (`rt_cat`, `native.rs`, fixture `tests/native/n24-cat`); and `ty_of`'s `+` arm
+answered `Int` for two strings, which printed a new object's *address* where the evaluator printed
+`karat`.
+
+`tools/karat` is **15,215 lines / 11 files / 0 dependencies**: `cgen.rs` 5,552, `native.rs` 3,311,
+`interp.rs` 1,605, `main.rs` 1,352, `parse.rs` 1,179, `ui.rs` 675, `scan.rs` 565, `manifest.rs` 394,
+`lex.rs` 262, `report.rs` 228, `png.rs` 92. `bootstrap/karatc` is **3,804 lines / 117 functions /
+62 goals**; `bootstrap/karatn` is 4,860 lines / 148 functions.
