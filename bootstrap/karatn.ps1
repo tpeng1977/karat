@@ -126,6 +126,9 @@ $c1 = Compile $c0 $own 'stage1-c'
 Say ($l1 -gt 4096 -and (SameBytes $c1 $s1)) ("two backends, one image: both wrote $((Get-Item $c1).Length) B, byte for byte")
 
 # 4 and 5. Every example: three compilers agree, the image is a PE32+, and it prints the text.
+# `structs` is the v0.44 shape set — a struct, its `impl`, and `f64` — because the direct backend
+# refused all three until then, and a shape the compiler is written in has to be a shape it
+# compiles (`12 § 8.25`).
 $expected = @{
     'empty'   = ''
     'strings' = "hello from karatn`nno newline here`nand a tab:`there`na quote: `", a backslash: \, a nul next: `0 end.`n"
@@ -135,9 +138,10 @@ $expected = @{
     'shapes'  = "3 0 428 428 431`n"
     'bool'    = "true false false`ntrue false`nfalse true`n10 true`n"
     'consts'  = "1 193`n42`n"
+    'structs' = "dot 7.25`nscaled 2.5 5.0 7.5`nsum 15.000`npair 7 1.50`nhalf 1.500`nint 3 true`ncast 10 3.0`nneg -1.50 -2.25`nacc 1.00 true`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

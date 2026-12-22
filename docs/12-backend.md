@@ -1723,6 +1723,104 @@ in both directions, which is what `subset.ps1`'s third row measures.
 subset lists `index`, `cli-demo` and `gui-demo` as *inside* it and prints `karatc`'s own sentence for
 the four it still refuses.
 
+### 8.25 A struct, its `impl`, and `f64`: the shapes the compiler is written in
+
+`8.24` closed the window. This section closes the two data shapes, and it is the same argument one
+level down: until v0.44 `karatn` had no struct and no floating point, so the compiler that is
+supposed to replace the Rust backend could not compile a crate that carries a point, a ratio or a
+field — `examples/raytracer`, `examples/physics` and `examples/compute` were all outside the
+subset for the same two reasons. A subset that excludes the types a program is *written in* is a
+subset that only accepts programs shaped to flatter it, so the fix belongs in the compiler and not
+in the examples.
+
+**`f64` is a 64-bit word holding a double's bit pattern.** No tagging, no boxing, no separate
+stack: an `f64` is what `movq` moves between `rax` and an xmm register, so it passes in the same
+integer registers as everything else and lives in the same 8-byte array slots. Four opcodes do the
+arithmetic — `addsd` 88, `subsd` 92, `mulsd` 89, `divsd` 94 — and comparison is `ucomisd` plus a
+`setcc`, with `setnp`/`setp` around it so that a NaN answers `false` to `==`, `<`, `<=` the way the
+interpreter does instead of the way `sete` alone would.
+
+**A float literal is computed, not transcribed.** The emitter sees `2.25` as text; it splits the
+mantissa and the exponent and emits `mant / 10^p`, where `10^p` is built at run time by multiplying
+the exact `10.0` (`F64_TEN`, `4621819117588971520`) `p` times. One `divsd` is IEEE correctly
+rounded, so the bits in the image are the bits `strtod` and Rust's parser produce — the same answer
+the interpreter has, from arithmetic the image performs on itself. A `f64_bits` builtin was written
+first and deleted: a constant that has to be serialised as an integer is a constant with two
+representations, and one of them is eventually wrong.
+
+**The formatter is the hard half, and it is a deviation wherever it cannot be right.** `{:.N}`
+multiplies by `10^N`, converts with `cvtsd2si` — round-half-to-even, which is what Rust's `{:.N}`
+does, and the reason `sum 15.000` and `pair 7 1.50` agree digit for digit — takes the sign from bit
+63, and assembles `[-]int.frac` in the frame before one `WriteFile`. Three things are refused by
+name instead of approximated, and they are rows, not footnotes:
+
+| shape | why it is refused |
+|---|---|
+| `{}` on an `f64` | shortest-round-trip `dtoa` is a program of its own; a fixed `%.15g` is a *different answer* from the interpreter's (`2.0` against `2`), and this backend's rule is that a wrong answer with no diagnostic is the one failure it will not ship |
+| `%` on two doubles | the remainder of two doubles has no instruction and no demand: `fmod` is a library, and nothing in this repository's sources wants it |
+| `{:.N}` with `N > 9` | the fixed-point buffer is 32 bytes and `10^9` already needs nineteen digits of headroom; ten was never needed by any program here, and a silent truncation would be worse than the refusal (`check 25`) |
+
+**A struct is a pointer and `n` words of eight bytes.** `V { x: 1, y: 2 }` allocates `n*8` through
+the same `LBL_ALLOC` the arrays use and writes each field at `base + 8*i`; a field the literal
+omits is `S_ERR = 69` and a diagnostic, because a zero-filled field is a silent wrong value. A
+method is an ordinary function whose parameter 0 is the receiver — `impl` blocks add no calling
+convention and no vtable, so `a.dot(b)` and `dot(a, b)` are the same call, and `V::new(…)` is a
+static resolved through `mt_find(sd, name, 0)`. Three tables hold it: `S_SD` (a struct's name and
+its field range), `S_SFLD` (a field's name and kind) and `S_MT` (a method's struct, name, label and
+whether it takes a receiver). 5 words, 4 words and 5 words per row, in the same `S` array
+everything else lives in.
+
+**The type is decided by scanning the text, and that is a debt this section names.** The compiler
+keeps one bit of type state per symbol (`sym_str`) and no type per expression, so "is this term an
+`f64`" is answered by looking at the source: `is_f64_at` for a literal, a name or a cast;
+`operand_is_f64` and `primary_is_f64` for the two sides of an operator; `f64_scan`, which walks
+forward from a token and stops at `+ -` in one mode and at `< > = ! & |` in the other, and at
+`; , { }` or an unbalanced bracket in both; `member_is_f64`, which reads the declared type of a
+field; and `cast_end_at`, which answers where a cast's type ends. Every one of them is a heuristic
+with a fixed stopping rule, and the rule is in the function's first line so that the next person to
+extend the grammar knows what they are extending.
+
+**Three defects the nine-line fixture found**, all of them wrong answers rather than crashes:
+
+1. **`cast_end_at` encoded its three outcomes as `b + 1024` (a float cast), `b + 2048` (any other
+   cast) and `i` (no cast).** A real byte offset is not bounded by 1024: once the source passed
+   1 KB, a literal at offset 1454 with no cast at all was read as "a float cast ending at byte
+   430", and every literal in the file became an `f64` — which surfaced, sixty lines away, as
+   `cannot parse near byte 1454 (check 25)`. The encoding is signed now: no cast → `i` (never
+   negative), a float cast → `-2*b`, any other cast → `-(2*b + 1)`, so "has a cast" is `ck < 0`,
+   "is a float" is `(0 - ck) % 2 == 0` and the type's end is `(0 - ck) / 2`. A field that is a byte
+   offset and a field that is a tag cannot share a range.
+2. **The integer `idiv` for `/` was still emitted after the `f64` branch.** `x / 2.0` computed `1.5`
+   and then divided it by the *bit pattern* of `2.0` (`0x4000000000000000`), answering `0`. The
+   integer `imul`/`idiv`/`%` sequences moved into the `else`, where they belong.
+3. **The right operand of an `f64` term arrives in `rcx`** — the integer path does `mov rcx, rax` —
+   while `f64_bin` read `rdx`. One `mov` before the call, and `f64 x * f64 y` stopped answering
+   `0` for every product.
+
+The lesson is the one `8.19` already wrote down in a different disguise: the compiler's type
+information is thin enough that a *range collision* and a *register naming* are the whole bug, and
+neither produces a diagnostic. What keeps them from coming back is that the fixture is nine lines
+of ordinary program whose expected output was written down from the language first
+(`bootstrap/karatn/examples/structs.krt`, `00 § rule 9`).
+
+**The inversion, stated rather than left to be discovered.** `karat native` — the *Rust* direct
+backend — refuses an `f64` parameter by name: `E-0001: the parameter type f64 of x is not in the
+direct subset yet (docs/12 § 8.8)`, exit 3. So the compiler written in Karat now accepts a language
+the Rust backend does not, which is the opposite of the arrangement every earlier section assumed.
+That is why the fixture lives at `bootstrap/karatn/examples/structs.krt` and is measured by gate 9
+rather than by `tests/native.ps1`: a fixture belongs to the engine that can compile it, and putting
+it where the Rust backend would have to refuse it would have turned a capability into a red gate.
+The row in `8.9`'s table (`f64 … refused by name`) is still true of `karat native` and is left
+exactly as it was; the Rust pass is what closes it, and until then this paragraph is the record.
+
+**Measured.** `karat check bootstrap/karatn --deny-warnings` reports 206 functions and 81 goals
+from one file of 6,517 lines. `bootstrap/karatn.ps1` reports **55/55**: nine examples, three
+compilers each, and `structs.krt`'s nine lines — `dot 7.25`, `scaled 2.5 5.0 7.5`, `sum 15.000`,
+`pair 7 1.50`, `half 1.500`, `int 3 true`, `cast 10 3.0`, `neg -1.50 -2.25`, `acc 1.00 true` —
+printed byte for byte. The fixpoint is **408,064 B**, up from 316,416, and it holds from the pipe,
+from a filename argument, from the compiler's own `write_bytes`, and from the C route; stage 0 is
+344,576 B through `karat native` and 487,512 B through `karat build`.
+
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:

@@ -761,3 +761,45 @@ answered `Int` for two strings, which printed a new object's *address* where the
 `interp.rs` 1,605, `main.rs` 1,352, `parse.rs` 1,179, `ui.rs` 675, `scan.rs` 565, `manifest.rs` 394,
 `lex.rs` 262, `report.rs` 228, `png.rs` 92. `bootstrap/karatc` is **3,804 lines / 117 functions /
 62 goals**; `bootstrap/karatn` is 4,860 lines / 148 functions.
+
+## Baseline, re-measured 2026-12-22, after a struct, an `impl` and `f64`
+
+`karatn` — the compiler written in Karat that emits x86-64 and PE32+ with no C anywhere — could
+compile `karatc` and could not compile a point. It reads a struct, its `impl` and `f64` now
+(`12 § 8.25`): an `f64` is one 64-bit word holding a double's bit pattern (`movq`, `addsd`/`subsd`/
+`mulsd`/`divsd` as 88/92/89/94, `ucomisd` with `setnp`/`setp` so a NaN compares the way the
+interpreter compares it); a float literal is *computed* by the image (`mant / 10^p` against an exact
+`10.0`, one correctly rounded `divsd`) instead of transcribed; `{:.N}` is exact through `cvtsd2si`
+and round-half-to-even, and `{}` on an `f64`, `%` on two doubles and `{:.N}` with `N > 9` are
+refused by name; a struct is a pointer and `n` words of eight bytes with an omitted field an error,
+and a method is a function whose parameter 0 is the receiver.
+
+Three defects the new fixture found, all of them wrong answers and none of them a crash:
+`cast_end_at` encoded a cast's kind as `b + 1024` / `b + 2048` against a *real* byte offset, so
+every literal in a source larger than 1 KB was read as a double (`07` Pass 68, R68-05); the integer
+`idiv` for `/` was still emitted after the `f64` branch, so `x / 2.0` answered `0`; and the right
+operand of an `f64` term arrives in `rcx` while the helper read `rdx`.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 517
+functions, 290 goals; `diff`/`shape`/`census` **45 files / 96,945 tokens / 741 items / 527 functions
+/ 8,619 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures
+(6 crates inside `karatc`'s subset, 9 refused with a named error); `tests/native.ps1` **24/24** over
+319,488 B of image; `tests/proofs.ps1 -Fuzz 30` **10 crates / 122 comparisons / 0 failures**;
+`tests/bench.ps1` every kernel inside its ceiling (re-run once: the first pass had `sieve` at
+114 ms against a 65 ms baseline on a box that had been building for an hour, and the second at
+66 ms); `bootstrap/selfhost.ps1` the C fixpoint at **134,450 B** (`stage2.c == stage1.c`, FNV-1a
+`AC0C91F7E158B3EB`), stage 2 335,400 B, 4/4; `bootstrap/karatn.ps1` **55/55** with stage 0 at
+344,576 B (native) and 487,512 B (C route), the fixpoint at **408,064 B** — identical from the pipe,
+from an argument, from the compiler's own file write and from the C route — `structs.krt`'s nine
+lines printed byte for byte by three compilers, `karatn` compiling `karatc` into **247,296 B** of
+image and writing the same 2,044 B and 134,450 B of C as the C-built `karatc` does;
+`bootstrap/ladder.ps1` **7/7** — 396,487 B `karatc` → **220,437 B** of C for `karatn` → one
+`cc -O2` → 365,128 B → a 408,064 B image → the same 408,064 B from the compiler that image is →
+**247,296 B** `karatc` as machine code → the same 220,437 B of C out of it; `bootstrap/subset.ps1`
+3/3 by `karatc` and 5/5 by `karat build`, 4 refused by name; `bootstrap/gui.ps1` 14/14.
+
+One inversion is now true and written down rather than hidden: `karat native` — the *Rust* direct
+backend — refuses an `f64` parameter by name (`E-0001`, exit 3), so the compiler written in Karat
+accepts a language the Rust backend does not. That is why the fixture is
+`bootstrap/karatn/examples/structs.krt`, measured by gate 9, and not a crate under `tests/native`:
+a fixture belongs to the engine that can compile it.

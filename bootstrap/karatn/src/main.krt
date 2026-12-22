@@ -55,7 +55,10 @@ const S_LBL = 114752;   // 1 word per label: where it was marked
 const S_FN = 131136;    // 4 words per function: name, parameter count, label id, returns a str?
 const S_LOOP = 134208;  // 2 words per loop: where `continue` goes, where `break` goes
 const S_CONST = 135232; // 2 words per constant: packed name, value
-const S_CAP = 136256;   // one past the last region: the state array must be at least this
+const S_SD = 136256;    // 4 words per struct: packed name, first field, field count
+const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
+const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
+const S_CAP = 143936;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
@@ -69,6 +72,10 @@ const S_NLBL = 13;     // labels handed out so far (user code starts at 100)
 const S_NFN = 14;      // functions defined so far
 const S_NLOOP = 15;    // loops entered, and not yet left
 const S_NCONST = 17;   // named numbers known at compile time
+const S_NSD = 21;      // structs declared so far
+const S_NFLD = 22;     // fields declared so far, across every struct
+const S_NMT = 23;      // methods declared so far
+const S_CURSD = 24;    // the struct whose `impl` block is being compiled, or 0
 
 // The state array's regions again, here because the scanner tables read better next to the
 // counters that index them. Declared once, above: a second `const S_CONST` used to live here,
@@ -142,6 +149,17 @@ const LBL_SB_IN = 58;
 const LBL_SIG = 91;    // the labels inside the number printer
 const LBL_LOOP = 92;
 const LBL_DONE = 93;
+const LBL_KFIX = 26;   // `{:.N}`: a fixed-point decimal, built in a frame, one WriteFile
+const LBL_KF_MUL = 35; // the labels inside it: 10^N, the two digit loops, the two copies
+const LBL_KF_SCL = 36;
+const LBL_KF_FR = 37;
+const LBL_KF_INT = 38;
+const LBL_KF_SGN = 86;
+const LBL_KF_IC = 87;
+const LBL_KF_DOT = 88;
+const LBL_KF_FC = 89;
+const LBL_KF_INT2 = 94;
+const LBL_KF_WR = 95;
 const LBL_SUBSTR = 11; // `substr(s, from, to)`: a new object holding the bytes in [from, to)
 const LBL_SUB_SETF = 59;
 const LBL_SUB_SETT = 60;
@@ -168,6 +186,16 @@ const KIND_UNKNOWN = 0;  // a number, or not known yet
 const KIND_STR = 1;      // a `str`: `{}` writes it, `x[i]` is one byte of it
 const KIND_ARR = 2;      // a `[i64]` or a `bytes`: `x[i]` is an element
 const KIND_BOOL = 3;     // `true` or `false`: `{}` writes the word, not `1` (`01 § 19`)
+const KIND_F64 = 4;      // an `f64`: its eight bytes are the double's bits, and `{:.N}` prints it
+const KIND_STRUCT = 100; // `KIND_STRUCT + id` — a pointer to a block of one-word fields
+
+// The three bit patterns the float support needs, spelled as decimal words because this compiler
+// has no way to write an `f64` constant before it can read one. 1.0, 10.0 and 0.5: a literal is
+// `mant / 10^p`, `10^p` is `p` multiplications of an exact 10.0, and IEEE division is correctly
+// rounded, so the double is the one `strtod` and Rust's `parse` would give for the same decimal.
+const F64_ONE = 4607182418800017408;
+const F64_TEN = 4621819117588971520;
+const F64_HALF = 4602678819172646912;
 
 // ---- the smallest output layer --------------------------------------------------
 
@@ -469,14 +497,15 @@ fn new_lbl(S: [i64]) -> i64 {
 }
 
 /// Is the text at `at` a `-> str` return type? Asked in two places, so asked once here.
-fn ret_is_str(src: str, at: i64) -> bool {
-    ret_kind(src, at) == 1
+fn ret_is_str(src: str, S: [i64], at: i64) -> bool {
+    ret_kind(src, S, at) == 1
 }
 
 /// What a declared return type names, as the one word this compiler keeps per function:
-/// `1` for `str`, `2` for `bool`, `0` for a number. `{}` needs it because `krt_put_s` and
-/// `krt_put_b` are different printers and the text of the call does not say which (`12 § 8.11`).
-fn ret_kind(src: str, at: i64) -> i64 {
+/// `1` for `str`, `2` for `bool`, `3` for `f64`, `KIND_STRUCT + id` for a struct, `0` for a
+/// number. Every caller that prints or compares a call's answer needs it, because the text of
+/// the call does not say which (`12 § 8.11`).
+fn ret_kind(src: str, S: [i64], at: i64) -> i64 {
     let t = skipws(src, at);
     if byte_at(src, t) != 45 {            // '-'
         return 0;
@@ -485,11 +514,22 @@ fn ret_kind(src: str, at: i64) -> i64 {
         return 0;
     }
     let u = skipws(src, t + 2);
-    if deq(src, u, "str") {
+    let w = ident_end(src, u);
+    if w == u {
+        return 0;
+    }
+    let k = ty_kind(src, S, u, w);
+    if k == KIND_STR {
         return 1;
     }
-    if deq(src, u, "bool") {
+    if k == KIND_BOOL {
         return 2;
+    }
+    if k == KIND_F64 {
+        return 3;
+    }
+    if k >= KIND_STRUCT {
+        return k;
     }
     0
 }
@@ -502,6 +542,19 @@ fn fn_add(S: [i64], a: i64, b: i64, np: i64, rs: i64) -> i64 {
     S[S_FN + n * 4 + 1] = np;
     S[S_FN + n * 4 + 2] = lbl;
     S[S_FN + n * 4 + 3] = rs;         // 1 when the return type is `str`
+    S[S_NFN] = n + 1;
+    lbl
+}
+
+/// Register a function that no source name reaches: a method is called through the method table,
+/// and giving its `FN` entry the empty name keeps it out of `fn_find`'s answers.
+fn fn_new(S: [i64], np: i64, rs: i64) -> i64 {
+    let n = S[S_NFN];
+    let lbl = new_lbl(S);
+    S[S_FN + n * 4] = 0;
+    S[S_FN + n * 4 + 1] = np;
+    S[S_FN + n * 4 + 2] = lbl;
+    S[S_FN + n * 4 + 3] = rs;
     S[S_NFN] = n + 1;
     lbl
 }
@@ -643,6 +696,182 @@ fn name_is(src: str, a: i64, b: i64, w: str) -> bool {
         return false;
     }
     deq(src, a, w)
+}
+
+// ---- the SSE2 half of the encoder -----------------------------------------------
+//
+// A double lives in the same 64-bit word every other value lives in: its bits, moved between
+// `rax` and `xmm0` by `movq`, which is a register move and not a conversion. The arithmetic is
+// one instruction, the conversion one, and the comparison is `ucomisd` plus the `setcc` the
+// integer side already uses — with the two unordered-safe forms for `==` and `!=`, because
+// `ucomisd` calls an unordered pair equal.
+
+fn mov64(S: [i64], C: [i64], v: i64) {                    // movabs rax, v
+    tb(S, C, 72);
+    tb(S, C, 184);
+    let hi = v / 4294967296;
+    let lo = v - hi * 4294967296;
+    t32(S, C, lo);
+    t32(S, C, hi);
+}
+
+fn x_movq_x(S: [i64], C: [i64], x: i64, r: i64) {        // movq xmm<x>, r64
+    tb(S, C, 102);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 110);
+    tb(S, C, 192 + x * 8 + r);
+}
+
+fn x_movq_r(S: [i64], C: [i64], r: i64, x: i64) {        // movq r64, xmm<x>
+    tb(S, C, 102);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 126);
+    tb(S, C, 192 + x * 8 + r);
+}
+
+fn x_cvt_i2d(S: [i64], C: [i64], x: i64, r: i64) {       // cvtsi2sd xmm<x>, r64
+    tb(S, C, 242);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 42);
+    tb(S, C, 192 + x * 8 + r);
+}
+
+fn x_cvt_d2i(S: [i64], C: [i64], r: i64, x: i64) {       // cvtsd2si r64, xmm<x>, nearest even
+    tb(S, C, 242);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 45);
+    tb(S, C, 192 + r * 8 + x);
+}
+
+fn x_cvtt_d2i(S: [i64], C: [i64], r: i64, x: i64) {      // cvttsd2si r64, xmm<x>, truncating
+    tb(S, C, 242);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 44);
+    tb(S, C, 192 + r * 8 + x);
+}
+
+fn x_dop(S: [i64], C: [i64], x: i64, y: i64, op: i64) {  // <op>sd xmm<x>, xmm<y>
+    tb(S, C, 242);
+    tb(S, C, 15);
+    tb(S, C, op);
+    tb(S, C, 192 + x * 8 + y);
+}
+
+fn x_ucomi(S: [i64], C: [i64], x: i64, y: i64) {         // ucomisd xmm<x>, xmm<y>
+    tb(S, C, 102);
+    tb(S, C, 15);
+    tb(S, C, 46);
+    tb(S, C, 192 + x * 8 + y);
+}
+
+/// `rax` and `rdx` hold the two sides of `+ - * /`; `lf` and `rf` say which of them is already a
+/// double. The answer replaces `rax`.
+fn f64_bin(S: [i64], C: [i64], op: i64, lf: bool, rf: bool) {
+    if lf {
+        x_movq_x(S, C, 0, R_AX);
+    } else {
+        x_cvt_i2d(S, C, 0, R_AX);
+    }
+    if rf {
+        x_movq_x(S, C, 1, R_DX);
+    } else {
+        x_cvt_i2d(S, C, 1, R_DX);
+    }
+    x_dop(S, C, 0, 1, op);
+    x_movq_r(S, C, R_AX, 0);
+}
+
+/// The same for a comparison: `op` is the `setcc` byte the integer side would use.
+fn f64_cmp(S: [i64], C: [i64], op: i64, lf: bool, rf: bool) {
+    if lf {
+        x_movq_x(S, C, 0, R_AX);
+    } else {
+        x_cvt_i2d(S, C, 0, R_AX);
+    }
+    if rf {
+        x_movq_x(S, C, 1, R_DX);
+    } else {
+        x_cvt_i2d(S, C, 1, R_DX);
+    }
+    x_ucomi(S, C, 0, 1);
+    if op == 148 {                       // `==`: equal and not unordered
+        tb(S, C, 15);
+        tb(S, C, 148);
+        tb(S, C, 192);                   // sete al
+        tb(S, C, 15);
+        tb(S, C, 155);
+        tb(S, C, 193);                   // setnp cl
+        tb(S, C, 32);
+        tb(S, C, 200);                   // and al, cl
+    } else if op == 149 {                // `!=`: not equal, or unordered
+        tb(S, C, 15);
+        tb(S, C, 149);
+        tb(S, C, 192);                   // setne al
+        tb(S, C, 15);
+        tb(S, C, 154);
+        tb(S, C, 193);                   // setp cl
+        tb(S, C, 8);
+        tb(S, C, 200);                   // or al, cl
+    } else {
+        tb(S, C, 15);
+        tb(S, C, op);
+        tb(S, C, 192);                   // setcc al
+    }
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 182);
+    tb(S, C, 192);                       // movzx rax, al
+}
+
+/// A decimal literal as a double, computed by the image: `mant / 10^p`. `10^p` is built from the
+/// exact double 10.0, and one `divsd` is correctly rounded by definition — so these are the bits
+/// `strtod` and Rust's `parse` give for the same short decimal, and the two builds of this
+/// compiler emit the same image for the same literal.
+fn emit_f64_const(S: [i64], C: [i64], mant: i64, p: i64) {
+    mov64(S, C, mant);
+    x_cvt_i2d(S, C, 0, R_AX);            // xmm0 = (double) mant
+    mov64(S, C, F64_ONE);
+    x_movq_x(S, C, 1, R_AX);             // xmm1 = 1.0, the power being built
+    mov64(S, C, F64_TEN);
+    x_movq_x(S, C, 2, R_AX);             // xmm2 = 10.0, the multiplier
+    let mut k = 0;
+    while k < p invariant { k >= 0 } decreases { p - k } {
+        x_dop(S, C, 1, 2, 89);           // mulsd xmm1, xmm2 — 10^k, exact for k <= 22
+        k += 1;
+    }
+    x_dop(S, C, 0, 1, 94);               // divsd xmm0, xmm1
+    x_movq_r(S, C, R_AX, 0);
+}
+
+/// `mov rax, [rax + off]` — one field of a struct whose address is in `rax`.
+fn x_load_field(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 139);
+    if off < 128 {
+        tb(S, C, 64);
+        tb(S, C, off);
+    } else {
+        tb(S, C, 128);
+        t32(S, C, off);
+    }
+}
+
+/// `mov [rcx + off], rax` — one field stored through an address the caller parked in `rcx`.
+fn x_store_field(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 137);
+    if off < 128 {
+        tb(S, C, 65);
+        tb(S, C, off);
+    } else {
+        tb(S, C, 129);
+        t32(S, C, off);
+    }
 }
 
 /// One element read, with the index in `rax` and the object in spill slot `d`. Two forms,
@@ -869,6 +1098,7 @@ const R_DI = 7;
 const R_8 = 8;
 const R_9 = 9;
 const R_10 = 10;
+const R_11 = 11;
 
 /// The REX prefix: W is 8, R is 4, B is 1. `r` is the register in the modrm `reg` field, `b` the
 /// one in `rm`. Two functions and not one with a flag, because the direct backend passes at most
@@ -1026,6 +1256,35 @@ fn x_mov8_8(S: [i64], C: [i64], base: i64, src: i64) {
     tb(S, C, 136);
     tb(S, C, 64 + (src & 7) * 8 + (base & 7));
     tb(S, C, 8);
+}
+
+/// `inc r` / `dec r` — a pointer walking a frame buffer one byte at a time.
+fn x_inc(S: [i64], C: [i64], r: i64) {
+    rexw(S, C, 0, r);
+    tb(S, C, 255);
+    tb(S, C, 192 + (r & 7));
+}
+
+fn x_dec(S: [i64], C: [i64], r: i64) {
+    rexw(S, C, 0, r);
+    tb(S, C, 255);
+    tb(S, C, 200 + (r & 7));
+}
+
+/// `lea d, [base + disp]` with a one-byte displacement: the address of a frame buffer, offset.
+fn x_lea(S: [i64], C: [i64], d: i64, base: i64, disp: i64) {
+    rexw(S, C, d, base);
+    tb(S, C, 141);
+    tb(S, C, 64 + (d & 7) * 8 + (base & 7));
+    tb(S, C, disp);
+}
+
+/// `mov byte [base], v` — one character into a buffer a register already points at.
+fn x_byte_b(S: [i64], C: [i64], base: i64, v: i64) {
+    rex0(S, C, 0, base);
+    tb(S, C, 198);
+    tb(S, C, base & 7);
+    tb(S, C, v & 255);
 }
 
 /// `mov qword [rbp - off], 0`
@@ -1914,6 +2173,138 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     tb(S, C, 195);                   // ret
 }
 
+/// `{:.N}` on a double: `rcx` = its bits, `rdx` = N, `r8` = the stream. The integer is
+/// `|v| * 10^N` rounded to nearest even — `cvtsd2si`'s mode, which is Rust's — and the text is
+/// built in the frame, so one `WriteFile` writes `-12.34` and nothing else. `10^N` is `10.0`
+/// multiplied N times, exact up to N = 22, so the scaling is one IEEE multiply and the digits
+/// are what `{:.N}` means rather than what a printf would have rounded to (`12 § 8.25`).
+fn emit_kfix(S: [i64], C: [i64]) {
+    mark(S, LBL_KFIX);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 176);                  // sub rsp, 176 — digits at [rsp+64], text at [rsp+94]
+    x_store(S, C, 8, R_CX);          // the value's bits
+    x_store(S, C, 16, R_DX);         // N
+    x_store(S, C, 24, R_8);          // the stream
+    x_mov(S, C, R_AX, R_CX);
+    x_mov(S, C, R_9, R_AX);
+    tb(S, C, 73);
+    tb(S, C, 193);
+    tb(S, C, 233);
+    tb(S, C, 63);                    // shr r9, 63 — the sign is the top bit of the bits, not of anything else
+    x_store(S, C, 32, R_9);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 186);
+    tb(S, C, 240);
+    tb(S, C, 63);                    // btr rax, 63 — the same double without its sign
+    x_movq_x(S, C, 0, R_AX);
+    mov64(S, C, F64_ONE);
+    x_movq_x(S, C, 1, R_AX);         // xmm1 = 1.0, then 10^N
+    mov64(S, C, F64_TEN);
+    x_movq_x(S, C, 2, R_AX);         // xmm2 = 10.0, the multiplier
+    x_load(S, C, R_CX, 16);
+    mark(S, LBL_KF_MUL);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_KF_SCL);
+    x_dop(S, C, 1, 2, 89);           // mulsd xmm1, xmm2
+    x_dec(S, C, R_CX);
+    jmp_l(S, C, LBL_KF_MUL);
+    mark(S, LBL_KF_SCL);
+    x_dop(S, C, 0, 1, 89);           // |v| * 10^N
+    x_cvt_d2i(S, C, R_AX, 0);
+    x_store(S, C, 40, R_AX);         // the scaled integer
+    x_lea_rsp(S, C, R_11, 64);       // B — the digit buffer
+    x_mov(S, C, R_8, R_11);
+    x_load(S, C, R_9, 16);           // N
+    x_add(S, C, R_8, R_9);           // B + N: the least significant fraction digit goes last
+    mark(S, LBL_KF_FR);
+    x_test(S, C, R_9, R_9);
+    jz_l(S, C, LBL_KF_INT);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov32(S, C, R_CX, 10);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 241);                   // div rcx
+    tb(S, C, 128);
+    tb(S, C, 194);
+    tb(S, C, 48);                    // add dl, '0'
+    x_dec(S, C, R_8);
+    x_mov8(S, C, R_8, R_DX);
+    x_dec(S, C, R_9);
+    jmp_l(S, C, LBL_KF_FR);
+    mark(S, LBL_KF_INT);             // rax is the integer part now
+    x_lea_rsp(S, C, R_9, 84);        // B + 20 — integer digits, built backwards
+    x_mov(S, C, R_8, R_9);
+    mark(S, LBL_KF_INT2);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov32(S, C, R_CX, 10);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 241);                   // div rcx
+    tb(S, C, 128);
+    tb(S, C, 194);
+    tb(S, C, 48);                    // add dl, '0'
+    x_dec(S, C, R_9);
+    x_mov8(S, C, R_9, R_DX);
+    x_test(S, C, R_AX, R_AX);
+    jnz_l(S, C, LBL_KF_INT2);
+    mark(S, LBL_KF_SGN);             // sign, then the integer digits, then '.', then the fraction
+    x_lea_rsp(S, C, R_10, 94);       // the text
+    x_mov(S, C, R_11, R_10);         // where it starts, for the length
+    x_load(S, C, R_CX, 32);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_KF_IC);
+    x_byte_b(S, C, R_10, 45);        // '-'
+    x_inc(S, C, R_10);
+    mark(S, LBL_KF_IC);
+    x_cmp(S, C, R_9, R_8);
+    jz_l(S, C, LBL_KF_DOT);
+    x_movzx(S, C, R_AX, R_9);
+    x_mov8(S, C, R_10, R_AX);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    jmp_l(S, C, LBL_KF_IC);
+    mark(S, LBL_KF_DOT);
+    x_load(S, C, R_CX, 16);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_KF_WR);
+    x_byte_b(S, C, R_10, 46);        // '.'
+    x_inc(S, C, R_10);
+    x_lea_rsp(S, C, R_9, 64);
+    x_mov(S, C, R_8, R_9);
+    x_load(S, C, R_CX, 16);
+    x_add(S, C, R_8, R_CX);
+    mark(S, LBL_KF_FC);
+    x_cmp(S, C, R_9, R_8);
+    jz_l(S, C, LBL_KF_WR);
+    x_movzx(S, C, R_AX, R_9);
+    x_mov8(S, C, R_10, R_AX);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    jmp_l(S, C, LBL_KF_FC);
+    mark(S, LBL_KF_WR);
+    x_store(S, C, 48, R_10);
+    x_load(S, C, R_CX, 24);          // the stream
+    x_mov(S, C, R_DX, R_11);         // the first byte
+    x_mov(S, C, R_8, R_10);
+    x_sub(S, C, R_8, R_11);          // the length
+    x_lea_rsp(S, C, R_9, 0);         // &written
+    x_store_rsp(S, C, 32, 0);        // mov qword [rsp+32], 0 - the fifth argument
+    call_iat(S, C, 1);               // WriteFile
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
+}
+
 /// `(rcx = 0 or 1, rdx = stream)` → `false` or `true` on that stream. The four and five bytes
 /// are built in the frame rather than read from `.rdata`, so this routine needs no string object
 /// and no fixup: the whole word is two stores and a length. `karat run` and the `c` backend have
@@ -2630,6 +3021,389 @@ fn sym_set_str(S: [i64], slot: i64, v: i64) {
     S[S_SFLAG + slot] = v;
 }
 
+/// The struct a slot holds a pointer to, or 0. The kind word carries the id, because a slot has
+/// exactly one word beside its name and "which struct is this" is a question about the same thing
+/// "is this a string" is about (`12 § 8.25`).
+fn sym_sd(S: [i64], slot: i64) -> i64 {
+    let k = S[S_SFLAG + slot];
+    if k < KIND_STRUCT {
+        return 0;
+    }
+    k - KIND_STRUCT
+}
+
+fn sym_f64(S: [i64], slot: i64) -> bool {
+    S[S_SFLAG + slot] == KIND_F64
+}
+
+// ---- structs, fields and methods ------------------------------------------------
+//
+// One block per struct, one word per field: `V { x: 1.5, y: 2 }` allocates 16 bytes and stores
+// two. A field is never wider than the word because every value this compiler has *is* one word
+// — a number, the bits of a double, the address of a string, the address of another block — so
+// there is no layout question to get wrong, and a struct of structs is a pointer like any other.
+
+fn sd_add(S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSD];
+    S[S_SD + n * 4] = pack(a, b);
+    S[S_SD + n * 4 + 1] = S[S_NFLD];
+    S[S_SD + n * 4 + 2] = 0;
+    S[S_NSD] = n + 1;
+    n + 1                              // ids start at 1, so 0 can mean "not a struct"
+}
+
+fn sd_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSD];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if seq(src, a, b, S[S_SD + k * 4]) {
+            return k + 1;
+        }
+        k += 1;
+    }
+    0
+}
+
+fn sd_id_at(S: [i64], k: i64) -> i64 {
+    k + 1
+}
+
+fn sd_first(S: [i64], sd: i64) -> i64 {
+    S[S_SD + (sd - 1) * 4 + 1]
+}
+
+fn sd_nf(S: [i64], sd: i64) -> i64 {
+    S[S_SD + (sd - 1) * 4 + 2]
+}
+
+fn sd_grow(S: [i64], sd: i64) {
+    let n = sd - 1;
+    S[S_SD + n * 4 + 2] = S[S_SD + n * 4 + 2] + 1;
+}
+
+/// Start this struct's run of the field table: the count is reset and the start is written where
+/// the fields are about to go. `sd_add` writes both too, and both are wrong there — it runs in the
+/// name sweep, before any struct has a field, so two structs would share `first = 0` and the
+/// second one's fields would be read out of the first one's (`12 § 8.25`).
+fn sd_begin(S: [i64], sd: i64) {
+    let n = sd - 1;
+    S[S_SD + n * 4 + 1] = S[S_NFLD];
+    S[S_SD + n * 4 + 2] = 0;
+}
+
+fn fld_add(S: [i64], sd: i64, a: i64, b: i64, kind: i64) {
+    let n = S[S_NFLD];
+    S[S_SFLD + n * 4] = pack(a, b);
+    S[S_SFLD + n * 4 + 1] = kind;
+    S[S_NFLD] = n + 1;
+    sd_grow(S, sd);
+}
+
+/// The index of field `[a, b)` inside struct `sd`, or -1.
+fn fld_find(src: str, S: [i64], sd: i64, a: i64, b: i64) -> i64 {
+    let first = sd_first(S, sd);
+    let n = sd_nf(S, sd);
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if seq(src, a, b, S[S_SFLD + (first + k) * 4]) {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+fn fld_kind(S: [i64], sd: i64, j: i64) -> i64 {
+    S[S_SFLD + (sd_first(S, sd) + j) * 4 + 1]
+}
+
+fn mt_add(S: [i64], sd: i64, a: i64, b: i64, lbl: i64, hs: i64) {
+    let n = S[S_NMT];
+    S[S_MT + n * 5] = sd;
+    S[S_MT + n * 5 + 1] = pack(a, b);
+    S[S_MT + n * 5 + 2] = lbl;
+    S[S_MT + n * 5 + 3] = hs;
+    S[S_NMT] = n + 1;
+}
+
+/// The label of method `[a, b)` of struct `sd`, or -1. `hs` is 1 for a method that takes a
+/// receiver and 0 for an associated function, because `Vec3::new` and `v.len()` are two tables
+/// that happen to share a name space (`12 § 8.25`).
+fn mt_find(src: str, S: [i64], sd: i64, a: i64, b: i64, hs: i64) -> i64 {
+    let n = S[S_NMT];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_MT + k * 5] == sd && (hs < 0 || S[S_MT + k * 5 + 3] == hs) {
+            if seq(src, a, b, S[S_MT + k * 5 + 1]) {
+                return S[S_MT + k * 5 + 2];
+            }
+        }
+        k += 1;
+    }
+    -1
+}
+
+/// What a declared type names, as the one word a slot or a field keeps: `str`, `bool`, `f64`,
+/// a buffer, or a struct by id. Everything else is a number.
+fn ty_kind(src: str, S: [i64], u: i64, w: i64) -> i64 {
+    if name_is(src, u, w, "str") {
+        return KIND_STR;
+    }
+    if name_is(src, u, w, "bool") {
+        return KIND_BOOL;
+    }
+    if name_is(src, u, w, "f64") || name_is(src, u, w, "f32") {
+        return KIND_F64;
+    }
+    if byte_at(src, u) == 91 || name_is(src, u, w, "bytes") {
+        return KIND_ARR;
+    }
+    // `&V` and `&mut V` name the same thing `V` does: every struct is an address here, so a
+    // reference is the value and there is nothing to load.
+    let mut a = u;
+    if byte_at(src, a) == 38 {
+        a = skipws(src, a + 1);
+        if a + 3 <= w && name_is(src, a, a + 3, "mut") {
+            a = skipws(src, a + 3);
+        }
+    }
+    let sd = sd_find(src, S, a, w);
+    if sd > 0 {
+        return KIND_STRUCT + sd;
+    }
+    KIND_UNKNOWN
+}
+
+// ---- the f64 question -----------------------------------------------------------
+//
+// A value's type is not a thing this compiler keeps: it reads the text of an operand and says
+// what the expression that starts there will leave in `rax`. `operand_is_f64` asks about one
+// primary, `f64_scan` asks about a stretch of a chain and stops where that stretch ends, and the
+// three binary operators ask `f64_scan` about each side before they emit anything. The answer is
+// allowed to be pessimistic in one direction only: an expression wrongly called `f64` is lowered
+// as doubles, which is wrong, and an expression wrongly called an integer is lowered as `i64`,
+// which is also wrong — so the scan looks at every primary at its own bracket depth, and at the
+// text inside brackets one level down.
+
+/// Where the `as T` that follows the value ending at `i` ends, and whether `T` is a float — one
+/// number carrying two facts, because this language has no tuples and the three places that ask
+/// need both. A value with no cast answers `i`, which is a position and therefore never
+/// negative. A cast answers `-2 * (end of T)` when `T` names a float and `-(2 * (end of T) + 1)`
+/// when it does not, so `ck < 0` means "there is a cast", `(0 - ck) % 2 == 0` means "it names a
+/// float", and `(0 - ck) / 2` is the position just past the type. The first version of this added
+/// 1024 and 2048 to the position instead, which made every literal past byte 1024 of a source
+/// file look like a float cast — a file-size-dependent miscompile, found by `n25-f64`.
+fn cast_end_at(src: str, i: i64) -> i64 {
+    let p = skipws(src, i);
+    if !deq(src, p, "as") {
+        return i;
+    }
+    let q = skipws(src, p + 2);
+    let b = ident_end(src, q);
+    if b == q {
+        return i;
+    }
+    if name_is(src, q, b, "f64") || name_is(src, q, b, "f32") {
+        return 0 - b * 2;
+    }
+    return 0 - (b * 2 + 1);
+}
+
+/// Is the single primary at `p` a double — with `cast` deciding whether an `as T` after it is
+/// allowed to answer for it. `expr_prim` asks with `cast = 0`, because it needs the type of the
+/// value *before* it converts it; every operator asks with `cast = 1`, because `n as f64` is a
+/// double and `v as i64` is not.
+fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
+    let q = skipws(src, p);
+    let c = byte_at(src, q);
+    if c == 40 {                       // a bracketed group: ask the text inside it
+        return f64_scan(src, S, q + 1, 0);
+    }
+    if c == 45 || c == 43 {            // a unary sign
+        return is_f64_at(src, S, q + 1, cast);
+    }
+    if c >= 48 && c <= 57 {
+        let mut i = q;
+        loop invariant { i >= q } {
+            let d = byte_at(src, i);
+            if d < 48 || d > 57 {
+                break;
+            }
+            i += 1;
+        }
+        let mut isfl = false;
+        if byte_at(src, i) == 46 && byte_at(src, i + 1) >= 48 && byte_at(src, i + 1) <= 57 {
+            isfl = true;
+            i += 1;
+            loop invariant { i >= q } {
+                let d = byte_at(src, i);
+                if d < 48 || d > 57 {
+                    break;
+                }
+                i += 1;
+            }
+        }
+        if cast != 0 {
+            let ce = cast_end_at(src, i);
+            if ce < 0 {
+                return (0 - ce) % 2 == 0;   // `1.5 as f64` is a double, `1.5 as i64` is not
+            }
+        }
+        return isfl;
+    }
+    let e = ident_end(src, q);
+    if e == q {
+        return false;
+    }
+    let g = skipws(src, e);
+    if cast != 0 {
+        let ce = cast_end_at(src, g);
+        if ce < 0 {
+            return (0 - ce) % 2 == 0;   // `x as f64` is a double, `x as i64` is not
+        }
+    }
+    if name_is(src, q, e, "f64") {
+        return true;                   // the tail of a cast: `x as f64`
+    }
+    let slot = sym_find(src, S, q, e);
+    if slot >= 0 {
+        if byte_at(src, g) == 46 {
+            return member_is_f64(src, S, sym_sd(S, slot), g);
+        }
+        return sym_f64(S, slot);
+    }
+    if byte_at(src, g) == 40 {
+        let lbl = fn_find(src, S, q, e);
+        if lbl >= 0 {
+            return fn_ret_f64(S, lbl);
+        }
+    }
+    let sdv = sd_find(src, S, q, e);
+    if sdv > 0 && byte_at(src, g) == 58 && byte_at(src, g + 1) == 58 {
+        let a = skipws(src, g + 2);
+        let b = ident_end(src, a);
+        let lbl = mt_find(src, S, sdv, a, b, 0);
+        if lbl >= 0 {
+            return fn_ret_f64(S, lbl);
+        }
+    }
+    false
+}
+
+fn operand_is_f64(src: str, S: [i64], p: i64) -> bool {
+    is_f64_at(src, S, p, 1)
+}
+
+fn primary_is_f64(src: str, S: [i64], p: i64) -> bool {
+    is_f64_at(src, S, p, 0)
+}
+
+/// Is the member at `g` — a `.` after a value of struct `sd` — an `f64`? A field's kind comes
+/// from the field table and a method's from its declared answer, and a field of a struct is
+/// followed the same way, so `p.v.x` answers for the same reason `v.x` does.
+fn member_is_f64(src: str, S: [i64], sd: i64, g: i64) -> bool {
+    if sd == 0 {
+        return false;
+    }
+    let a = skipws(src, g + 1);
+    let b = ident_end(src, a);
+    if b == a {
+        return false;
+    }
+    let h = skipws(src, b);
+    if byte_at(src, h) == 40 {
+        let lbl = mt_find(src, S, sd, a, b, 1);
+        if lbl >= 0 {
+            return fn_ret_f64(S, lbl);
+        }
+        return false;
+    }
+    let j = fld_find(src, S, sd, a, b);
+    if j < 0 {
+        return false;
+    }
+    let k = fld_kind(S, sd, j);
+    if k == KIND_F64 {
+        return true;
+    }
+    if k >= KIND_STRUCT {
+        return member_is_f64(src, S, k - KIND_STRUCT, h);
+    }
+    false
+}
+
+/// Does the stretch starting at `from` hold an `f64`? `mode` says where the stretch ends: 1 stops
+/// at `+` or `-` (one term), 0 stops at a comparison or a logical operator (one side of one).
+/// A `;`, a comma, a closing bracket and either brace end it in both modes.
+fn f64_scan(src: str, S: [i64], from: i64, mode: i64) -> bool {
+    let mut i = from;
+    let mut depth = 0;
+    loop invariant { i >= from } {
+        let c = byte_at(src, i);
+        if c == 0 || c == 59 || c == 44 || c == 123 || c == 125 {
+            return false;
+        }
+        if c == 41 || c == 93 {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if c == 40 || c == 91 {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if depth == 0 {
+            if (c == 43 || c == 45) && i > from && mode == 1 {
+                return false;
+            }
+            if mode == 0 && (c == 60 || c == 62 || c == 61 || c == 33 || c == 38 || c == 124) {
+                return false;
+            }
+            let word = (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95;
+            if word {
+                let w = ident_end(src, i);
+                let ck = cast_end_at(src, w);
+                if ck < 0 {
+                    if (0 - ck) % 2 == 0 {
+                        return true;     // `n as f64`: a double even though the name is not one
+                    }
+                    i = (0 - ck) / 2;    // `v as i64`: an integer from here on
+                    continue;
+                }
+                if operand_is_f64(src, S, i) {
+                    return true;
+                }
+                i = w;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn fn_ret_f64(S: [i64], lbl: i64) -> bool {
+    fn_ret_kind(S, lbl) == 3
+}
+
+/// What a function answers, as the word its `FN` entry keeps: 0 a number, 1 a `str`, 2 a `bool`,
+/// 3 an `f64`, and `KIND_STRUCT + id` for a struct.
+fn fn_ret_kind(S: [i64], lbl: i64) -> i64 {
+    let n = S[S_NFN];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_FN + k * 4 + 2] == lbl {
+            return S[S_FN + k * 4 + 3];
+        }
+        k += 1;
+    }
+    0
+}
+
 /// Is the expression starting at `p` a fresh buffer — `zeros(n)` or `bytes(n)`? Both answer with a
 /// `[len][elem…]` object, so both are indexed as elements: an eight-byte word for `zeros`, one
 /// byte for `bytes`, and neither one is a string, no matter what the name of the call looks like.
@@ -2782,6 +3556,7 @@ fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
     // the text of the whole chain: if the first term is a string then every value the chain
     // produces is one, because a string only ever meets another string through `+`.
     let lstr = operand_is_str(src, S, S[S_POS]);
+    let mut lf = f64_scan(src, S, S[S_POS], 1);
     if !expr_term(src, S, C) {
         return false;
     }
@@ -2793,6 +3568,7 @@ fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
         }
         S[S_POS] = p + 1;
         let iscat = lstr && c == 43 && operand_is_str(src, S, S[S_POS]);
+        let rf = f64_scan(src, S, S[S_POS], 1);
         let d = S[S_DEPTH];
         mov_store(S, C, slot_of(S, S[S_NSYM] + d));
         S[S_DEPTH] = d + 1;
@@ -2809,6 +3585,13 @@ fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
             tb(S, C, 137);
             tb(S, C, 193);           // mov rcx, rax — the left object
             call_l(S, C, LBL_CAT);   // a new string holding both, in order
+        } else if lf || rf {
+            if c == 43 {
+                f64_bin(S, C, 88, lf, rf);   // addsd
+            } else {
+                f64_bin(S, C, 92, lf, rf);   // subsd
+            }
+            lf = true;
         } else {
             tb(S, C, 72);
             if c == 43 {
@@ -2823,6 +3606,7 @@ fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
 }
 
 fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
+    let mut lf = operand_is_f64(src, S, S[S_POS]);
     if !expr_prim(src, S, C) {
         return false;
     }
@@ -2833,6 +3617,7 @@ fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
             break;
         }
         S[S_POS] = p + 1;
+        let rf = operand_is_f64(src, S, S[S_POS]);
         let d = S[S_DEPTH];
         mov_store(S, C, slot_of(S, S[S_NSYM] + d));
         S[S_DEPTH] = d + 1;
@@ -2844,31 +3629,45 @@ fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 137);
         tb(S, C, 193);               // mov rcx, rax — the right side
         mov_load(S, C, slot_of(S, S[S_NSYM] + d));
-        if c == 42 {
-            tb(S, C, 72);
-            tb(S, C, 15);
-            tb(S, C, 175);
-            tb(S, C, 193);           // imul rax, rcx
+        if (lf || rf) && c == 37 {
+            S[S_ERR] = 24;           // `%` on doubles: refused by name, not lowered wrongly
+            return false;
         }
-        if c == 47 {
-            tb(S, C, 72);
-            tb(S, C, 153);           // cqo
-            tb(S, C, 72);
-            tb(S, C, 247);
-            tb(S, C, 249);           // idiv rcx
-        }
-        if c == 37 {
-            // `a % b`: the same `idiv`, whose remainder is the half the quotient throws away
-            // — `mov rax, rdx`. Until this branch existed the subset had no modulo, and a
-            // compiler written in the subset could not print a decimal number (`12 § 8.11`).
-            tb(S, C, 72);
-            tb(S, C, 153);           // cqo
-            tb(S, C, 72);
-            tb(S, C, 247);
-            tb(S, C, 249);           // idiv rcx
-            tb(S, C, 72);
-            tb(S, C, 137);           // mov r/m64, r64
-            tb(S, C, 208);           // ... rax <- rdx
+        if lf || rf {
+            x_mov(S, C, R_DX, R_CX);     // the right side is in `rcx` here; `f64_bin` reads `rdx`
+            if c == 42 {
+                f64_bin(S, C, 89, lf, rf);   // mulsd
+            } else {
+                f64_bin(S, C, 94, lf, rf);   // divsd
+            }
+            lf = true;
+        } else {
+            if c == 42 {
+                tb(S, C, 72);
+                tb(S, C, 15);
+                tb(S, C, 175);
+                tb(S, C, 193);       // imul rax, rcx
+            }
+            if c == 47 {
+                tb(S, C, 72);
+                tb(S, C, 153);       // cqo
+                tb(S, C, 72);
+                tb(S, C, 247);
+                tb(S, C, 249);       // idiv rcx
+            }
+            if c == 37 {
+                // `a % b`: the same `idiv`, whose remainder is the half the quotient throws away
+                // — `mov rax, rdx`. Until this branch existed the subset had no modulo, and a
+                // compiler written in the subset could not print a decimal number (`12 § 8.11`).
+                tb(S, C, 72);
+                tb(S, C, 153);       // cqo
+                tb(S, C, 72);
+                tb(S, C, 247);
+                tb(S, C, 249);       // idiv rcx
+                tb(S, C, 72);
+                tb(S, C, 137);       // mov r/m64, r64
+                tb(S, C, 208);       // ... rax <- rdx
+            }
         }
     }
     true
@@ -3014,6 +3813,7 @@ fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
     // The same decision `+` makes, for the same reason: two strings compare by their bytes, so the
     // left side's kind is read once from the text of the chain and each right operand is asked.
     let lstr = operand_is_str(src, S, S[S_POS]);
+    let mut lf = f64_scan(src, S, S[S_POS], 0);
     if !expr_shift(src, S, C) {
         return false;
     }
@@ -3055,6 +3855,7 @@ fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
         }
         S[S_POS] = p + w;
         let iss = lstr && (op == 148 || op == 149) && operand_is_str(src, S, S[S_POS]);
+        let rf = f64_scan(src, S, S[S_POS], 0);
         let d = S[S_DEPTH];
         mov_store(S, C, slot_of(S, S[S_NSYM] + d));
         S[S_DEPTH] = d + 1;
@@ -3077,6 +3878,9 @@ fn expr_cmp(src: str, S: [i64], C: [i64]) -> bool {
                 tb(S, C, 240);
                 tb(S, C, 1);         // xor rax, 1 — `!=` is the same answer flipped
             }
+        } else if lf || rf {
+            f64_cmp(S, C, op, lf, rf);
+            lf = true;
         } else {
             set_cc(S, C, op);
         }
@@ -3136,7 +3940,47 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
     true
 }
 
+/// One primary: a literal, a name, a call, a construction, and the postfix operators that follow
+/// any of them. `as` is the one postfix this file lifts out, because a cast is a conversion of
+/// whatever came before it and the code that emits each primary does not want to know about it.
 fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
+    let start = S[S_POS];
+    let mut isf = primary_is_f64(src, S, start);
+    if !expr_prim0(src, S, C) {
+        return false;
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        if !deq(src, p, "as") {
+            break;
+        }
+        let q = skipws(src, p + 2);
+        let b = ident_end(src, q);
+        if b == q {
+            S[S_ERR] = 23;
+            return false;
+        }
+        S[S_POS] = b;
+        if name_is(src, q, b, "f64") || name_is(src, q, b, "f32") {
+            if !isf {
+                x_cvt_i2d(S, C, 0, R_AX);
+                x_movq_r(S, C, R_AX, 0); // the double lives in a 64-bit word, so it fits where the int was
+            }
+            isf = true;
+        } else if name_is(src, q, b, "i64") || name_is(src, q, b, "i32") || name_is(src, q, b, "u8")
+            || name_is(src, q, b, "u32")
+        {
+            if isf {
+                x_movq_x(S, C, 0, R_AX); // the bits travel to xmm0 before the conversion
+                x_cvtt_d2i(S, C, R_AX, 0); // `as` truncates, the way `1.9 as i64` is 1
+            }
+            isf = false;
+        }
+    }
+    true
+}
+
+fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let c = byte_at(src, p);
     if c == 34 {                     // a string literal is its address
@@ -3163,12 +4007,21 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     }
     if c == 45 {                     // unary '-'
         S[S_POS] = p + 1;
+        let negf = operand_is_f64(src, S, S[S_POS]);
         if !expr_prim(src, S, C) {
             return false;
         }
-        tb(S, C, 72);
-        tb(S, C, 247);
-        tb(S, C, 216);               // neg rax
+        if negf {
+            tb(S, C, 72);
+            tb(S, C, 15);
+            tb(S, C, 186);
+            tb(S, C, 248);
+            tb(S, C, 63);            // btc rax, 63 — a double's minus is its top bit, not `neg`
+        } else {
+            tb(S, C, 72);
+            tb(S, C, 247);
+            tb(S, C, 216);           // neg rax
+        }
         return true;
     }
     if c == 33 {                     // '!' — a truth value flipped
@@ -3217,6 +4070,25 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
             }
             v = v * 10 + (d - 48);
             i += 1;
+        }
+        // `1.5` — a decimal point followed by a digit is a double, and the word left in `rax` is
+        // its bits. The mantissa is every digit with the point taken out; the scale is the count
+        // of digits after it.
+        if byte_at(src, i) == 46 && byte_at(src, i + 1) >= 48 && byte_at(src, i + 1) <= 57 {
+            let mut p10 = 0;
+            i += 1;
+            loop invariant { i >= p } {
+                let d = byte_at(src, i);
+                if d < 48 || d > 57 {
+                    break;
+                }
+                v = v * 10 + (d - 48);
+                p10 += 1;
+                i += 1;
+            }
+            S[S_POS] = i;
+            emit_f64_const(S, C, v, p10);
+            return true;
         }
         S[S_POS] = i;
         mov_imm(S, C, v);
@@ -3470,7 +4342,30 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
             return true;
         }
         mov_load(S, C, slot_of(S, slot));
+        let q2 = skipws(src, S[S_POS]);
+        if byte_at(src, q2) == 46 {      // '.' — a field or a method of the struct it points at
+            let sd2 = sym_sd(S, slot);
+            if sd2 == 0 {
+                S[S_ERR] = 63;
+                return false;
+            }
+            return expr_member(src, S, C, sd2);
+        }
         return true;
+    }
+    // A name that is none of the above may still be a struct: `V { .. }` builds one, and
+    // `V::new(..)` calls the associated function the `impl` block declares (`12 § 8.25`).
+    let sdv = sd_find(src, S, p, e);
+    if sdv > 0 {
+        let g2 = skipws(src, S[S_POS]);
+        if byte_at(src, g2) == 123 {
+            S[S_POS] = g2;
+            return expr_struct_new(src, S, C, sdv);
+        }
+        if byte_at(src, g2) == 58 && byte_at(src, g2 + 1) == 58 {
+            S[S_POS] = g2 + 2;
+            return expr_assoc(src, S, C, sdv);
+        }
     }
     let lbl = fn_find(src, S, p, e);
     if lbl >= 0 {
@@ -3478,6 +4373,181 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     }
     S[S_ERR] = 21;
     false
+}
+
+// ---- structs in an expression ----------------------------------------------------
+
+/// `.name` on the block whose address is in `rax`: a field read, then another `.` if the field is
+/// itself a struct, or a method call. `sd` is the id of the struct the value points at.
+fn expr_member(src: str, S: [i64], C: [i64], sd: i64) -> bool {
+    let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) != 46 {
+        S[S_ERR] = 63;
+        return false;
+    }
+    S[S_POS] = q + 1;
+    let a = skipws(src, S[S_POS]);
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 63;
+        return false;
+    }
+    S[S_POS] = b;
+    let g = skipws(src, S[S_POS]);
+    if byte_at(src, g) == 40 {
+        let lbl = mt_find(src, S, sd, a, b, 1);
+        if lbl < 0 {
+            S[S_ERR] = 64;
+            return false;
+        }
+        return expr_method(src, S, C, lbl);
+    }
+    let j = fld_find(src, S, sd, a, b);
+    if j < 0 {
+        S[S_ERR] = 62;
+        return false;
+    }
+    x_load_field(S, C, j * 8);
+    let fk = fld_kind(S, sd, j);
+    if fk >= KIND_STRUCT {
+        return expr_member(src, S, C, fk - KIND_STRUCT);
+    }
+    true
+}
+
+/// `name(args)` on a receiver already parked in `rax`: the receiver becomes argument 0 and the
+/// rest follow it, which is the whole of what `&self` costs at a call site.
+fn expr_method(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
+    if !expect(src, S, "(") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    let d0 = S[S_DEPTH];
+    S[S_DEPTH] = d0 + 1;
+    let base = S[S_NSYM] + S[S_DEPTH];
+    mov_store(S, C, slot_of(S, base));
+    let mut n = 1;
+    let p = skipws(src, S[S_POS]);
+    if byte_at(src, p) == 41 {
+        S[S_POS] = p + 1;
+    } else {
+        loop invariant { S[S_POS] >= 0 } {
+            S[S_DEPTH] = d0 + 1 + n;
+            if !expr(src, S, C) {
+                return false;
+            }
+            mov_store(S, C, slot_of(S, base + n));
+            n += 1;
+            let q = skipws(src, S[S_POS]);
+            if byte_at(src, q) == 44 {
+                S[S_POS] = q + 1;
+                continue;
+            }
+            if byte_at(src, q) == 41 {
+                S[S_POS] = q + 1;
+                break;
+            }
+            S[S_ERR] = 61;
+            return false;
+        }
+    }
+    let mut i = 0;
+    while i < n invariant { i >= 0 } decreases { n - i } {
+        mov_load(S, C, slot_of(S, base + i));
+        load_arg(S, C, i);
+        i += 1;
+    }
+    S[S_DEPTH] = d0;
+    call_l(S, C, lbl);
+    true
+}
+
+/// `V { x: 1.5, y: 2 }` — one block of `n` words, each written where the field table says. A
+/// field the source leaves out is refused rather than zeroed: a struct with a forgotten field is
+/// a mistake, and a zero in it is a mistake that runs.
+fn expr_struct_new(src: str, S: [i64], C: [i64], sd: i64) -> bool {
+    if !expect(src, S, "{") {
+        S[S_ERR] = 65;
+        return false;
+    }
+    let nf = sd_nf(S, sd);
+    x_mov32(S, C, R_DX, nf * 8);
+    call_l(S, C, LBL_ALLOC);
+    let d = S[S_DEPTH];
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    let mut seen = 0;
+    loop invariant { seen >= 0 } {
+        let q = skipws(src, S[S_POS]);
+        if byte_at(src, q) == 125 {
+            S[S_POS] = q + 1;
+            break;
+        }
+        let a = q;
+        let b = ident_end(src, a);
+        if b == a {
+            S[S_ERR] = 66;
+            return false;
+        }
+        S[S_POS] = b;
+        let j = fld_find(src, S, sd, a, b);
+        if j < 0 {
+            S[S_ERR] = 62;
+            return false;
+        }
+        let g = skipws(src, S[S_POS]);
+        if byte_at(src, g) == 58 {
+            S[S_POS] = g + 1;
+            if !expr(src, S, C) {
+                return false;
+            }
+        } else {
+            let sl = sym_find(src, S, a, b);   // the shorthand: `V { x, y }`
+            if sl < 0 {
+                S[S_ERR] = 67;
+                return false;
+            }
+            mov_load(S, C, slot_of(S, sl));
+        }
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+        x_store_field(S, C, j * 8);
+        seen += 1;
+        let h = skipws(src, S[S_POS]);
+        if byte_at(src, h) == 44 {
+            S[S_POS] = h + 1;
+            continue;
+        }
+        if byte_at(src, h) == 125 {
+            S[S_POS] = h + 1;
+            break;
+        }
+        S[S_ERR] = 68;
+        return false;
+    }
+    S[S_DEPTH] = d;
+    if seen != nf {
+        S[S_ERR] = 69;
+        return false;
+    }
+    mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+    true
+}
+
+/// `V::new(a, b)`: an associated function, which is a method with no receiver to pass.
+fn expr_assoc(src: str, S: [i64], C: [i64], sd: i64) -> bool {
+    let a = skipws(src, S[S_POS]);
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 70;
+        return false;
+    }
+    S[S_POS] = b;
+    let lbl = mt_find(src, S, sd, a, b, 0);
+    if lbl < 0 {
+        S[S_ERR] = 64;
+        return false;
+    }
+    expr_call(src, S, C, lbl)
 }
 
 // ---- statements -----------------------------------------------------------------
@@ -3525,7 +4595,9 @@ fn index_store_at(src: str, q: i64) -> bool {
     false
 }
 
-/// A name, then `=`, then the value.
+/// `let name: T = expr;` — the name, an optional type, then the value. The type is what the slot
+/// keeps from then on: `f64` makes every later `+` on it a double operation, and a struct name
+/// makes `v.x` and `v.m()` reach the block it points at.
 fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let a = p;
@@ -3535,6 +4607,32 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     S[S_POS] = b;
+    let mut ak = -1;
+    let mut q = skipws(src, S[S_POS]);
+    if byte_at(src, q) == 58 {
+        q = skipws(src, q + 1);
+        let u = q;
+        let mut w = q;
+        loop invariant { w >= u } {
+            let c = byte_at(src, w);
+            if c == 0 || c == 61 || c == 59 {
+                break;
+            }
+            w += 1;
+        }
+        let mut t = w;
+        loop invariant { t >= u } {
+            if t <= u {
+                break;
+            }
+            if byte_at(src, t - 1) != 32 {
+                break;
+            }
+            t -= 1;
+        }
+        ak = ty_kind(src, S, u, t);
+        S[S_POS] = w;
+    }
     if !expect(src, S, "=") {
         S[S_ERR] = 31;
         return false;
@@ -3551,6 +4649,16 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     if let_is_arr(src, vp) {
         kind = KIND_ARR;            // `zeros(n)` and `bytes(n)` are buffers, whatever else they look like
     }
+    if f64_scan(src, S, vp, 0) {
+        kind = KIND_F64;
+    }
+    let sk = expr_struct_kind(src, S, vp);
+    if sk > 0 {
+        kind = sk;
+    }
+    if ak >= 0 {
+        kind = ak;                  // the source said so; that is the answer
+    }
     if !expr(src, S, C) {
         return false;
     }
@@ -3559,6 +4667,61 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     sym_set_str(S, slot, kind);
     if !expect(src, S, ";") {
         S[S_ERR] = 32;
+        return false;
+    }
+    true
+}
+
+/// The struct an initializer builds, if it builds one: `V { .. }` or `V::assoc(..)` whose
+/// declared answer is a struct.
+fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
+    let q = skipws(src, p);
+    let b = ident_end(src, q);
+    if b == q {
+        return 0;
+    }
+    let sd = sd_find(src, S, q, b);
+    if sd == 0 {
+        return 0;
+    }
+    let g = skipws(src, b);
+    if byte_at(src, g) == 123 {
+        return KIND_STRUCT + sd;
+    }
+    if byte_at(src, g) == 58 && byte_at(src, g + 1) == 58 {
+        let a2 = skipws(src, g + 2);
+        let b2 = ident_end(src, a2);
+        let lbl = mt_find(src, S, sd, a2, b2, 0);
+        if lbl < 0 {
+            return 0;
+        }
+        let k = fn_ret_kind(S, lbl);
+        if k >= KIND_STRUCT {
+            return k;
+        }
+        if k == 3 {
+            return KIND_F64;
+        }
+    }
+    0
+}
+
+/// Is the `.name` at `q` the start of a field store (`v.x = e`)? `==` is a comparison, and the
+/// second byte of it is what tells the two apart.
+fn field_store_at(src: str, q: i64) -> bool {
+    if byte_at(src, q) != 46 {
+        return false;
+    }
+    let a = skipws(src, q + 1);
+    let b = ident_end(src, a);
+    if b == a {
+        return false;
+    }
+    let e = skipws(src, b);
+    if byte_at(src, e) != 61 {
+        return false;
+    }
+    if byte_at(src, e + 1) == 61 {
         return false;
     }
     true
@@ -3639,6 +4802,41 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         return expect(src, S, ";");
     }
     let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) == 46 {       // '.' — `v.x = e;`
+        let sd = sym_sd(S, slot);
+        S[S_POS] = q + 1;
+        let a2 = skipws(src, S[S_POS]);
+        let b2 = ident_end(src, a2);
+        if sd == 0 || b2 == a2 {
+            S[S_ERR] = 63;
+            return false;
+        }
+        let j = fld_find(src, S, sd, a2, b2);
+        if j < 0 {
+            S[S_ERR] = 62;
+            return false;
+        }
+        S[S_POS] = b2;
+        if !expect(src, S, "=") {
+            S[S_ERR] = 41;
+            return false;
+        }
+        let d1 = S[S_DEPTH];
+        mov_load(S, C, slot_of(S, slot));
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d1));
+        S[S_DEPTH] = d1 + 1;
+        if !expr(src, S, C) {
+            return false;
+        }
+        S[S_DEPTH] = d1;
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d1));
+        x_store_field(S, C, j * 8);
+        if !expect(src, S, ";") {
+            S[S_ERR] = 42;
+            return false;
+        }
+        return true;
+    }
     if byte_at(src, q) == 91 {       // '[' — `a[i] = v;`
         S[S_POS] = q + 1;
         let d = S[S_DEPTH];
@@ -3763,11 +4961,9 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     mov_store(S, C, slot_of(S, slot));
-    let mut fl = 0;
     if istr {
-        fl = 1;
+        sym_set_str(S, slot, KIND_STR); // an assignment cannot change a variable's kind
     }
-    sym_set_str(S, slot, fl);
     if !expect(src, S, ";") {
         S[S_ERR] = 42;
         return false;
@@ -3789,6 +4985,36 @@ fn std_handle(S: [i64], C: [i64], n: i64) {
 /// literal stretch between two `{}` becomes one string object, and each `{}` consumes the next
 /// argument expression, which is printed by the number routine. `mode`: 0 print, 1 println,
 /// 2 eprint, 3 eprintln.
+/// `{:.N}` at `i`, as N — or -1 when the slot is not one. The digits after `:.` are read as a
+/// number, and the slot ends at the `}`; N above 9 is refused by the caller, because the frame
+/// buffer has room for nine and a format that prints silently wrong digits is worse than one
+/// that does not compile (`12 § 8.25`).
+fn fixed_slot_n(src: str, i: i64) -> i64 {
+    if byte_at(src, i) != 123 || byte_at(src, i + 1) != 58 {
+        return -1;
+    }
+    if byte_at(src, i + 2) != 46 {
+        return -1;
+    }
+    let mut k = i + 3;
+    let mut n = 0;
+    loop invariant { k >= i + 3 } {
+        let d = byte_at(src, k);
+        if d < 48 || d > 57 {
+            break;
+        }
+        n = n * 10 + (d - 48);
+        k += 1;
+    }
+    if k == i + 3 || byte_at(src, k) != 125 {
+        return -1;
+    }
+    n
+}
+
+/// `println!("{:.2}", x);` — the slot printer's one formatting form on a double. `{}` on an
+/// `f64` is refused by name: the shortest round-trip `dtoa` is a library this compiler does not
+/// have, and printing the bits would be a wrong answer that looks like a number (`12 § 8.25`).
 fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
@@ -3822,7 +5048,8 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             }
             break;
         }
-        if byte_at(src, i) == 123 && byte_at(src, i + 1) == 125 {
+        let fx = fixed_slot_n(src, i);
+        if fx >= 0 || (byte_at(src, i) == 123 && byte_at(src, i + 1) == 125) {
             if i > start {
                 if mode >= 2 {
                     piece_err(src, S, C, pack(start, i));
@@ -3837,6 +5064,7 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             let ap = skipws(src, S[S_POS]);
             let istr = expr_is_str(src, S, ap);
             let isbool = expr_is_bool(src, S, ap);
+            let isf64 = f64_scan(src, S, ap, 0);
             if !expr(src, S, C) {
                 return false;
             }
@@ -3856,14 +5084,42 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             tb(S, C, 139);
             tb(S, C, 77);
             tb(S, C, 240);           // mov rcx, [rbp-16]
-            if istr {
-                call_l(S, C, LBL_WSTR);  // a string object: its length word and its bytes
+            if fx >= 0 {
+                if fx > 9 {
+                    S[S_POS] = i;    // point at the slot: nine digits are what the frame holds
+                    S[S_ERR] = 25;
+                    return false;
+                }
+                if !isf64 {
+                    x_cvt_i2d(S, C, 0, R_CX);   // `{:.2}` on an integer: a double first
+                    x_movq_r(S, C, R_CX, 0);    // and it stays in `rcx`, where the printer reads it
+                }
+                x_mov(S, C, R_8, R_DX);   // the stream, in the fourth argument register
+                x_mov32(S, C, R_DX, fx);
+                call_l(S, C, LBL_KFIX);
             } else if isbool {
                 call_l(S, C, LBL_KBOOL); // a boolean: `true` or `false`, the word and not `1`
+            } else if isf64 {
+                S[S_POS] = ap;       // point at the argument, not at the end of the statement
+                S[S_ERR] = 25;       // `{}` on a double: refused by name (`12 § 8.25`)
+                return false;
+            } else if istr {
+                call_l(S, C, LBL_WSTR);  // a string object: its length word and its bytes
             } else {
                 call_l(S, C, LBL_KPUT);  // a number: decimal, one `WriteFile`
             }
-            i = i + 2;
+            if fx >= 0 {
+                let mut m = i + 3;
+                loop invariant { m >= i } {
+                    if byte_at(src, m) == 125 {
+                        break;
+                    }
+                    m += 1;
+                }
+                i = m + 1;
+            } else {
+                i = i + 2;
+            }
             start = i;
             continue;
         }
@@ -4206,7 +5462,10 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             // second byte of `==` is what tells them apart, and reading it as `=` is what made
             // this compiler reject every statement that began with one.
             let assign = c1 == 61 && c2 != 61;
-            if assign || compound || store {
+            // `v.x = e;` is a store, `v.x == e` is a comparison, and a bare `v.x` alone is
+            // nothing at all — the first byte after the name is which.
+            let fstore = c1 == 46 && field_store_at(src, q);
+            if assign || compound || store || fstore {
                 if !stmt_assign(src, S, C) {
                     return false;
                 }
@@ -4452,21 +5711,36 @@ fn fail(S: [i64]) {
 /// with `+`. A parameter that is not marked prints its address, which is how `karatc`'s own
 /// `fail` came to say `karatc: line 2: 5368879664` (R57-01). Each name becomes slot 0, 1, 2, 3 —
 /// the argument registers.
-fn params(src: str, S: [i64]) -> bool {
+fn params(src: str, S: [i64], sd: i64) -> bool {
     let p = skipws(src, S[S_POS]);
     if byte_at(src, p) == 41 {
         S[S_POS] = p + 1;
         return true;
     }
     loop invariant { S[S_POS] >= 0 } {
-        let a = skipws(src, S[S_POS]);
+        let mut a = skipws(src, S[S_POS]);
         if byte_at(src, a) == 41 {
             S[S_POS] = a + 1;
             return true;
         }
+        // `&self`, `&mut self` and `self` are one parameter whose name is the receiver and whose
+        // kind is the struct being impl'd. A method is a function with the receiver as argument
+        // zero, so there is nothing else a receiver can be.
+        if byte_at(src, a) == 38 {       // '&'
+            a = skipws(src, a + 1);
+            let mb = ident_end(src, a);
+            if mb - a == 3 && name_is(src, a, mb, "mut") {
+                a = skipws(src, mb);
+            }
+        }
         let b = ident_end(src, a);
         if b == a {
             S[S_ERR] = 84;
+            return false;
+        }
+        let is_self = name_is(src, a, b, "self");
+        if is_self && sd == 0 {
+            S[S_ERR] = 86;               // a receiver outside an `impl`
             return false;
         }
         let pslot = sym_add(S, a, b);
@@ -4499,13 +5773,12 @@ fn params(src: str, S: [i64]) -> bool {
                 }
                 w -= 1;
             }
-            if name_is(src, u, w, "str") {
-                sym_set_str(S, pslot, KIND_STR);
-            } else {
-                if byte_at(src, u) == 91 || name_is(src, u, w, "bytes") {
-                    sym_set_str(S, pslot, KIND_ARR);
-                }
+            let k = ty_kind(src, S, u, w);
+            if k != KIND_UNKNOWN {
+                sym_set_str(S, pslot, k);
             }
+        } else if is_self {
+            sym_set_str(S, pslot, KIND_STRUCT + sd);
         }
         let e = skipws(src, S[S_POS]);
         if byte_at(src, e) == 44 {
@@ -4542,6 +5815,18 @@ fn scan_fns(src: str, S: [i64]) -> bool {
             // and the error came out as `cannot parse near byte N (check 21)`, a parser error
             // for what was an unknown name (`00 § Open`, closed in v0.39).
             if !parse_const(src, S) {
+                return false;
+            }
+            continue;
+        }
+        if kw(src, S, "struct") {
+            if !skip_block(src, S) {
+                return false;
+            }
+            continue;
+        }
+        if kw(src, S, "impl") {
+            if !scan_impl(src, S) {
                 return false;
             }
             continue;
@@ -4595,7 +5880,7 @@ fn scan_fns(src: str, S: [i64]) -> bool {
             }
             S[S_POS] = i + 1;
             let mut j = S[S_POS];
-            let rstr = ret_kind(src, j);
+            let rstr = ret_kind(src, S, j);
             loop invariant { j >= 0 } {          // past the return type to the body
                 let c = byte_at(src, j);
                 if c == 0 {
@@ -4631,6 +5916,13 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
         S[S_ERR] = 80;
         return false;
     }
+    parse_fn_at(src, S, C, 0)
+}
+
+/// `fn name(params) -> T { body }` with its label already registered — by name at the top level,
+/// or by the method table inside an `impl`. One body, two tables: a method is a function whose
+/// first parameter is the receiver (`12 § 8.25`).
+fn parse_fn_at(src: str, S: [i64], C: [i64], sd: i64) -> bool {
     let p = skipws(src, S[S_POS]);
     let a = p;
     let b = ident_end(src, a);
@@ -4638,11 +5930,16 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
         S[S_ERR] = 81;
         return false;
     }
-    let is_main = b - a == 4 && deq(src, a, "main");
+    let is_main = sd == 0 && b - a == 4 && deq(src, a, "main");
     S[S_POS] = b;
-    let mut lbl = fn_find(src, S, a, b);
+    let mut lbl = -1;
+    if sd > 0 {
+        lbl = mt_find(src, S, sd, a, b, -1);
+    } else {
+        lbl = fn_find(src, S, a, b);
+    }
     if lbl < 0 {
-        let rs = ret_kind(src, S[S_POS]);
+        let rs = ret_kind(src, S, S[S_POS]);
         lbl = fn_add(S, a, b, 0, rs);
     }
     S[S_NSYM] = 0;
@@ -4651,7 +5948,7 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
         S[S_ERR] = 82;
         return false;
     }
-    if !params(src, S) {
+    if !params(src, S, sd) {
         return false;
     }
     let q = skipws(src, S[S_POS]);
@@ -4696,6 +5993,345 @@ fn parse_fn(src: str, S: [i64], C: [i64]) -> bool {
 
 /// `const NAME = <number>;` — a compile-time number, not a variable. It has no slot: every use
 /// becomes an immediate, which is why `movabs` is the only instruction a constant ever costs.
+// ---- the struct pass -------------------------------------------------------------
+//
+// A struct is registered before anything is parsed, in two sweeps: every name first, so a field
+// may be declared with the type of a struct written further down the file, then every field,
+// whose kind may name one of those names. `01 § 3` makes items order-independent, and a struct
+// is an item.
+
+fn scan_structs(src: str, S: [i64], mode: i64) -> bool {
+    let save = S[S_POS];
+    S[S_POS] = 0;
+    loop invariant { S[S_POS] >= 0 } {
+        let p = skipws(src, S[S_POS]);
+        S[S_POS] = p;
+        if byte_at(src, p) == 0 {
+            break;
+        }
+        if kw(src, S, "struct") {
+            let q = skipws(src, S[S_POS]);
+            let b = ident_end(src, q);
+            if b == q {
+                S[S_ERR] = 60;
+                return false;
+            }
+            S[S_POS] = b;
+            if mode == 0 {
+                if sd_find(src, S, q, b) == 0 {
+                    sd_add(S, q, b);
+                }
+            } else {
+                let sd = sd_find(src, S, q, b);
+                if sd > 0 {
+                    if !struct_fields_at(src, S, sd) {
+                        return false;
+                    }
+                }
+            }
+            continue;
+        }
+        if kw(src, S, "impl") || kw(src, S, "fn") {
+            if !skip_block(src, S) {
+                return false;
+            }
+            continue;
+        }
+        if kw(src, S, "const") || kw(src, S, "use") {
+            if !skip_semi(src, S) {
+                return false;
+            }
+            continue;
+        }
+        S[S_POS] = p + 1;
+    }
+    S[S_POS] = save;
+    S[S_ERR] == 0
+}
+
+/// Named fields, each one word wide, so the block's layout is the order they are written in and
+/// the *n*th field is at `n*8`. `pub` changes nothing: there are no private fields in a struct
+/// this compiler can see across a file boundary, because there are no modules yet.
+fn struct_fields_at(src: str, S: [i64], sd: i64) -> bool {
+    let p = skipws(src, S[S_POS]);
+    if byte_at(src, p) == 60 {        // '<' — a generic struct is refused by name, not mis-laid-out
+        S[S_ERR] = 60;
+        return false;
+    }
+    if byte_at(src, p) != 123 {
+        S[S_ERR] = 60;
+        return false;
+    }
+    S[S_POS] = p + 1;
+    sd_begin(S, sd);
+    loop invariant { S[S_POS] > p } {
+        let a = skipws(src, S[S_POS]);
+        if byte_at(src, a) == 125 {
+            S[S_POS] = a + 1;
+            return true;
+        }
+        if byte_at(src, a) == 35 {    // '#[..]' — an attribute, skipped to the end of the line
+            let mut i = a;
+            loop invariant { i >= a } {
+                let c = byte_at(src, i);
+                if c == 0 || c == 10 {
+                    break;
+                }
+                i += 1;
+            }
+            S[S_POS] = i;
+            continue;
+        }
+        let b = ident_end(src, a);
+        if b == a {
+            S[S_ERR] = 60;
+            return false;
+        }
+        S[S_POS] = b;
+        if name_is(src, a, b, "pub") {
+            continue;
+        }
+        let c = skipws(src, S[S_POS]);
+        let mut kind = 0;
+        if byte_at(src, c) == 58 {
+            let u = skipws(src, c + 1);
+            let mut w = u;
+            loop invariant { w >= u } {
+                let d = byte_at(src, w);
+                if d == 0 || d == 44 || d == 125 {
+                    break;
+                }
+                w += 1;
+            }
+            let mut t = w;
+            loop invariant { t >= u } {
+                if t <= u {
+                    break;
+                }
+                if byte_at(src, t - 1) != 32 {
+                    break;
+                }
+                t -= 1;
+            }
+            kind = ty_kind(src, S, u, t);
+            S[S_POS] = w;
+        }
+        if fld_find(src, S, sd, a, b) < 0 {
+            fld_add(S, sd, a, b, kind);
+        }
+        let e = skipws(src, S[S_POS]);
+        if byte_at(src, e) == 44 {
+            S[S_POS] = e + 1;
+            continue;
+        }
+        if byte_at(src, e) == 125 {
+            S[S_POS] = e + 1;
+            return true;
+        }
+        S[S_ERR] = 60;
+        return false;
+    }
+    false
+}
+
+/// Past a header to its `{`, then past the whole block. Used by the struct pass, which must not
+/// mistake a `struct`-shaped word inside a function body for an item.
+fn skip_block(src: str, S: [i64]) -> bool {
+    let mut i = S[S_POS];
+    loop invariant { i >= S[S_POS] } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if c == 123 {
+            S[S_POS] = i;
+            if !skip_brace(src, S) {
+                S[S_ERR] = 60;
+                return false;
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Past a `;`. `const` and `use` both end there.
+fn skip_semi(src: str, S: [i64]) -> bool {
+    let mut i = S[S_POS];
+    loop invariant { i >= S[S_POS] } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if c == 59 {
+            S[S_POS] = i + 1;
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// ---- impl blocks -----------------------------------------------------------------
+
+/// One method's line in the two tables: an `FN` entry nobody can reach by name, and a method
+/// entry that says which struct and whether the receiver is argument zero.
+fn scan_method(src: str, S: [i64], sd: i64) -> bool {
+    let q = skipws(src, S[S_POS]);
+    let b = ident_end(src, q);
+    if b == q {
+        S[S_ERR] = 95;
+        return false;
+    }
+    S[S_POS] = b;
+    let mut np = 0;
+    let mut hs = 0;
+    let mut seg = 0;
+    let mut i = b;
+    loop invariant { i >= b } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            S[S_ERR] = 96;
+            return false;
+        }
+        if c == 40 {
+            i += 1;
+            let mut first = 1;
+            loop invariant { i >= b } {
+                let d = byte_at(src, i);
+                if d == 0 {
+                    S[S_ERR] = 96;
+                    return false;
+                }
+                if d == 41 {
+                    break;
+                }
+                if d == 44 {
+                    if seg > 0 {
+                        np += 1;
+                    }
+                    seg = 0;
+                    i += 1;
+                    continue;
+                }
+                if d != 32 {
+                    if first == 1 && (d == 38 || d == 115) {
+                        hs = 1;          // `&self`, `&mut self`, `self`
+                    }
+                    first = 0;
+                    seg += 1;
+                }
+                i += 1;
+            }
+            break;
+        }
+        i += 1;
+    }
+    if seg > 0 {
+        np += 1;
+    }
+    S[S_POS] = i + 1;
+    let rs = ret_kind(src, S, S[S_POS]);
+    let lbl = fn_new(S, np, rs);
+    mt_add(S, sd, q, b, lbl, hs);
+    if !skip_block(src, S) {
+        return false;
+    }
+    true
+}
+
+fn scan_impl(src: str, S: [i64]) -> bool {
+    let q = skipws(src, S[S_POS]);
+    let b = ident_end(src, q);
+    let sd = sd_find(src, S, q, b);
+    if sd == 0 {
+        S[S_ERR] = 60;
+        return false;
+    }
+    S[S_POS] = b;
+    let mut i = b;
+    loop invariant { i >= b } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if c == 123 {
+            break;
+        }
+        i += 1;
+    }
+    S[S_POS] = i + 1;
+    loop invariant { S[S_POS] > i } {
+        let p = skipws(src, S[S_POS]);
+        S[S_POS] = p;
+        if byte_at(src, p) == 125 {
+            S[S_POS] = p + 1;
+            return true;
+        }
+        if byte_at(src, p) == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if kw(src, S, "fn") {
+            if !scan_method(src, S, sd) {
+                return false;
+            }
+            continue;
+        }
+        S[S_POS] = p + 1;
+    }
+    false
+}
+
+fn parse_impl(src: str, S: [i64], C: [i64]) -> bool {
+    // The `impl` word is gone: the dispatcher matched it, and matching a keyword advances.
+    let q = skipws(src, S[S_POS]);
+    let b = ident_end(src, q);
+    let sd = sd_find(src, S, q, b);
+    if sd == 0 {
+        S[S_ERR] = 60;               // `impl` on a name that is not a struct here
+        return false;
+    }
+    S[S_POS] = b;
+    let mut i = b;
+    loop invariant { i >= b } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if c == 123 {
+            break;
+        }
+        i += 1;
+    }
+    S[S_POS] = i + 1;
+    loop invariant { S[S_POS] > i } {
+        let p = skipws(src, S[S_POS]);
+        S[S_POS] = p;
+        if byte_at(src, p) == 125 {
+            S[S_POS] = p + 1;
+            return true;
+        }
+        if byte_at(src, p) == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if kw(src, S, "fn") {
+            if !parse_fn_at(src, S, C, sd) {
+                return false;
+            }
+            continue;
+        }
+        S[S_POS] = p + 1;
+    }
+    false
+}
+
 fn parse_const(src: str, S: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let a = p;
@@ -4795,6 +6431,7 @@ fn main() {
     emit_kalloc(S, C);
     emit_kput_i64(S, C);
     emit_kbool(S, C);
+    emit_kfix(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
     emit_kreadin(S, C);
@@ -4811,6 +6448,16 @@ fn main() {
     emit_kwbytes(S, C);
     emit_ksubstr(S, C);
     S[S_NLBL] = LBL_FIRST;
+    // A struct's name before its fields, because a field may be one; and all of that before any
+    // function, because a signature or a body may name one.
+    if !scan_structs(src, S, 0) {
+        fail(S);
+        return;
+    }
+    if !scan_structs(src, S, 1) {
+        fail(S);
+        return;
+    }
     if !scan_fns(src, S) {
         fail(S);
         return;
@@ -4823,6 +6470,16 @@ fn main() {
         }
         if kw(src, S, "const") {
             if !parse_const(src, S) {
+                fail(S);
+                return;
+            }
+        } else if kw(src, S, "struct") {
+            if !skip_block(src, S) {
+                fail(S);
+                return;
+            }
+        } else if kw(src, S, "impl") {
+            if !parse_impl(src, S, C) {
                 fail(S);
                 return;
             }

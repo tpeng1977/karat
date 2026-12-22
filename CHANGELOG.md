@@ -1,3 +1,93 @@
+## v0.44 — a struct, an `impl` and `f64`, in the compiler that has no C behind it
+
+`bootstrap/karatn` is the compiler written in Karat that emits x86-64 and a PE32+ image with
+nothing between it and the loader. It could compile `bootstrap/karatc` (`8.11`) and it could not
+compile a point: no struct, no `f64`, so `examples/raytracer`, `examples/physics` and
+`examples/compute` were outside the subset for the same two reasons, and a subset that excludes
+the types a program is *written in* is a subset that only accepts programs shaped to flatter it.
+It takes both now, and `bootstrap/karatn.ps1` reports **55/55** with a nine-line fixture whose nine
+lines are printed byte for byte by three compilers: a three-field value built by an associated
+function and by a literal, a method that reads `&self`, a method that writes three fields through
+`&mut self`, a struct inside a struct, a free function taking and answering an `f64`, and
+`{:.N}` on every answer (`12 § 8.25`).
+
+**`f64` is a word, not a box.** One 64-bit word holding a double's bit pattern, moved by `movq`,
+passed in the same integer registers as everything else and stored in the same 8-byte array slots.
+`addsd`/`subsd`/`mulsd`/`divsd` are opcodes 88/92/89/94; comparison is `ucomisd` plus a `setcc`,
+with `setnp`/`setp` around it so a NaN answers `false` to `==` and `<` the way the interpreter
+does.
+
+**A literal is computed, and that is the point.** `2.25` arrives as text; the emitter splits the
+mantissa and emits `mant / 10^p` against an exact `10.0` multiplied `p` times, and one `divsd` is
+IEEE correctly rounded — so the bits in the image are the bits `strtod` produces, out of arithmetic
+the image performs on itself. A `f64_bits` builtin was written first and deleted: a constant with
+two representations is a constant that will eventually disagree with itself.
+
+**`{:.N}` is exact; the three shapes that cannot be exact are refused by name.** Multiply by
+`10^N`, `cvtsd2si` (round-half-to-even, which is Rust's rule, which is why `sum 15.000` agrees
+digit for digit), sign from bit 63, `[-]int.frac` assembled in the frame, one `WriteFile`. `{}` on
+an `f64` needs shortest-round-trip `dtoa` and is refused; `%` on two doubles is refused; `{:.N}`
+with `N > 9` is refused. Each refusal is a row in `12 § 8.25`, because a fixed `%.15g` would be a
+*different answer* from the interpreter's, and the one failure this repository does not ship is a
+wrong answer with no diagnostic.
+
+**A struct is a pointer and `n` words of eight bytes; a method is a function with a receiver.**
+`V { x: 1, y: 2 }` allocates `n*8` through the arrays' own `LBL_ALLOC` and writes each field; a
+field the literal omits is an error (`check 69`), because a zero-filled field is a silent wrong
+value. `impl` adds no vtable and no calling convention: `a.dot(b)` and `dot(a, b)` are the same
+call, and `V::new(…)` is a static resolved through the method table. Three tables hold it — `S_SD`,
+`S_SFLD`, `S_MT` — in the one `S` array the compiler's whole state lives in.
+
+**The type is a scan of the source, and the scan's three edge cases were the bugs.** `karatn` keeps
+one bit of type per symbol and no type per expression, so "is this an `f64`" is answered by reading
+the text: `is_f64_at`, `operand_is_f64`, `primary_is_f64`, `f64_scan` (two stopping modes and the
+bracket depth), `member_is_f64`, `cast_end_at`. Three defects came out of the fixture, all of them
+wrong answers rather than crashes: `cast_end_at` encoded "float cast" as `b + 1024` and "other
+cast" as `b + 2048`, so a real byte offset past 1024 collided with the tag and **every literal in a
+file larger than 1 KB was read as a double** (which surfaced sixty lines away as
+`cannot parse near byte 1454 (check 25)`); the integer `idiv` for `/` was still emitted after the
+`f64` branch, so `x / 2.0` divided `1.5` by `0x4000000000000000` and answered `0`; and the right
+operand of an `f64` term arrives in `rcx` while the helper read `rdx`. The encoding is signed now
+(no cast `i`, float `-2*b`, other `-(2*b+1)`), the integer sequences moved into the `else`, and one
+`mov` fixed the third.
+
+**The inversion, recorded rather than hidden.** `karat native` — the Rust direct backend — still
+refuses an `f64` parameter by name (`E-0001`, exit 3), so the compiler written in Karat now accepts
+a language the Rust backend does not. That is why the fixture is `bootstrap/karatn/examples/
+structs.krt` and measured by gate 9, not by `tests/native.ps1`: a fixture belongs to the engine that
+can compile it. The row in `8.9`'s table is left exactly as it was — it is still true of
+`karat native` — and closing it is a Rust pass, not a document edit.
+
+Measured, all fourteen gates green:
+
+  check examples vendor bootstrap --deny-warnings   20 crates / 22 files, 517 functions, 290 goals
+  tests/run.ps1                                     6/6
+  tests/agree.ps1                                   19 checks, 0 failures — 6 crates inside
+                                                    karatc's subset, 9 refused by name
+  bootstrap/diff.ps1                                45 files / 96,945 tokens / 0
+  bootstrap/shape.ps1                               45 files / 741 items / 0
+  bootstrap/census.ps1                              45 files / 527 fn / 8,619 st / 0
+  bootstrap/selfhost.ps1                            fixpoint 134,450 B,
+                                                    FNV AC0C91F7E158B3EB, stage 2 335,400 B, 4/4
+  bootstrap/karatn.ps1                              55/55 — stage 0 344,576 B (native) and
+                                                    487,512 B (C), fixpoint 408,064 B
+  tests/native.ps1                                  24/24, 319,488 B of image
+  tests/proofs.ps1 -Fuzz 30                         10 crates / 122 comparisons / 0 failures
+  tests/bench.ps1                                   every kernel inside its ceiling (sieve was
+                                                    114 ms against a 65 ms baseline on a box that had
+                                                    been building for an hour, and 66 ms re-run)
+  bootstrap/ladder.ps1                              7/7 — karatc 396,487 B → 220,437 B of C →
+                                                    cc 365,128 B → a 408,064 B image → the same
+                                                    image from it → karatc as machine code at
+                                                    247,296 B → the same 220,437 B of C from it
+  bootstrap/subset.ps1                              3/3 by karatc, 5/5 by `karat build`,
+                                                    4 refused by name
+  bootstrap/gui.ps1                                 14/14
+
+Docs: `12 § 8.25` (the struct, the `impl` and `f64`, with the three refusals and the inversion),
+`00 § Canonical numbers` (including a selfhost figure that did not reproduce and is now recorded
+from a measurement), `README`, `AGENTS`, and review log Pass 68.
+
 ## v0.43 — the compiler written in Karat draws
 
 v0.42 gave the *Rust* backend the window host, so `karat build examples/gui-demo` drew. The
