@@ -185,9 +185,10 @@ $expected = @{
     'ifcast'  = "-1 1 1`nbig mid small`n5.000`n0.000`n6`n1`n"
     'parencast' = "100.000`n2400.000`n10.000 0.000`n1.500`n"
     'f64cmp'  = "false true false true false true`ntrue false true false false true`ntrue false false`n3`n"
+    'methods' = "[0]`n[42]`n[-9223372036854775808]`n[-75]`n[ababab]`n[]`n[2.500]`n[-1.00]`n[3.1416]`n[id:    ]`n[hi]`n[7]`n[8]`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

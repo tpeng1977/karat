@@ -1,3 +1,32 @@
+## v0.53 — four methods, and where a digit may live
+
+`vendor/cli` is a table formatter, and a table is written as `.to_string()`, `.repeat(n)` and
+`.to_fixed(n)`. `karatn` refused all three, so it refused `examples/cli-demo`. Three of them are
+lowered now, `.to_string()` on a string being the identity.
+
+- `rt_method` / `rt_method_kind` / `rt_arg_call`: one dispatch for a slot receiver and a literal
+  receiver — `2.5.to_fixed(3)` has no slot, so its kind comes from the first byte of the piece.
+- `__i2s`: divide by ten, write the digits back to front, `i64::MIN` included (the division is
+  unsigned, so `9223372036854775808` survives).
+- `rt_is_str`: `{}` now knows that a method answers a string, which is what stopped
+  `println!("{}", 2.5.to_fixed(3))` from being refused as `{}` on a double.
+- The runtime's labels take 20–39 and 100–109; a program's own labels start at 200, so two names
+  can never share a number.
+
+The first `__i2s` wrote its twelve bytes of digits into its own stack frame and every image printed
+`[` followed by two NULs and `]`: correct where written, zero where read. The digits live in the
+object being returned now. A routine that writes to the stack and then calls the allocator is
+relying on something this backend cannot check, so it does not.
+
+`bootstrap/karatn/examples/methods.krt` is thirteen lines — zero, a positive, `i64::MIN`, a negative,
+a three-character repeat, an empty one, three doubles at three precisions, and receivers reached
+through a function, a `let` and a `mut`. Stage 0, stage 1, stage 2 and the interpreter print the same
+thirteen lines. Still refused by name: `.join(sep)` and a `[str]` literal, which is what the rest of
+`vendor/cli` wants (`12 § 8.34`).
+
+`bootstrap/karatn.ps1` reports 81/81; stage 0 is 412,672 B, the fixpoint 488,448 B, the C route
+526,321 B. `main.krt` is 7,843 lines, 229 functions. The other eleven gates are green.
+
 ## v0.52 — "greater" is not "different"
 
 `0.0 > 0.5` printed `true`. `>` passed the integer `setg` to the double path, and `ucomisd` leaves

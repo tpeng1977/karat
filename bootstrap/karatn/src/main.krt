@@ -176,7 +176,37 @@ const LBL_CAT_DONE = 68;
 const LBL_SEQ_LOOP = 69; // the labels inside `LBL_SEQ`
 const LBL_SEQ_YES = 70;
 const LBL_SEQ_NO = 71;
-const LBL_FIRST = 100; // the first label user code may take
+const LBL_I2S = 20;       // `i64.to_string()`: the decimal of a number, as a string object
+const LBL_I2S_SIGN = 21;  // the labels inside it
+const LBL_I2S_LOOP = 22;
+const LBL_I2S_ALLOC = 23;
+const LBL_I2S_COPY = 24;
+const LBL_I2S_DONE = 25;
+const LBL_I2S_CPY = 100;
+const LBL_I2S_HEAD = 101;
+const LBL_F2S = 27;       // `f64.to_fixed(n)`: a fixed-point decimal, as a string object
+const LBL_F2S_MUL = 28;
+const LBL_F2S_SCL = 29;
+const LBL_F2S_LOOP = 30;
+const LBL_F2S_READY = 31;
+const LBL_F2S_BIG = 32;
+const LBL_F2S_ALLOC = 33;
+const LBL_F2S_SIGN = 34;
+const LBL_F2S_ZEROS = 39;
+const LBL_F2S_REST = 90;
+const LBL_F2S_HEAD = 96;
+const LBL_F2S_ADIG = 97;
+const LBL_F2S_POINT = 99;
+const LBL_F2S_COPY = 98;
+const LBL_F2S_DONE = 102;
+const LBL_REP = 103;      // `str.repeat(n)`: the same bytes n times, as a string object
+const LBL_REP_CLAMP = 104;
+const LBL_REP_K = 105;
+const LBL_REP_I = 106;
+const LBL_REP_NEXT = 107;
+const LBL_REP_DONE = 108;
+const LBL_REP_END = 109;
+const LBL_FIRST = 200; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -2367,6 +2397,343 @@ fn emit_kfix(S: [i64], C: [i64]) {
     tb(S, C, 195);                   // leave; ret
 }
 
+/// `(rcx = i64)` → a string object in `rax` holding its decimal, with the sign. The digits are
+/// built backwards in the frame and copied once, because the length has to be known before the
+/// object exists. `neg` is unsigned-safe: `i64::MIN` has no positive counterpart, and dividing its
+/// bit pattern by ten as an unsigned number is exactly the digit `9223372036854775808` needs.
+fn emit_i2s(S: [i64], C: [i64]) {
+    mark(S, LBL_I2S);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);
+    x_store(S, C, 8, R_CX);
+    x_mov32(S, C, R_DX, 48);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 16, R_AX);
+    x_mov(S, C, R_11, R_AX);
+    x_add8(S, C, R_11, 40);
+    x_store(S, C, 24, R_11);
+    x_load(S, C, R_AX, 8);
+    x_mov(S, C, R_8, R_11);
+    x_test(S, C, R_AX, R_AX);
+    jns_l(S, C, LBL_I2S_SIGN);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 216);
+    mark(S, LBL_I2S_SIGN);
+    x_load(S, C, R_9, 8);
+    tb(S, C, 73);
+    tb(S, C, 193);
+    tb(S, C, 233);
+    tb(S, C, 63);
+    x_store(S, C, 32, R_9);
+    x_test(S, C, R_AX, R_AX);
+    jnz_l(S, C, LBL_I2S_LOOP);
+    x_dec(S, C, R_8);
+    x_byte_b(S, C, R_8, 48);
+    x_jmp(S, C, LBL_I2S_HEAD);
+    mark(S, LBL_I2S_LOOP);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov32(S, C, R_CX, 10);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 241);
+    tb(S, C, 128);
+    tb(S, C, 194);
+    tb(S, C, 48);
+    x_dec(S, C, R_8);
+    x_mov8(S, C, R_8, R_DX);
+    x_test(S, C, R_AX, R_AX);
+    jnz_l(S, C, LBL_I2S_LOOP);
+    mark(S, LBL_I2S_HEAD);
+    x_load(S, C, R_9, 32);
+    x_test(S, C, R_9, R_9);
+    jz_l(S, C, LBL_I2S_CPY);
+    x_dec(S, C, R_8);
+    x_byte_b(S, C, R_8, 45);
+    mark(S, LBL_I2S_CPY);
+    x_load(S, C, R_11, 24);
+    x_mov(S, C, R_CX, R_11);
+    x_sub(S, C, R_CX, R_8);
+    x_load(S, C, R_DX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 10);
+    x_mov(S, C, R_11, R_DX);
+    x_add8(S, C, R_11, 8);
+    x_load(S, C, R_9, 24);
+    mark(S, LBL_I2S_COPY);
+    x_cmp(S, C, R_8, R_9);
+    x_jcc(S, C, CC_GE, LBL_I2S_DONE);
+    x_movzx(S, C, R_AX, R_8);
+    x_mov8(S, C, R_11, R_AX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_11);
+    x_jmp(S, C, LBL_I2S_COPY);
+    mark(S, LBL_I2S_DONE);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_11, R_DX);
+    x_load(S, C, R_AX, 16);
+    x_leave(S, C);
+}
+
+/// `(rcx = the bits of a double, rdx = places)` → a fixed-point decimal as a string object, the
+/// same arithmetic `{:.N}` does: multiply by 10^N, round to nearest even, then put the point N
+/// digits from the right. The digits below one are zero-padded, so `0.0625` with three places is
+/// `0.062` and not `.62`.
+fn emit_f2s(S: [i64], C: [i64]) {
+    mark(S, LBL_F2S);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 176);                  // sub rsp, 176 — locals to 80, digits from 168 down
+    x_store(S, C, 8, R_CX);          // the bits
+    x_store(S, C, 16, R_DX);         // N
+    x_mov(S, C, R_AX, R_CX);
+    x_mov(S, C, R_9, R_AX);
+    tb(S, C, 73);
+    tb(S, C, 193);
+    tb(S, C, 233);
+    tb(S, C, 63);                    // shr r9, 63 — the sign
+    x_store(S, C, 24, R_9);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 186);
+    tb(S, C, 240);
+    tb(S, C, 63);                    // btr rax, 63 — |v|
+    x_movq_x(S, C, 0, R_AX);
+    mov64(S, C, F64_ONE);
+    x_movq_x(S, C, 1, R_AX);         // xmm1 = 1.0, then 10^N
+    mov64(S, C, F64_TEN);
+    x_movq_x(S, C, 2, R_AX);         // xmm2 = 10.0
+    x_load(S, C, R_CX, 16);
+    mark(S, LBL_F2S_MUL);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_F2S_SCL);
+    x_dop(S, C, 1, 2, 89);           // mulsd xmm1, xmm2
+    x_dec(S, C, R_CX);
+    x_jmp(S, C, LBL_F2S_MUL);
+    mark(S, LBL_F2S_SCL);
+    x_dop(S, C, 0, 1, 89);           // |v| * 10^N
+    x_cvt_d2i(S, C, R_AX, 0);        // nearest even
+    x_lea_rsp(S, C, R_9, 168);
+    x_mov(S, C, R_8, R_9);
+    x_test(S, C, R_AX, R_AX);
+    jnz_l(S, C, LBL_F2S_LOOP);
+    x_dec(S, C, R_8);
+    x_byte_b(S, C, R_8, 48);         // zero still has one digit
+    x_jmp(S, C, LBL_F2S_READY);
+    mark(S, LBL_F2S_LOOP);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov32(S, C, R_CX, 10);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 241);                   // div rcx
+    tb(S, C, 128);
+    tb(S, C, 194);
+    tb(S, C, 48);                    // add dl, '0'
+    x_dec(S, C, R_8);
+    x_mov8(S, C, R_8, R_DX);
+    x_test(S, C, R_AX, R_AX);
+    jnz_l(S, C, LBL_F2S_LOOP);
+    mark(S, LBL_F2S_READY);        // the digits are in [r8, r9)
+    x_store(S, C, 64, R_8);
+    x_store(S, C, 72, R_9);
+    x_mov(S, C, R_CX, R_9);
+    x_sub(S, C, R_CX, R_8);          // how many digits
+    x_store(S, C, 40, R_CX);
+    x_load(S, C, R_AX, 16);          // N
+    x_cmp(S, C, R_CX, R_AX);
+    x_jcc(S, C, CC_A, LBL_F2S_HEAD); // more digits than places: there is an integer part
+    // "0." + (N - len) zeros + digits
+    x_load(S, C, R_DX, 24);
+    x_add(S, C, R_DX, R_AX);
+    x_add8(S, C, R_DX, 2);
+    x_store(S, C, 48, R_DX);
+    x_jmp(S, C, LBL_F2S_ALLOC);
+    // digits[0 .. len-N] "." digits[len-N .. len]
+    mark(S, LBL_F2S_HEAD);
+    x_load(S, C, R_DX, 24);
+    x_add(S, C, R_DX, R_CX);
+    x_add8(S, C, R_DX, 1);
+    x_store(S, C, 48, R_DX);
+    mark(S, LBL_F2S_ALLOC);
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 48);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 56, R_AX);
+    x_load(S, C, R_CX, 48);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_mov(S, C, R_11, R_AX);
+    x_add8(S, C, R_11, 8);
+    x_load(S, C, R_CX, 24);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_F2S_SIGN);
+    x_byte_b(S, C, R_11, 45);        // '-'
+    x_inc(S, C, R_11);
+    mark(S, LBL_F2S_SIGN);
+    x_load(S, C, R_8, 64);
+    x_load(S, C, R_9, 72);
+    x_load(S, C, R_AX, 40);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_A, LBL_F2S_BIG);
+    // the value is below one: `0`, `.`, the padding, then every digit
+    x_byte_b(S, C, R_11, 48);        // '0'
+    x_inc(S, C, R_11);
+    x_byte_b(S, C, R_11, 46);        // '.'
+    x_inc(S, C, R_11);
+    x_sub(S, C, R_CX, R_AX);         // N - len, the zeros
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_F2S_REST);
+    mark(S, LBL_F2S_ZEROS);
+    x_byte_b(S, C, R_11, 48);
+    x_inc(S, C, R_11);
+    x_dec(S, C, R_CX);
+    x_test(S, C, R_CX, R_CX);
+    jnz_l(S, C, LBL_F2S_ZEROS);
+    mark(S, LBL_F2S_REST);
+    x_jmp(S, C, LBL_F2S_COPY);
+    // the integer part exists: up to the point, then `.`, then the rest
+    mark(S, LBL_F2S_BIG);
+    x_load(S, C, R_10, 72);
+    x_load(S, C, R_CX, 16);
+    x_sub(S, C, R_10, R_CX);         // where the point goes
+    mark(S, LBL_F2S_ADIG);
+    x_cmp(S, C, R_8, R_10);
+    x_jcc(S, C, CC_GE, LBL_F2S_POINT);
+    x_movzx(S, C, R_AX, R_8);
+    x_mov8(S, C, R_11, R_AX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_11);
+    x_jmp(S, C, LBL_F2S_ADIG);
+    mark(S, LBL_F2S_POINT);
+    x_byte_b(S, C, R_11, 46);        // '.'
+    x_inc(S, C, R_11);
+    mark(S, LBL_F2S_COPY);        // every remaining digit, from r8 to r9
+    x_cmp(S, C, R_8, R_9);
+    x_jcc(S, C, CC_GE, LBL_F2S_DONE);
+    x_movzx(S, C, R_AX, R_8);
+    x_mov8(S, C, R_11, R_AX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_11);
+    x_jmp(S, C, LBL_F2S_COPY);
+    mark(S, LBL_F2S_DONE);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_11, R_DX);        // the NUL
+    x_load(S, C, R_AX, 56);
+    x_leave(S, C);
+}
+
+/// `(rcx = a string, rdx = n)` → the string n times, as a new object. A count below zero is zero,
+/// which is `str::repeat`'s clamp in the interpreter and one `test` here.
+fn emit_rep(S: [i64], C: [i64]) {
+    mark(S, LBL_REP);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 96);                   // sub rsp, 96
+    x_store(S, C, 8, R_CX);          // the source object
+    x_store(S, C, 16, R_DX);         // how many times
+    x_load(S, C, R_CX, 16);
+    x_test(S, C, R_CX, R_CX);
+    jns_l(S, C, LBL_REP_CLAMP);
+    x_store0(S, C, 16);
+    mark(S, LBL_REP_CLAMP);
+    x_load(S, C, R_AX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);                     // mov rax, [rax] — how long the source is
+    x_store(S, C, 24, R_AX);
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 175);
+    tb(S, C, 193);                   // imul rax, rcx
+    x_store(S, C, 32, R_AX);         // how many bytes the answer holds
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 32);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_CX, 32);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_store0(S, C, 48);              // j — where the next byte goes
+    x_store0(S, C, 56);              // k — how many copies are written
+    mark(S, LBL_REP_K);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_REP_END);
+    x_store0(S, C, 64);
+    mark(S, LBL_REP_I);
+    x_load(S, C, R_AX, 64);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_REP_NEXT);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);       // the byte
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);        // mov [rcx], al
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_load(S, C, R_AX, 64);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 64, R_AX);
+    x_jmp(S, C, LBL_REP_I);
+    mark(S, LBL_REP_NEXT);
+    x_load(S, C, R_AX, 56);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 56, R_AX);
+    x_jmp(S, C, LBL_REP_K);
+    mark(S, LBL_REP_END);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 32);
+    x_add(S, C, R_CX, R_DX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_CX, R_DX);        // the NUL past the last byte
+    x_load(S, C, R_AX, 40);
+    x_leave(S, C);
+}
+
 /// `(rcx = 0 or 1, rdx = stream)` → `false` or `true` on that stream. The four and five bytes
 /// are built in the frame rather than read from `.rdata`, so this routine needs no string object
 /// and no fixup: the whole word is two stores and a length. `karat run` and the `c` backend have
@@ -3695,7 +4062,46 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
 /// pointer — or nothing, when the pointer was small enough to fault. `+` is the one operator that
 /// keeps the kind, because `+` on two strings is a concatenation; `-`, `*`, `/` and the four
 /// comparisons all answer numbers.
+/// Does this piece hold a method that answers a string? `{}` has to know, and the three methods
+/// `rt_method` lowers all answer one, whatever the receiver was — `7.to_string()` is a string,
+/// `2.5.to_fixed(2)` is a string, `"x".repeat(3)` is a string (`docs/12 § 8.33`).
+fn rt_is_str(src: str, from: i64) -> bool {
+    let mut i = from;
+    let mut depth = 0;
+    loop invariant { i >= from } {
+        let c = byte_at(src, i);
+        if c == 0 || c == 59 || c == 123 || c == 125 {
+            return false;
+        }
+        if c == 40 || c == 91 {
+            depth += 1;
+        } else if c == 41 || c == 93 {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        } else if c == 44 && depth == 0 {
+            return false;
+        } else if c == 46 && depth == 0 {
+            let a = i + 1;
+            let b = ident_end(src, a);
+            if byte_at(src, skipws(src, b)) == 40 {
+                if name_is(src, a, b, "to_string") || name_is(src, a, b, "to_fixed")
+                    || name_is(src, a, b, "repeat")
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
+    if rt_is_str(src, p) {
+        return true;
+    }
     if !operand_is_str(src, S, p) {
         return false;
     }
@@ -4204,6 +4610,78 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
     true
 }
 
+/// `.name(args)` on a plain value: the three methods that need code rather than a field. A `str`
+/// has `to_string` (itself) and `repeat`; a number has `to_string`; a double has `to_fixed`. The
+/// receiver is in `rax`, so any argument is parsed first and the receiver parked in the frame —
+/// the same order `substr` uses, for the same reason (`docs/12 § 8.33`).
+fn rt_method(src: str, S: [i64], C: [i64], slot: i64, q: i64) -> bool {
+    return rt_method_kind(src, S, C, S[S_SFLAG + slot], q);
+}
+
+/// The same for a value with no slot: a literal knows its kind by its first byte.
+fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
+    if byte_at(src, q) != 46 {
+        return false;
+    }
+    let a = skipws(src, q + 1);
+    let b = ident_end(src, a);
+    if b == a {
+        return false;
+    }
+    let g = skipws(src, b);
+    if byte_at(src, g) != 40 {
+        return false;
+    }
+    S[S_POS] = b;                        // the name is read; `(`, if any, is what comes next
+    if name_is(src, a, b, "to_string") {
+        let e = skipws(src, g + 1);
+        if byte_at(src, e) != 41 {
+            return false;
+        }
+        S[S_POS] = e + 1;
+        if kind == KIND_STR {
+            return true;                 // a string is already itself
+        }
+        if kind == KIND_ARR || kind == KIND_BOOL || kind == KIND_F64 {
+            return false;                // `check 63`: no decimal for these yet, rather than a lie
+        }
+        x_mov(S, C, R_CX, R_AX);
+        call_l(S, C, LBL_I2S);
+        return true;
+    }
+    if name_is(src, a, b, "repeat") && kind == KIND_STR {
+        return rt_arg_call(src, S, C, LBL_REP);
+    }
+    if name_is(src, a, b, "to_fixed") {
+        return rt_arg_call(src, S, C, LBL_F2S);
+    }
+    return false;
+}
+
+/// `(one argument)`: the receiver in `rax` is parked, the argument becomes `rdx`, the receiver comes
+/// back as `rcx`, and `lbl` is called. One shape for both methods that take a number.
+fn rt_arg_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
+    let d = S[S_DEPTH];
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    if !expect(src, S, "(") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    if !expect(src, S, ")") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    x_mov(S, C, R_DX, R_AX);
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d;
+    call_l(S, C, lbl);
+    true
+}
+
 /// One primary: a literal, a name, a call, a construction, and the postfix operators that follow
 /// any of them. `as` is the one postfix this file lifts out, because a cast is a conversion of
 /// whatever came before it and the code that emits each primary does not want to know about it.
@@ -4212,6 +4690,29 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     let mut isf = primary_is_f64(src, S, start);
     if !expr_prim0(src, S, C) {
         return false;
+    }
+    // A literal can carry a method too: `" ".repeat(n)` and `2.5.to_fixed(2)` are the shapes a
+    // table-heavy program is written in, and the receiver is already in `rax` either way. A name
+    // consumed its own `.` inside `expr_prim0`, so what is left here is a value with no slot.
+    let mut pk = 0;
+    if byte_at(src, skipws(src, start)) == 34 {
+        pk = KIND_STR;
+    }
+    if isf {
+        pk = KIND_F64;
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        let q2 = skipws(src, S[S_POS]);
+        if byte_at(src, q2) != 46 {
+            break;
+        }
+        if byte_at(src, q2 + 1) == 46 {
+            break;                       // `0..4` is a range, not a method
+        }
+        if !rt_method_kind(src, S, C, pk, q2) {
+            S[S_ERR] = 63;
+            return false;
+        }
     }
     loop invariant { S[S_POS] >= 0 } {
         let p = skipws(src, S[S_POS]);
@@ -4730,6 +5231,9 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         if byte_at(src, q2) == 46 {      // '.' — a field or a method of the struct it points at
             let sd2 = sym_sd(S, slot);
             if sd2 == 0 {
+                if rt_method(src, S, C, slot, q2) {
+                    return true;
+                }
                 S[S_ERR] = 63;
                 return false;
             }
@@ -5573,7 +6077,7 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             let ap = skipws(src, S[S_POS]);
             let istr = expr_is_str(src, S, ap);
             let isbool = expr_is_bool(src, S, ap);
-            let isf64 = f64_scan(src, S, ap, 0);
+            let isf64 = f64_scan(src, S, ap, 0) && !rt_is_str(src, ap);
             if !expr(src, S, C) {
                 return false;
             }
@@ -7239,6 +7743,9 @@ fn main() {
     emit_kput_i64(S, C);
     emit_kbool(S, C);
     emit_kfix(S, C);
+    emit_i2s(S, C);
+    emit_f2s(S, C);
+    emit_rep(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
     emit_kreadin(S, C);

@@ -2090,6 +2090,68 @@ that answers `bool`, and takes two branches on doubles; stage 0, stage 1 and the
 and the C route at **500,207 B**; `karat check examples vendor bootstrap --deny-warnings` exits 0 over
 20 crates and 22 files with **533 functions** and **308 goals**. Seventeen fixtures.
 
+### 8.33 Four methods, and where a digit may live
+
+`vendor/cli` is a table formatter, and a table is written in four method calls: `.to_string()` on a
+number, `.repeat(n)` on a string, `.to_fixed(n)` on a double, and `.join(sep)` on an array of
+strings. `examples/cli-demo` uses the first three 14 times between them, so a compiler that refuses
+them refuses the demo it exists to serve. The first three are lowered now; `join` and a `[str]`
+literal are named, still refused, in `§ 8.34`.
+
+Three of them are calls and one is an identity, so the dispatch has one entry point per receiver
+kind. `rt_method(src, S, C, slot, q)` reads the kind a `let` recorded in `S[S_SFLAG + slot]` and
+hands it to `rt_method_kind`, which is also what a **literal** receiver uses — `2.5.to_fixed(3)` has
+no slot, and `expr_prim` decides its kind from the first byte (`"` is a string, an `f64_scan` answer
+is a double) before calling the same function. Everything after the `.` is read once: the name
+decides the routine, `rt_arg_call` parses the one argument with the receiver parked in a temporary
+slot, and the call is `rcx = receiver, rdx = argument`.
+
+`.to_string()` on a `str` is the identity — not an optimisation but the semantics, since
+`"hi".to_string()` must answer the same object. On an `i64` it is `__i2s`, which divides by ten and
+writes the digits back to front. On an `f64` or an array it is refused by name rather than answered
+with a decimal point, because `check 63` is cheaper than a lie.
+
+`__i2s` is also where this delivery's one real lesson is. The first version wrote its digits into the
+routine's own frame — `lea r9, [rsp+88]`, then `dec`/`mov [r8], dl` — and every image it produced
+printed `[` followed by two NUL bytes and `]`. The digits were correct where they were written and
+zero where they were read; the same code with the digits written into the *object* the routine is
+about to return printed `42` on the first run. So the twelve bytes of digit buffer live at
+`[object+8]`, the routine copies them down to `[object+8]` after it knows the length, and the frame
+holds only scalars. A routine that writes to the stack and then calls the allocator is a routine
+whose writes are not the compiler's business to prove — and this backend has no way to prove them,
+so it does not rely on them. The buffer is 48 bytes for a 20-digit `i64` with room for the sign, the
+NUL and slack, and the count word is set last, so a partial write can never be printed.
+
+`__f2s` (already emitted for `{:.N}`) and `__rep` take their arguments the same way. The three
+routines occupy labels **20–39** and **100–109**; a program's own labels start at `LBL_FIRST`, which
+moved from 100 to **200** so that the runtime's block stays its own. A label number that two names
+share is a compiler that jumps into the middle of a routine, so there is one place for the numbers
+and no arithmetic on them.
+
+`{}` had to learn one more thing: which pieces answer a string. `rt_is_str` scans a piece at its own
+bracket depth for `.to_string(`, `.to_fixed(` or `.repeat(`, and `expr_is_str` asks it first — without
+that, `println!("{}", 2.5.to_fixed(3))` was refused with `check 25` (`{}` on a double) while the
+value in `rax` was a string the format loop had already built.
+
+`bootstrap/karatn/examples/methods.krt` is the fixture: thirteen lines covering zero, a positive
+number, `i64::MIN`, a negative, a three-character repeat, an empty repeat, three doubles at three
+different precisions and a receiver reached through a function, a `let`, and a `mut` that changes
+between two calls. Stage 0, stage 1, stage 2 and the interpreter print the same thirteen lines.
+
+Measured: `bootstrap/karatn.ps1` reports **81/81** with stage 0 at **412,672 B**, the fixpoint at
+**488,448 B** and the C route at **526,321 B**; `methods.krt` is **10,752 B** of image and **98 B** of
+output. `karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates and 22 files
+with **540 functions** and **310 goals**; `main.krt` is **7,843 lines**, 229 functions, 101 goals.
+Eighteen fixtures.
+
+### 8.34 What `examples/cli-demo` still needs
+
+Named, not in the subset, and each one a row a reader can check: `for n in 2..=LIMIT` (an inclusive
+range), `match` as a value with `0 => { … }` arms, a `[str]` literal and `.join(sep)` on it,
+`.to_string()` on a `bool`, and the alignment slots `{:<12}` / `{:>10}` / `{:>14}`. `karatn` reads
+`vendor/cli` up to `classify`'s `match` today and stops there with `check 21`, which is the honest
+answer: the front end is done, the surface is not.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

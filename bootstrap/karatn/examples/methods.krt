@@ -1,0 +1,31 @@
+// The four methods a table is written in (`12 § 8.33`): `to_string` on a number, `repeat` on a
+// string, `to_fixed` on a double, and `to_string` on a string, which is the identity. The cases
+// are the ones that broke a first attempt: zero, `i64::MIN`, a negative number, an empty repeat,
+// a receiver produced by a call, a `let`, and a `mut` that changes between two calls.
+fn pad(label: str, n: i64) -> str {
+    let line = label.to_string() + ":" + " ".repeat(n);
+    line
+}
+
+fn price(v: f64, places: i64) -> str {
+    v.to_fixed(places)
+}
+
+fn main() {
+    println!("[{}]", 0.to_string());
+    println!("[{}]", 42.to_string());
+    println!("[{}]", (0 - 9223372036854775807 - 1).to_string());
+    println!("[{}]", (0 - 75).to_string());
+    println!("[{}]", "ab".repeat(3));
+    println!("[{}]", "x".repeat(0));
+    println!("[{}]", 2.5.to_fixed(3));
+    println!("[{}]", (0.0 - 1.0).to_fixed(2));
+    println!("[{}]", price(3.14159, 4));
+    println!("[{}]", pad("id", 4));
+    let s = "hi".to_string();
+    println!("[{}]", s);
+    let mut n = 7;
+    println!("[{}]", n.to_string());
+    n = n + 1;
+    println!("[{}]", n.to_string());
+}

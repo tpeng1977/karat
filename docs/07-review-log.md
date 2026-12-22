@@ -1620,3 +1620,30 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
 - **R76-06** Measured: `bootstrap/karatn.ps1` 78/78, stage 0 380,416 B, fixpoint 446,976 B, C route
   500,207 B; `karat check examples vendor bootstrap --deny-warnings` 20 crates / 22 files / 533
   functions / 308 goals, 0 error / 0 warning; seventeen fixtures; `karatn` 7,336 lines.
+
+## Pass 77 — four methods, and where a digit may live (v0.53)
+
+- **R77-01** `vendor/cli` is a table formatter and `examples/cli-demo` calls `.to_string()` on numbers,
+  `.repeat(n)` on strings and `.to_fixed(n)` on doubles fourteen times between them. `karatn` refused
+  all three, so it refused the demo it exists to serve; the refusal was the last item `R74-06` named.
+- **R77-02** The first `__i2s` wrote its digits into its own frame — `lea r9, [rsp+88]`, `dec`, `mov
+  [r8], dl` — and every image it produced printed `[`, two NUL bytes, `]`. Correct where written,
+  zero where read, and no fixture could have said which. The digits live in the object being returned
+  now, and the routine copies them down once it knows the length. A routine that writes to the stack
+  and then calls the allocator relies on something this backend cannot check.
+- **R77-03** `{}` had to learn which pieces answer a string: `rt_is_str` scans at its own bracket depth
+  for `.to_string(`, `.to_fixed(` or `.repeat(`, and both `expr_is_str` and the `isf64` test consult
+  it. Without that, `println!("{}", 2.5.to_fixed(3))` was refused as `{}` on a double while the value
+  in `rax` was a string the format loop had already built.
+- **R77-04** A literal receiver has no slot, so `2.5.to_fixed(3)` dispatched on kind 0 and fell through
+  to `check 63`. `expr_prim` decides the kind from the first byte and calls the same `rt_method_kind`
+  — and then had to learn that `0..4` is a range: the postfix loop took the first `.` of `..` for a
+  method call and refused `for.krt` at `check 63`, a fixture that had been green for nine releases.
+- **R77-05** The runtime's labels were numbered from 100 and a program's own labels started there too.
+  Nothing collided yet; the block is now 20–39 and 100–109 with `LBL_FIRST` at 200, because two names
+  sharing a number is a compiler that jumps into the middle of a routine, and that is not a bug a
+  fixture can be written for after the fact.
+- **R77-06** Measured: `bootstrap/karatn.ps1` **81/81**, stage 0 **412,672 B**, fixpoint **488,448 B**,
+  C route **526,321 B**, eighteen fixtures (`methods.krt` 10,752 B of image, 98 B of output);
+  `karat check examples vendor bootstrap --deny-warnings` 20 crates / 22 files / **540 functions** /
+  **310 goals**, 0 error / 0 warning; `main.krt` **7,843 lines**, 229 fn, 101 goals.

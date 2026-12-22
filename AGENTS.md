@@ -973,3 +973,30 @@ the same six answers from all three engines; `karatn` is 7,336 lines. Seventeen 
 
 Next, still by name: `str.repeat`, `i64.to_string`, `f64.to_fixed`, `arr.join`, `[str]` array literals
 — the runtime methods `examples/cli-demo` and `vendor/cli` need before `karatn` can build them.
+## Baseline, re-measured 2026-12-22, after four runtime methods and a label block that does not collide
+
+`vendor/cli` is a table formatter; `examples/cli-demo` calls `.to_string()` on numbers, `.repeat(n)`
+on strings and `.to_fixed(n)` on doubles. `karatn` refuses none of the three now: `rt_method` reads
+the receiver's kind — `KIND_STR` for `repeat`, the length word for `to_string` — and each routine is
+assembled in the image rather than written in a prelude, which would either move every diagnostic
+byte offset or leave a user call site unable to see the definition.
+
+The digits of `__i2s` live in the object being returned, and that is the load-bearing sentence. The
+first version wrote them into its own frame and every image printed `[`, two NUL bytes, `]`: written
+correctly, read as zero, a routine that writes to the stack and then calls the allocator being
+something this backend cannot make a claim about. The runtime's label block moved to 20-39 and
+100-109 with `LBL_FIRST` at 200, so no program label can share a number with a routine.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 540 functions /
+310 goals**; `diff`/`shape`/`census` report **55 files / 107,357 tokens / 821 items / 572 functions /
+9,681 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` **24/24** over 319,488 B of image;
+`bootstrap/karatn.ps1` reports **81/81** with stage 0 at **412,672 B** (native, 229 functions) and the
+fixpoint at **488,448 B**, identical from the pipe, from an argument, from the compiler's own file
+write and from the C route (**526,321 B**); `bootstrap/karatn/examples/methods.krt` — 13 lines, zero,
+`i64::MIN`, a negative, an empty repeat, a receiver reached through a call — is **10,752 B** of image
+and **98 B** of output, the same from stage 0, stage 1, stage 2 and the interpreter. `karatn` is
+**7,843 lines**, 229 functions, 101 goals. Eighteen fixtures.
+
+Next, still by name (`12 § 8.34`): `for n in 2..=LIMIT`, `match` as a value, a `[str]` literal and
+`.join(sep)` on it, `.to_string()` on a `bool`, and the alignment slots `{:<12}` / `{:>10}` / `{:>14}`.
+`karatn` reads `vendor/cli` up to `classify`'s `match` today and stops with `check 21`.
