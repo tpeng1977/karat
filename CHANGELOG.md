@@ -1,3 +1,51 @@
+## v0.45 — the boundary says its name
+
+`karatn` cannot compile `ui`, and until this release it said so in the least useful way available:
+`karatn: cannot parse near byte 478 (check 92)`. Byte 478 is the offset of the first `const` in
+`examples/gui-demo/src/main.krt` — `const BG_TOP: Color = Color::rgb(19, 26, 43);` — so the
+diagnostic pointed at a byte a reader cannot see and named a check that is about integer literals,
+for a program whose actual problem is that the compiler has no `Color`, no `Canvas`, no `App`, no
+`on_draw` and no window host behind any of them (`12 § 8.24`, `12 § 8.25`). A subset boundary is a
+fact about the compiler; a diagnostic that hides it behind a byte offset is a diagnostic that
+costs the reader an hour to rediscover the boundary.
+
+`uses_ui` scans **line starts** for `use` followed by `ui`. Not a substring search: `karatc`'s own
+source mentions `ui` in comments, and a comment is not an import (`07` Pass 67, R67-08 — the same
+class of mistake, found the same way). When it matches, the driver prints one sentence and exits
+65, the "data error" code it already uses for source it will not compile:
+
+```
+karatn: the window module `ui` is not in this compiler's subset (docs/12 § 8.25)
+```
+
+`bootstrap/karatc` is still accepted and still compiles to 247,296 B, so the scan does not
+over-reach, and `bootstrap/karatn.ps1` asserts both directions — the sentence plus exit 65 plus no
+image for `gui-demo`, and a clean stage-0 build of `karatc` — for **56/56**.
+
+**What this release does not do, stated because the table is the point.** `gui-demo` runs as a
+compiled binary today only through `karatc`: Karat source → C → `cc` (`12 § 8.24`). Compiling it
+with `karatn` needs three layers that are not there yet, and their sizes are not guesses:
+
+| layer | what is missing | size of the work |
+|---|---|---|
+| types | typed `const` with a constructor value; five `ui` type codes, four constructors, 21 method rows | `bootstrap/karatc` learned exactly this in v0.43 and is the porting blueprint |
+| closures | `app.on_draw(|canvas: &mut Canvas| { … })` — `karatn` has no closures at all; it needs a function pointer plus a capture | small, but it moves the calling convention |
+| host | `cgen.rs`'s `UI_RUNTIME`: 3,109 lines of C — Win32 window, GDI double buffer, PNG writer — re-expressed as emitted instructions with `user32`/`gdi32` imports | the largest piece; 3,109 lines of C become machine code |
+
+So the sentence this release adds is truthful and the compiler is still short of the crate. The
+next release that touches `ui` starts at the types row.
+
+**The loop that the new function needed.** The inner scan was written as a `while` with no
+`invariant` and no `decreases`, which `--deny-warnings` refuses (`W-0501`, `W-0502`). It is a
+`loop invariant { j >= i + 3 }` with a `break` now — the same shape as `skipws`, which is the
+function in this compiler that has been scanning whitespace since stage 0. The gate that caught it
+is the gate that keeps the compiler's own source inside the discipline it asks of its users.
+
+Measured: `karat check bootstrap/karatn --deny-warnings` — 207 functions, 83 goals, 0 errors,
+0 warnings from 6,566 lines. `bootstrap/karatn.ps1` — **56/56**. `karat native` stage 0 —
+346,624 B; the fixpoint — **409,600 B**, byte for byte across the pipe, the filename argument,
+`write_bytes` and the C route.
+
 ## v0.44 — a struct, an `impl` and `f64`, in the compiler that has no C behind it
 
 `bootstrap/karatn` is the compiler written in Karat that emits x86-64 and a PE32+ image with

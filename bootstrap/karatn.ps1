@@ -50,12 +50,17 @@ function Compile($compiler, $src, $tag) {
 }
 
 # Run one compiler the way a driver is used: the source named by an argument, the image on
-# stdout. This is the path `arg` + `read_file` exist for (12 § 8.11).
+# stdout. This is the path `arg` + `read_file` exist for (12 § 8.11). The launcher is `cmd /c`
+# for the same reason `Compile` uses it: `Start-Process -RedirectStandardOutput` hands the child a
+# pipe and blocks in `WaitForExit`, and a child that writes more than one pipe buffer into it stops
+# dead (# the 409,600-byte fixpoint image is six buffers). The form being checked is "the source is
+# an argument rather than stdin", and a shell redirect does not change that.
 function CompileByPath($compiler, $src, $tag) {
     $exe = Join-Path $work "$tag.exe"
     $err = Join-Path $work "$tag.err"
-    $p = Start-Process $compiler -ArgumentList ('"' + $src + '"') -RedirectStandardOutput $exe -RedirectStandardError $err -PassThru -NoNewWindow
-    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    $line = '"' + $compiler + '" "' + $src + '" > "' + $exe + '" 2> "' + $err + '"'
+    $null = cmd /c $line
+    if (-not (Test-Path $exe)) { throw "${tag}: the compiler wrote no image: $((Get-Content $err -Raw).Trim())" }
     return $exe
 }
 
@@ -71,7 +76,38 @@ function CompileToPath($compiler, $src, $tag) {
     return $exe
 }
 
-function SameBytes($a, $b) {    $x = [IO.File]::ReadAllBytes($a); $y = [IO.File]::ReadAllBytes($b)
+# Read a file the gate has just produced. Defender opens a freshly written `.exe` for a scan and
+# `ReadAllBytes` — which asks for read access while allowing nobody else anything — fails with "the
+# file is being used by another process". That is a property of the machine and not of the compiler,
+# so the read does two things instead of turning a green build into a red gate: it opens with
+# `FileShare::ReadWrite`, which is compatible with a scanning reader, and it retries for twenty
+# seconds. Both are needed — the share mode covers a reader holding the file, the retry covers a
+# scanner holding it exclusively — and neither weakens the comparison, which is on the bytes.
+function Read-Bytes($path) {
+    $n = 0
+    while ($true) {
+        try {
+            $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $len = $fs.Length
+                $buf = New-Object byte[] $len
+                $got = 0
+                while ($got -lt $len) {
+                    $r = $fs.Read($buf, $got, $len - $got)
+                    if ($r -le 0) { break }
+                    $got += $r
+                }
+                return ,$buf
+            } finally { $fs.Dispose() }
+        } catch {
+            $n++
+            if ($n -ge 600) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+
+function SameBytes($a, $b) {    $x = Read-Bytes $a; $y = Read-Bytes $b
     if ($x.Length -ne $y.Length) { return $false }
     for ($i = 0; $i -lt $x.Length; $i++) { if ($x[$i] -ne $y[$i]) { return $false } }
     return $true
@@ -148,7 +184,7 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', '
     $c = Compile $s2 $src "$name.s2"
     Say ((Get-Item $a).Length -gt 512 -and (SameBytes $a $b) -and (SameBytes $a $c)) ("$name.krt: stage0 == stage1 == stage2 (" + (Get-Item $a).Length + ' B)')
 
-    $img = [IO.File]::ReadAllBytes($a)
+    $img = Read-Bytes $a
     $isPe = $img.Length -ge 0x200 -and $img[0] -eq 0x4D -and $img[1] -eq 0x5A -and $img[0x40] -eq 0x50 -and $img[0x41] -eq 0x45
     $machine = [BitConverter]::ToUInt16($img, 0x44)
     $entry = [BitConverter]::ToUInt32($img, 0x58 + 16)
@@ -159,7 +195,7 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', '
     $out = Join-Path $work "$name.out"
     $r = Start-Process $a -RedirectStandardOutput $out -PassThru -NoNewWindow
     if (-not $r.WaitForExit(60000)) { $r.Kill(); throw "$name.exe did not finish in 60 s" }
-    $got = [IO.File]::ReadAllBytes($out)
+    $got = Read-Bytes $out
     $want = [Text.Encoding]::UTF8.GetBytes($expected[$name])
     $same = $got.Length -eq $want.Length
     if ($same) {
@@ -177,7 +213,7 @@ $se = Compile $stage0 (Join-Path $crate 'examples\stdin-echo.krt') 'stdin-echo'
 $seOut = Join-Path $work 'stdin-echo.out'
 $r = Start-Process $se -RedirectStandardInput $inFile -RedirectStandardOutput $seOut -PassThru -NoNewWindow
 if (-not $r.WaitForExit(60000)) { $r.Kill(); throw 'stdin-echo.exe did not finish in 60 s' }
-$got = [IO.File]::ReadAllBytes($seOut)
+$got = Read-Bytes $seOut
 $want = [Text.Encoding]::UTF8.GetBytes("len 5`nnewlines 2`n")
 $same = $got.Length -eq $want.Length
 if ($same) {
@@ -194,7 +230,7 @@ $af = Compile $stage0 (Join-Path $crate 'examples\args-file.krt') 'args-file'
 $afOut = Join-Path $work 'args-file.out'
 $r = Start-Process $af -ArgumentList 'data.txt', '"two words"' -WorkingDirectory $work -RedirectStandardOutput $afOut -PassThru -NoNewWindow
 if (-not $r.WaitForExit(60000)) { $r.Kill(); throw 'args-file.exe did not finish in 60 s' }
-$got = [IO.File]::ReadAllBytes($afOut)
+$got = Read-Bytes $afOut
 $want = [Text.Encoding]::UTF8.GetBytes("a0 data.txt`na1 two words`nlen 14`nmissing 0`n")
 $same = $got.Length -eq $want.Length
 if ($same) {
@@ -219,6 +255,18 @@ $said = (Get-Content (Join-Path $work 'bad2.err') -Raw).Trim()
 $empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
 Say ($said -like 'karatn: cannot parse*' -and $empty -and $p.ExitCode -eq 65) ("stage 1 refused it too, wrote no image, exit 65: `"$said`"")
 
+#    A refusal by name, not by byte offset. `ui` is the one module this compiler has no lowering for
+#    at all (`12 § 8.25`), and `examples/gui-demo` is the crate that reaches for it. The parser used
+#    to answer `cannot parse near byte 478 (check 92)` — the byte offset of the first `const` a typed
+#    constructor hides behind — which names nothing a reader can act on.
+$uiSrc = Join-Path $root 'examples\gui-demo\src\main.krt'
+$uiExe = Join-Path $work 'ui.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $uiSrc + '"'), ('"' + $uiExe + '"') -RedirectStandardOutput (Join-Path $work 'ui.out') -RedirectStandardError (Join-Path $work 'ui.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not finish in 30 s' }
+$said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
+$empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
+Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*the window module*ui*not in this compiler*') ("stage 0 refused gui-demo by name, wrote no image, exit 65: `"$said`"")
+
 # 7. The status is part of the interface. `exit(code)` is a builtin now because a driver has two
 #    answers and `return` can only express one: a compiler that exits 0 after refusing a program
 #    tells `make` the build succeeded and produced nothing. 65 is "data error", 73 "cannot create".
@@ -238,8 +286,9 @@ Say ($p.ExitCode -eq 73 -and $said -like 'karatn: wrote 0 of*') ("a path that ca
 function Emit($compiler, $src, $tag) {
     $out = Join-Path $work "$tag.c"
     $err = Join-Path $work "$tag.cerr"
-    $p = Start-Process $compiler -ArgumentList ('"' + $src + '"') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
-    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: the compiler did not finish in 120 s" }
+    $line = '"' + $compiler + '" "' + $src + '" > "' + $out + '" 2> "' + $err + '"'
+    $null = cmd /c $line
+    if (-not (Test-Path $out)) { throw "${tag}: the compiler wrote nothing: $((Get-Content $err -Raw).Trim())" }
     return $out
 }
 

@@ -6400,6 +6400,46 @@ fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     -1
 }
 
+/// Whether the source writes `use ui` at the start of a line — the import a crate uses to reach
+/// the window host. Scanned by line starts and not by substring, because `karatc`'s own source
+/// mentions `ui` inside comments and a comment is not an import (`07` Pass 67, R67-08).
+fn uses_ui(src: str) -> bool {
+    let n = len(src);
+    let mut i = 0;
+    let mut at_start = true;
+    while i < n invariant { i >= 0 } decreases { n - i } {
+        let c = byte_at(src, i);
+        if at_start {
+            if c == 32 || c == 9 {
+                i += 1;
+                continue;
+            }
+            if c == 117 && byte_at(src, i + 1) == 115 && byte_at(src, i + 2) == 101 {
+                let mut j = i + 3;
+                loop invariant { j >= i + 3 } {
+                    let d = byte_at(src, j);
+                    if d != 32 && d != 9 {
+                        break;
+                    }
+                    j += 1;
+                }
+                if byte_at(src, j) == 117 && byte_at(src, j + 1) == 105 {
+                    let k = j + 2;
+                    if byte_at(src, k) == 58 || byte_at(src, k) == 59 {
+                        return true;
+                    }
+                }
+            }
+            at_start = false;
+        }
+        if c == 10 {
+            at_start = true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn main() {
     // Three ways in, because a compiler that can only be driven one way is a compiler used one
     // way. `karatn src.krt out.exe` reads the file the first argument names and writes the image
@@ -6427,6 +6467,15 @@ fn main() {
     let S = zeros(S_CAP + 64);
     let C = zeros(524288);
     let M = bytes(2097152);
+
+    // `ui` is the one module this compiler has no lowering for at all — not one type of it, not one
+    // method, not the window host behind it (`12 § 8.25`). One sentence beats what the parser used
+    // to answer for `examples/gui-demo`: `cannot parse near byte 478 (check 92)`, which is the byte
+    // offset of the first `const` a typed constructor hides behind and names nothing.
+    if uses_ui(src) {
+        eprintln!("karatn: the window module `ui` is not in this compiler's subset (docs/12 § 8.25)");
+        exit(65);
+    }
 
     emit_kalloc(S, C);
     emit_kput_i64(S, C);

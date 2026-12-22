@@ -803,3 +803,28 @@ backend — refuses an `f64` parameter by name (`E-0001`, exit 3), so the compil
 accepts a language the Rust backend does not. That is why the fixture is
 `bootstrap/karatn/examples/structs.krt`, measured by gate 9, and not a crate under `tests/native`:
 a fixture belongs to the engine that can compile it.
+
+## Baseline, re-measured 2026-12-22, after the subset boundary learned to say its name
+
+`karatn` has no lowering for `ui` at any level, and it used to answer `examples/gui-demo` with
+`cannot parse near byte 478 (check 92)` — the offset of the first `const` a typed constructor hides
+behind, which names nothing a reader can act on. `uses_ui` scans **line starts** for `use` + `ui`
+(not substrings: `karatc`'s own source mentions `ui` in comments, and a comment is not an import —
+`07` Pass 67 R67-08) and the driver prints one sentence and exits 65 (`12 § 8.25`). `check examples
+vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files, 518 functions, 292 goals**;
+`bootstrap/karatn.ps1` reports **56/56** with stage 0 at **346,624 B** and the fixpoint at **409,600 B**,
+identical from the pipe, from an argument, from the compiler's own `write_bytes` and from the C route.
+
+`examples/gui-demo` is still compiled by `karatc` and not by `karatn`: the three layers the subset is
+missing — typed `const` and the five `ui` types, the `on_draw` closure, and the 3,109-line window host
+as emitted instructions — are enumerated with their sizes in `12 § 8.25` and `CHANGELOG v0.45`, so the
+refusal is truthful and the gap is a number rather than a shrug.
+
+Two harness facts this delivery had to fix, both of them about the machine and not the compiler.
+`Start-Process -RedirectStandardOutput` together with `WaitForExit` deadlocks once the child writes more
+than one pipe buffer, so every image-producing launch in the gate goes through `cmd /c … > file` (the
+fixpoint image is six buffers). And Windows Defender quarantined the freshly written `stage1.exe` as
+`Program:Win32/Contebrew.A!ml` — a false positive on a hand-emitted PE that appears as "the file is
+being used by another process", then "the system cannot execute the specified program", then a missing
+file — so the gate's byte reads open with `FileShare::ReadWrite` and retry for two minutes, and the box
+carries an exclusion for `%TEMP%`; without that exclusion `karatn`'s output does not survive here at all.

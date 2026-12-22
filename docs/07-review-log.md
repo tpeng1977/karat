@@ -1534,3 +1534,13 @@ is a perfectly good encoding until a file is 1 KB long — and the diagnostic po
 offset that had nothing to do with the cause. What found it was the fixture being written the way a
 program is written rather than the way a test is written: 1.8 KB of source, nine `println!`s, a
 struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 and passed.
+
+## Pass 69 — the boundary says its name (v0.45)
+
+| # | Where | Comment | Disposition |
+|---|---|---|---|
+| R69-01 | `12 § 8.25` | A refusal that hands back a byte offset names nothing: `cannot parse near byte 478 (check 92)` is the first `const` a typed constructor hides behind, and the actual gap is a whole module | **fixed**: `uses_ui` scans line starts, the driver prints one sentence and exits 65; `bootstrap/karatc`, whose comments mention `ui`, is still accepted |
+| R69-02 | `00 § Canonical numbers` | The direct-fixpoint and Karat-written rows still carried 55/55, 408,064 B and 206 fn / 81 goals | **fixed**: 56/56, 409,600 B, 346,624 B stage 0, 207 fn / 83 goals, 6,566 lines, 20 crates / 518 fn / 292 goals |
+| R69-03 | `CHANGELOG v0.45` | A release note about a refusal could read as a release note about a capability | **fixed**: the three missing layers are a table with a size per row, and the row that says `gui-demo` is compiled by `karatc` is in `00 § Canonical numbers` as well |
+| R69-04 | `bootstrap/karatn.ps1` | The gate's argument-form launch used `Start-Process -RedirectStandardOutput` + `WaitForExit`, which deadlocks once the image outgrows one pipe buffer | **fixed**: `cmd /c … > file`, with a "wrote no image" diagnostic instead of a 120 s timeout |
+| R69-05 | `bootstrap/karatn.ps1` | A quarantined `stage1.exe` reddens the gate with three different messages, none of which mentions the antivirus | **fixed**: reads open with `FileShare::ReadWrite` and retry for two minutes; `AGENTS.md` records the exclusion the box needs, because the failure is the machine's and not the compiler's |

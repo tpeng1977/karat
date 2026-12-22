@@ -1813,13 +1813,25 @@ it where the Rust backend would have to refuse it would have turned a capability
 The row in `8.9`'s table (`f64 … refused by name`) is still true of `karat native` and is left
 exactly as it was; the Rust pass is what closes it, and until then this paragraph is the record.
 
-**Measured.** `karat check bootstrap/karatn --deny-warnings` reports 206 functions and 81 goals
-from one file of 6,517 lines. `bootstrap/karatn.ps1` reports **55/55**: nine examples, three
+**A refusal by name, where the subset has a name for it.** `ui` is the one module this compiler has
+no lowering for at any level — not `Color` or `Rect`, not one of the twenty-one methods, not
+`on_draw`, not the 3,109-line C window host behind them (`8.24`) — and `examples/gui-demo` is the
+crate that reaches for it. Until v0.45 the answer was the parser's: `cannot parse near byte 478
+(check 92)`, which is the byte offset of the first `const` a typed constructor hides behind and
+names nothing a reader can act on. `uses_ui` scans **line starts** for `use` followed by `ui` — not
+substrings, because `karatc`'s own source mentions `ui` in comments and a comment is not an import
+(`07` Pass 67, R67-08) — and the driver prints one sentence and exits 65. `bootstrap/karatc` is
+still accepted and still compiles to 247,296 B, so the scan does not over-reach. The general rule
+the section is about: when the subset's boundary is a *module*, the diagnostic should say the
+module's name.
+
+**Measured.** `karat check bootstrap/karatn --deny-warnings` reports 207 functions and 83 goals
+from one file of 6,566 lines. `bootstrap/karatn.ps1` reports **56/56**: nine examples, three
 compilers each, and `structs.krt`'s nine lines — `dot 7.25`, `scaled 2.5 5.0 7.5`, `sum 15.000`,
 `pair 7 1.50`, `half 1.500`, `int 3 true`, `cast 10 3.0`, `neg -1.50 -2.25`, `acc 1.00 true` —
-printed byte for byte. The fixpoint is **408,064 B**, up from 316,416, and it holds from the pipe,
-from a filename argument, from the compiler's own `write_bytes`, and from the C route; stage 0 is
-344,576 B through `karat native` and 487,512 B through `karat build`.
+printed byte for byte, plus the named refusal above. The fixpoint is **409,600 B**, and it holds
+from the pipe, from a filename argument, from the compiler's own `write_bytes`, and from the C
+route; stage 0 is 346,624 B through `karat native`.
 
 ## 9. Every core, and the device when there is one
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
