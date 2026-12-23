@@ -2704,6 +2704,73 @@ Measured, this delivery: `karatc` writes **13,661 B** of C for `compute` (`vendo
 `karat run`'s **byte for byte with no mask at all** (`same=True`), and `accel`'s differs in exactly
 the two lines the row allows — `device`, and the three `ms` figures, which the gate has always
 masked for every crate.
+### 8.48 The accelerator builtins in an image that has no threads and no loader
+
+`12 § 9` gives the language four names — `cores()`, `par_run`, `gpu_run`, `gpu_device()` — and asks
+all of them for one integer. `bootstrap/karatn` refused all four by name, and its sentence was
+honest about why: a thread pool and an OpenCL loader are library code, and this compiler's runtime
+is instructions. It is the same argument that kept `ui` out (`12 § 8.25`), one level down: not
+grammar, not types, but a *host*.
+
+`compute` and `accel` are the two crates that need them, and both now compile with **no C anywhere**
+— gate 9 is **121/121** with two rows that did not exist before: `compute` prints the interpreter's
+eight lines byte for byte, and `accel` agrees on the one number its whole crate is about after the
+`device` line is masked.
+
+**The split is the evaluator's, in 128 bits.** `par_run(lo, hi, n, work)` becomes a loop over
+`n` pieces; each piece is `lo + span * i / n` to `lo + span * (i + 1) / n`, which is
+`chunk_bounds`'s expression (`tools/karat/src/interp.rs`, `cgen`'s `krt_chunk`). The product is the
+one-operand `imul` — `rdx:rax` is the whole 128-bit product — and the division is `idiv` on that
+pair, so a span near `2^63` multiplied by `n` cannot wrap. A 64-bit `imul` and a 64-bit `div` would
+have been simpler to emit and would have answered a *different number* for a large enough span,
+which is the one failure this project does not ship.
+
+**The fourth argument is a name, and it stays a name.** `work` is not evaluated: the emitter
+resolves it with `fn_find` and emits `call rel32` to its label inside the loop. A language with no
+function values cannot pass one, so the call site is the only place the address is needed, and it
+is known before the code is written (`12 § 9`'s "`work` is a path, not a value", made mechanical).
+
+**The deviation is stated, not implied.** The pieces run one after another. An image has no
+`CreateThread` runtime and no `dlopen`, and the sum of the pieces does not depend on whether they
+ran at once — `seq`, `par` and `gpu` are the same integer in the image because `12 § 9` requires the
+decomposition to belong to the program and not to the machine. The *columns* time three different
+things in `karat build` and one thing three times here; gate 9 masks the three `ms` figures, and
+`bootstrap/karatn.ps1` says so on the row rather than in a commit message. `gpu_device()` answers
+`none (karatn)` — the truth about *this* engine — where the evaluator answers `none
+(interpreter)` and a `karat build` binary names the GPU it found; that line is the second masked
+one, with its reason on the row.
+
+**One new import, and the table that pays for it.** `cores()` is
+`GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`: a number a program prints about the machine should
+be the machine's answer (`AGENTS.md` rule 10), not a constant this compiler chose. That is the tenth
+kernel32 import, so `ILT_SIZE` 80 → 96, `HN_SIZE` 132 → 158 (the new hint/name entry is 26 bytes at
+offset 132), and the image grew 12,800 B for it. The direct backend's whole import list is now
+`GetStdHandle`, `WriteFile`, `ExitProcess`, `VirtualAlloc`, `ReadFile`, `CreateFileA`,
+`CloseHandle`, `GetCommandLineA`, `GetTickCount64`, `GetActiveProcessorCount` — ten calls, and no
+C runtime under any of them.
+
+**The defect this found is the one the project has met before.** `println!("device   {}",
+gpu_device())` printed `123404416` — the address of the string object — because `{}` decides between
+"write the bytes" and "write the number" by scanning the piece, and the scan knew `arg`, `read_file`,
+`substr` and the four methods, not `gpu_device`. `operand_is_str` knows it now. This is R57-01's
+species (a `str` parameter printed its address) and R89's: the parser's type state is thin enough
+that one missing name turns a string into a pointer with no diagnostic at all.
+
+**The two direct backends have crossed.** `karat native` — the Rust one, the column table in
+`12 § 8.8` — still refuses both crates (`E-0001`, "this expression form is not in the direct subset
+yet"), because its `expr` has no arm for a call whose result is a chunk sum. The compiler written in
+Karat lowers them. That is not a claim about which is better: it is the shape of `12 § 8.11`'s ladder,
+in which the language is now sufficient to write a backend that reaches further than the one that
+bootstrapped it, and what remains on `karat native` is a row in a table rather than a hole in the
+language.
+
+**Measured.** `karat check bootstrap/karatn --deny-warnings` reports **262 functions and 129 goals**
+from one file of 11,194 lines; `bootstrap/karatn.ps1` **121/121**; stage 0 is **617,984 B** through
+`karat native`, the fixpoint **744,960 B** from the pipe, from an argument, from the compiler's own
+`write_bytes` and from the C route (`karatn-c.exe` **671,724 B**); `karatc` writes **383,623 B** of C
+for `karatn`, and `bootstrap/ladder.ps1` is 7/7.
+
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -1,3 +1,39 @@
+## v0.67 — `karatn` reaches `compute` and `accel`: the accelerator builtins, with no threads and no loader
+
+Gate 9 is **121/121** with two rows that did not exist: `examples/compute` — `vendor/math` plus a
+fixed-point Mandelbrot — and `examples/accel` are now compiled by the compiler this repository
+writes in Karat, into an image with no C anywhere, and they print what `karat run` prints.
+`compute`'s eight lines are byte for byte; `accel`'s agree on the one number the crate is about,
+with the `device` line masked on the row and the reason written there.
+
+Four names, and `12 § 9` asks all of them for one integer. `cores()` is
+`GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)` — the tenth kernel32 import, `ILT_SIZE` 80 → 96 and
+`HN_SIZE` 132 → 158 — because a number a program prints about the machine should be the machine's
+answer. `par_run(lo, hi, n, work)` and `gpu_run(...)` lower to the *same* loop: `work` over each of
+the `n` pieces of `[lo, hi)`, added up, split by `chunk_bounds`'s own expression — the one-operand
+`imul` gives the 128-bit product and `idiv` divides that pair, so a span near `2^63` times `n`
+cannot wrap into a different number. The fourth argument stays a name: the emitter resolves it with
+`fn_find` and emits `call rel32`, because a language with no function values cannot pass one.
+
+**The deviation is stated.** The pieces run one after another: an image has no `CreateThread`
+runtime and no `dlopen`. The sum does not depend on whether the pieces ran at once — `12 § 9`
+requires the decomposition to belong to the program and not to the machine — so `seq`, `par` and
+`gpu` are the same integer here too, and `accel`'s `agree` line still passes. `gpu_device()` answers
+`none (karatn)`, the truth about this engine, where the evaluator answers `none (interpreter)` and a
+`karat build` binary names the GPU it found.
+
+**One defect, of a species this project has met before.** `println!("device   {}",
+gpu_device())` printed `123404416` — the address of the string object — because `{}` decides between
+bytes and numbers by scanning the piece and the scan did not know `gpu_device`. It knows it now
+(`operand_is_str`); this is R57-01 again, one missing name turning a string into a pointer with no
+diagnostic at all.
+
+Measured: `karatn` is 11,194 lines / 262 functions / 129 goals; stage 0 is 617,984 B through
+`karat native`; the fixpoint is 744,960 B from the pipe, an argument, the compiler's own
+`write_bytes` and the C route (`karatn-c.exe` 671,724 B); `karatc` writes 383,623 B of C for
+`karatn`; `check` exits 0 over 20 crates / 22 files / 585 functions / 351 goals (582 and 350 until the
+three functions and the goal above landed).
+
 ## v0.66 — `karatc` reaches `compute` and `accel`: the table of crates only the `c` backend builds is empty
 
 Gate 13 is **8/8 with nothing left over**: the two accelerator crates were the last rows of its

@@ -823,6 +823,48 @@ $gotHttp = ((Get-Content (Join-Path $work 'http-s0.out') -Raw) -replace "`r`n","
 Say ($cHttpI -eq 0 -and $cHttp0 -eq 0 -and $gotHttp -eq $wantHttp) `
     ("examples/http-demo compiled with no C prints the interpreter's output byte for byte (v0.61)")
 
+# 18. `examples/compute` — `vendor/math` plus a fixed-point Mandelbrot — calls `par_run` and
+#     `gpu_run` on a chunk function and prints the same sum from one core, from every core and from
+#     the device. An image this compiler writes has neither a thread pool nor an OpenCL loader, so
+#     both names lower to the evaluator's own split run here, and the three sums must still be one
+#     number: the columns are the point of the crate (`12 § 8.48`).
+$computeCrate = Join-Path $root 'examples\compute'
+$computeUnit = @((Join-Path $root 'vendor\math\src\lib.krt'), (Join-Path $computeCrate 'src\main.krt'))
+$eComputeI = Join-Path $work 'compute-i.err'
+$cComputeI = RunSay $karat @('run', ('"' + $computeCrate + '"')) $eComputeI 'compute-i'
+$wantCompute = ((Get-Content (Join-Path $work 'compute-i.out') -Raw) -replace "`r`n","`n")
+$computeExe = Join-Path $work 'compute.s0.exe'
+if (Test-Path $computeExe) { Remove-Item $computeExe }
+$eCompute = Join-Path $work 'compute-s0.err'
+$line = '"' + $stage0 + '" "' + $computeUnit[0] + '" "' + $computeUnit[1] + '" "' + $computeExe + '" 2> "' + $eCompute + '"'
+$null = cmd /c $line
+if (-not (Test-Path $computeExe)) { throw "compute: the compiler wrote no image: $((Get-Content $eCompute -Raw).Trim())" }
+$cCompute0 = RunSay $computeExe @() (Join-Path $work 'compute-s0.err2') 'compute-s0'
+$gotCompute = ((Get-Content (Join-Path $work 'compute-s0.out') -Raw) -replace "`r`n","`n")
+Say ($cComputeI -eq 0 -and $cCompute0 -eq 0 -and $gotCompute -eq $wantCompute) `
+    ("examples/compute compiled with no C prints the interpreter's three sums byte for byte (v0.67)")
+
+# 19. `examples/accel` — the same four names without a library, and the one crate whose output says
+#     where its numbers came from. Two lines are allowed to differ and both are named: `device`,
+#     because an image has no `dlopen` and says `none (karatn)` where the evaluator says
+#     `none (interpreter)`, and the three `ms` figures, which every gate in this repository masks.
+$accelCrate = Join-Path $root 'examples\accel'
+$accelUnit = @((Join-Path $root 'vendor\math\src\lib.krt'), (Join-Path $accelCrate 'src\main.krt'))
+$maskDev = { param($p) (& $mask $p) -replace '(?m)^device\s+.*$','<device>' }
+$eAccelI = Join-Path $work 'accel-i.err'
+$cAccelI = RunSay $karat @('run', ('"' + $accelCrate + '"')) $eAccelI 'accel-i'
+$wantAccel = & $maskDev (Join-Path $work 'accel-i.out')
+$accelExe = Join-Path $work 'accel.s0.exe'
+if (Test-Path $accelExe) { Remove-Item $accelExe }
+$eAccel = Join-Path $work 'accel-s0.err'
+$line = '"' + $stage0 + '" "' + $accelUnit[0] + '" "' + $accelUnit[1] + '" "' + $accelExe + '" 2> "' + $eAccel + '"'
+$null = cmd /c $line
+if (-not (Test-Path $accelExe)) { throw "accel: the compiler wrote no image: $((Get-Content $eAccel -Raw).Trim())" }
+$cAccel0 = RunSay $accelExe @() (Join-Path $work 'accel-s0.err2') 'accel-s0'
+$gotAccel = & $maskDev (Join-Path $work 'accel-s0.out')
+Say ($cAccelI -eq 0 -and $cAccel0 -eq 0 -and $gotAccel -eq $wantAccel) `
+    ("examples/accel compiled with no C agrees with the evaluator on one answer from three engines (v0.67)")
+
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

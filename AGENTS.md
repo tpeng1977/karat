@@ -1330,3 +1330,35 @@ own file write and the C route (665,487 B of exe), and `karatn`-built `karatc` a
 image; `bootstrap/ladder.ps1` 7/7 — `karatc` 411,118 B on the C route, the same 149,493 B of C for
 itself from the compiler built without C, and stage 5 writing `karatn`'s 376,588 B of C. `karatc` is
 4,293 lines / 129 fn / 75 goals; `karatn` is 11,018 lines / 259 fn / 128 goals.
+
+## Baseline, re-measured 2026-12-23, v0.67: `karatn` reaches `compute` and `accel`
+
+The four names of `12 § 9` were the last thing `karatn` refused for a reason that was not grammar:
+they need a thread pool and an OpenCL loader, and an image's runtime is instructions. The refusal was
+right about the host and wrong about the requirement — the evaluator answers them sequentially, in a
+program with no threads — so the decomposition is what got emitted: `cores()` through a tenth kernel32
+import (`GetActiveProcessorCount`, `ILT_SIZE` 80 → 96, `HN_SIZE` 132 → 158, the new hint/name entry 26
+bytes at offset 132); `par_run`/`gpu_run` as the same loop over `n` pieces, split by `chunk_bounds`'s
+one-operand `imul` (a 128-bit `rdx:rax` product) and `idiv` on that pair, with `work` resolved by
+`fn_find` to a direct `call rel32`; `gpu_device()` as an object the image builds (`none (karatn)`).
+The deviation is on the row: pieces run one after another, and gate 9 masks the `device` line and the
+three `ms` figures rather than the sum, because `12 § 9` requires the decomposition to belong to the
+program and not to the machine.
+
+One defect fell out, of R57-01's species: `{}` printed `gpu_device()` as `123404416`, the address of
+the string object, because `operand_is_str` — the list `{}` consults to choose bytes over a number —
+did not know the name. It knows it now.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 585 functions /
+351 goals**; `diff`/`shape`/`census` **58 files / 137,635 tokens / 982 items / 630 functions / 12,629
+statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures;
+`tests/native.ps1` 23/23; `tests/proofs.ps1` 0 failures; `tests/bench.ps1` inside every ceiling;
+`bootstrap/gui.ps1` 14/14; `bootstrap/selfhost.ps1` the C fixpoint and 4/4.
+
+`bootstrap/karatn.ps1` **121/121** — the two new rows are `examples/compute` (byte for byte, no mask)
+and `examples/accel` (one integer from three engines, `device` masked) — with stage 0 at **617,984 B**
+through `karat native`, the fixpoint at **744,960 B** from the pipe, an argument, the compiler's own
+`write_bytes` and the C route (`karatn-c.exe` **671,724 B**), and `karatc` writing **383,623 B** of C
+for `karatn`; `bootstrap/ladder.ps1` **7/7** (stage 0b 228,352 B, stage 2 440,007 B). `karatn` is
+11,194 lines / 262 functions / 129 goals.
+

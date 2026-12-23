@@ -2030,3 +2030,34 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   That difference is a property of the engines, not a bug, so gate 13's row carries
   `mask = '(?m)^device\s+.*$'` and the reason in the row's comment — a masked line has to be named
   on the row it hides, or the mask is a lie with a regex.
+
+## Pass 91 — v0.67: the accelerator builtins enter an image, and one address becomes a string
+
+- **R91-01** `cores`, `par_run`, `gpu_run` and `gpu_device` were refused by one sentence, and the
+  sentence was true: they need a thread pool and an OpenCL loader, and this compiler's runtime is
+  instructions. What it was not true about was the *requirement*: `12 § 9` asks the three columns
+  for one integer, and the integer is the evaluator's own split — which the evaluator computes
+  sequentially, in a program with no threads at all. Closing this gap therefore needed no thread
+  pool, only the decomposition, and the crate that measures it (`accel`) already prints whether the
+  three answers agree. A refusal that names a host is right until someone notices the host is not
+  what the answer depends on.
+- **R91-02** The split is emitted as one-operand `imul` (a 128-bit `rdx:rax` product) followed by
+  `idiv` on that pair, because that is `chunk_bounds`. The 64-bit `imul`/`div` pair is shorter to
+  write and answers a different number once a span near `2^63` is multiplied by `n` — the same
+  class of bug as R88's interval arithmetic and R59's overflow, in a place no fixture in this
+  repository would reach. The 128-bit form costs three bytes and cannot be wrong.
+- **R91-03** `work` stays a name. Resolving it with `fn_find` and emitting `call rel32` inside the
+  loop means no function values, no pointer marshalling and nothing to load at run time; a value
+  would have needed a type the language does not have, which is exactly why `12 § 9` writes the
+  fourth argument as a path rather than as an expression.
+- **R91-04** `println!("device   {}", gpu_device())` printed `123404416`. `{}` chooses between
+  bytes and a number by scanning the piece, and the scan's list of names that answer a `str` did
+  not include the one that had just been added. No diagnostic, no crash, a plausible-looking
+  integer — R57-01's species exactly (a `str` parameter printed its address). The list is a static
+  one in a compiler with no type pass, and every name added to the language surface has to be added
+  to it in the same change or the next `{}` prints a pointer.
+- **R91-05** A tenth import means three hand-maintained constants agree: `ILT_SIZE` 96, `HN_SIZE`
+  158 and the offsets 16, 28, 42, 56, 68, 82, 96, 114, 132 inside it, where 114 + 17 rounds up to
+  the even 132 and 132 + 26 ends at 158. They are a table a reader can add up, which is the only
+  reason a hand-built `.rdata` is defensible; `bootstrap/karatn.ps1` would have said so on the
+  first row if any of the three were off by four.

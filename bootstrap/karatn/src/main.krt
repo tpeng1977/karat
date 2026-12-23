@@ -5859,7 +5859,7 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
         return false;
     }
     if name_is(src, q, e, "read_stdin") || name_is(src, q, e, "read_file") || name_is(src, q, e, "arg")
-        || name_is(src, q, e, "substr")
+        || name_is(src, q, e, "substr") || name_is(src, q, e, "gpu_device")
     {
         return true;
     }
@@ -6764,6 +6764,153 @@ fn rt_arg_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
 /// One primary: a literal, a name, a call, a construction, and the postfix operators that follow
 /// any of them. `as` is the one postfix this file lifts out, because a cast is a conversion of
 /// whatever came before it and the code that emits each primary does not want to know about it.
+// ---- the accelerator builtins, lowered into the image ---------------------------------
+//
+// `12 § 9` gives the language four names and asks all of them for one integer. An image this
+// compiler writes has no thread pool and no OpenCL loader — a runtime made of instructions has no
+// `dlopen` — so `par_run` and `gpu_run` run the pieces one after another, using `chunk_bounds`'s
+// own split, and the answer is the number `seq` produced because the decomposition belongs to the
+// program and not to the machine. `cores()` still asks the host, because a number a program prints
+// about the machine should be the machine's answer (`12 § 8.48`).
+
+/// `lo + span * (i + plus) / n` into `rax`, over the slots `expr_accel` laid out: `lo` in `d`,
+/// `n` in `d + 2`, `span` in `d + 5`, `i` in `islot`. The product is the one-operand `imul`
+/// (`rdx:rax`) and the division is `idiv` on that pair, so this is `chunk_bounds`'s 128-bit
+/// expression and not a 64-bit approximation of it.
+fn acc_bound(S: [i64], C: [i64], d: i64, islot: i64, plus: i64, out: i64) {
+    mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 5));    // span
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + islot));    // i
+    if plus != 0 {
+        x_inc(S, C, R_CX);
+    }
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 233);                   // imul rcx — rdx:rax = span * i, the whole product
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d + 2));    // n
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 249);                   // idiv rcx — truncating, which is what the evaluator does
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));        // lo
+    x_add(S, C, R_AX, R_CX);
+    mov_store(S, C, slot_of(S, S[S_NSYM] + out));
+}
+
+/// A string object built by the image itself: the length word, the bytes and the NUL. A routine has
+/// no source text to intern from, so the bytes are written one immediate at a time — the same
+/// reason `emit_bytes` writes `[` and `]` rather than interning them (`12 § 8.37`, `12 § 8.48`).
+fn lit_obj(S: [i64], C: [i64], s: str) -> bool {
+    x_xor32(S, C, R_CX, R_CX);            // an ordinary allocation, not a typed one
+    x_mov32(S, C, R_DX, len(s) + 9);      // the length word, the bytes, the NUL and slack
+    call_l(S, C, LBL_ALLOC);
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 0);                     // mov qword [rax], len — the length word every `str` starts with
+    t32(S, C, len(s));
+    x_mov(S, C, R_11, R_AX);         // the object, while the cursor walks through its bytes
+    x_lea(S, C, R_CX, R_11, 8);
+    let mut k = 0;
+    while k < len(s) invariant { k >= 0 } decreases { len(s) - k } {
+        x_byte_b(S, C, R_CX, byte_at(s, k));
+        x_add8(S, C, R_CX, 1);
+        k += 1;
+    }
+    x_byte_b(S, C, R_CX, 0);
+    x_mov(S, C, R_AX, R_11);
+    true
+}
+
+/// `par_run(lo, hi, n, work)` and `gpu_run(lo, hi, n, work)`: `work` over each of the `n` pieces of
+/// `[lo, hi)`, added up. Both lower to the *same* code, because both are asked for the same
+/// integer: the difference between them is which engine runs the pieces, and this one runs them
+/// here (`12 § 8.48`).
+fn expr_accel(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        return false;
+    }
+    let d = S[S_DEPTH];
+    // Three expressions, each staged one slot above the last, the way `expr_call` stages its
+    // arguments — an expression that produces the next one must not scribble over a live slot.
+    S[S_DEPTH] = d + 1;
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    S[S_DEPTH] = d + 2;
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    S[S_DEPTH] = d + 3;
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 2));
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    // The fourth argument is a *name*, not an expression: it is the function every piece calls,
+    // and its address is a label this emitter already has. A call through a value would need a
+    // function pointer the language does not have, which is why `12 § 9` writes `work` as a path.
+    let a = skipws(src, S[S_POS]);
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 21;
+        return false;
+    }
+    S[S_POS] = b;
+    let lbl = fn_find(src, S, a, b);
+    if lbl < 0 {
+        S[S_ERR] = 21;
+        return false;
+    }
+    if !expect(src, S, ")") {
+        return false;
+    }
+    // `d + 3` is `i`, `d + 4` is the running sum, `d + 5` the span, `d + 6` and `d + 7` the two
+    // bounds of the piece. Nothing below parses an expression, so the depth only has to clear them.
+    S[S_DEPTH] = d + 8;
+    mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 1));    // hi
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));        // lo
+    x_sub(S, C, R_AX, R_CX);
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 5));           // span, once
+    x_xor32(S, C, R_AX, R_AX);
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 3));           // i = 0
+    x_xor32(S, C, R_AX, R_AX);
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 4));           // sum = 0
+    let l_top = new_lbl(S);
+    let l_done = new_lbl(S);
+    mark(S, l_top);
+    mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 3));
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d + 2));
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, l_done);
+    acc_bound(S, C, d, d + 3, 0, d + 6);
+    acc_bound(S, C, d, d + 3, 1, d + 7);
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d + 6));
+    mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 7));
+    call_l(S, C, lbl);
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d + 4));
+    x_add(S, C, R_AX, R_CX);
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 4));
+    mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 3));
+    x_inc(S, C, R_AX);
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 3));
+    x_jmp(S, C, l_top);
+    mark(S, l_done);
+    mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 4));
+    S[S_DEPTH] = d;
+    true
+}
+
 fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     let start = S[S_POS];
     let mut isf = primary_is_f64(src, S, start);
@@ -7700,12 +7847,34 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         }
         return true;
     }
-    // The accelerator builtins (12 § 9) are the one family this compiler has no lowering for at
-    // all: they need a thread pool and an OpenCL loader, and neither is in an image this file writes.
-    // One sentence beats "cannot parse near byte 9408 (check 21)", which names nothing.
-    if name_is(src, p, e, "gpu_run") || name_is(src, p, e, "par_run") || name_is(src, p, e, "cores") {
-        eprintln!("karatn: the accelerator builtins are not in this compiler's subset (docs/12 § 8.39)");
-        exit(65);
+    // The accelerator builtins (`12 § 9`). `cores()` asks the host; `par_run` and `gpu_run` lower
+    // to the same loop, because both are asked for one integer; `gpu_device()` answers with the
+    // truth about *this* engine — there is no device path in an image with no `dlopen`, and the
+    // sentence says so rather than naming a GPU it is not using (`12 § 8.48`).
+    if byte_at(src, g) == 40 && name_is(src, p, e, "cores") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        x_mov32(S, C, R_CX, 65535);      // ALL_PROCESSOR_GROUPS
+        call_iat(S, C, 9);               // GetActiveProcessorCount
+        tb(S, C, 137);
+        tb(S, C, 192);                   // mov eax, eax — a DWORD back, zero-extended
+        return true;
+    }
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "par_run") || name_is(src, p, e, "gpu_run")) {
+        return expr_accel(src, S, C);
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "gpu_device") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        return lit_obj(S, C, "none (karatn)");
     }
     S[S_ERR] = 21;
     false
@@ -9557,8 +9726,8 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
 // ---- the PE image ---------------------------------------------------------------
 
 const OBJ_BASE = 40;    // past the import descriptor and its terminator
-const ILT_SIZE = 80;    // nine imports and a terminator
-const HN_SIZE = 132;    // 16 + 12 + 14 + 14 + 12 + 14 + 14 + 18 + 18, each entry on an even offset
+const ILT_SIZE = 96;    // ten imports and a terminator
+const HN_SIZE = 158;    // 16 + 12 + 14 + 14 + 12 + 14 + 14 + 18 + 17 + 26, each entry on an even offset
 const DLL_SIZE = 13;    // "kernel32.dll", NUL
 
 fn align(v: i64, a: i64) -> i64 {
@@ -9709,6 +9878,7 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h64(M, base + ilt + 48, rdata_va + hn + 82);
     h64(M, base + ilt + 56, rdata_va + hn + 96);
     h64(M, base + ilt + 64, rdata_va + hn + 114);
+    h64(M, base + ilt + 72, rdata_va + hn + 132);
     h64(M, base + iat, rdata_va + hn);
     h64(M, base + iat + 8, rdata_va + hn + 16);
     h64(M, base + iat + 16, rdata_va + hn + 28);
@@ -9718,6 +9888,7 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h64(M, base + iat + 48, rdata_va + hn + 82);
     h64(M, base + iat + 56, rdata_va + hn + 96);
     h64(M, base + iat + 64, rdata_va + hn + 114);
+    h64(M, base + iat + 72, rdata_va + hn + 132);
     // Each hint/name entry is an ordinal the loader may ignore, then the name, then a NUL, and
     // each entry starts on an even offset: 16, 12, 14, 14, 12, 14, 14, 18 and 16 bytes, which is
     // `HN_SIZE`. The last three are what turn `karatn` from a filter into a compiler you can
@@ -9741,6 +9912,11 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     wstr("GetCommandLineA", M, base + hn + 98);
     h16(M, base + hn + 114, 0);
     wstr("GetTickCount64", M, base + hn + 116);
+    // The tenth import is `cores()` (`12 § 8.48`): the number of processors the host reports, from
+    // the host, because a program that prints a fact about the machine should be printing the
+    // machine's own answer (`AGENTS.md` rule 10).
+    h16(M, base + hn + 132, 0);
+    wstr("GetActiveProcessorCount", M, base + hn + 134);
     wstr("kernel32.dll", M, base + hn + HN_SIZE);
 
     // Fix the displacements now that `.rdata` has an address and every label has an offset.
