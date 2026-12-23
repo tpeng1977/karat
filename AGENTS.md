@@ -1151,3 +1151,16 @@ identical from the pipe, an argument, the compiler's own file write, the C route
 stops at `fn positions(bodies: [Body]) -> [Vec3]`: the `[` of an array-of-struct return type is not
 skipped (`check 83`), after which `bodies[i].m` and a struct-valued `push` need struct strides — the
 next delivery, named in `12 § 8.40` and Pass 82 (R82-06).
+
+## Baseline, re-measured 2026-12-23, after array types parse in signatures
+
+`fn positions(bodies: [Body]) -> [Vec3]` no longer fails at the body brace: `type_end`/`group_end`
+skip a whole type annotation (references, `[T]`/tuple groups, `::` paths, balanced generics) at
+`ret_kind`, function scan and method scan. This is the grammar boundary; address-element indexing
+and struct `push` are the next row (`12 § 8.42`).
+
+`check examples vendor bootstrap --deny-warnings` **20 crates / 22 files / 559 fn / 325 goals**;
+`diff` **62 files / 123,778 tokens**, `shape` **917 items**, `census` **608 fn / 11,310
+statements**, 0 mismatches; `bootstrap/karatn.ps1` **103/103** with `examples/arrtype.krt` newest
+(`0` from both engines), Rust-direct stage 0 **535,040 B** (248 fn / 116 goals, 9,831 lines),
+C route **617,663 B**, fixpoint **641,024 B**.

@@ -1837,3 +1837,27 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   offset through that stride, and `out.push(Body { … })` needs a struct-valued push. That is one
   delivery (struct-element arrays, task #31), not three hot fixes, and it starts from the type grammar
   rather than from codegen.
+
+## Pass 83 — v0.59, the bracket the return-type scan left behind (`12 § 8.41`)
+
+- **R83-01** R82-06 predicted the `[Body]` type skip and the struct-stride codegen as one delivery;
+  they are two. The grammar fix is independent, small and byte-locked by the fixpoint, so it ships
+  alone: `type_end` consumes a complete annotation where `ident_end` consumed one name. The codegen
+  half — element addresses, index-then-field, struct `push` — still changes how an array value is
+  represented and is v0.60.
+- **R83-02** `group_end` counts one bracket kind by its matching close and ignores the others. That
+  is adequate for type text (`Vec<[i64]>` has no `>` inside its inner group), and it does not try to
+  be a lexer: types carry no string or comment in this grammar. An unbalanced annotation returns the
+  NUL position instead of walking past the buffer.
+- **R83-03** The fixture deliberately tests only what changed and runs in both engines: an identity
+  function moves an array pointer and `len` reads the shared length word. It does **not** index a
+  struct element or push one, because neither lowers yet; a fixture that reached for `bodies[i].m`
+  would have pinned the unimplemented half and failed for the wrong reason. The expectation `0` was
+  taken from `karat run` first.
+- **R83-04** What is left for `physics`, in order: `out.push(...)` on a growable address-element
+  array; `bodies[i].p` with the element kind carried from the parameter annotation through the
+  index expression into `expr_member`; a struct-valued argument to `push` (already a pointer from
+  the constructor); then nested `Vec3` fields and `f64` arithmetic. Each gets its own fixture and
+  the interpreter remains the oracle. `http-demo` is the same `.`-past-a-call family as R80 but on a
+  path not covered by v0.56's two continuation sites; the service and GPU crates still need
+  lifetimes/generics/trait items/`asm!` and are not narrowed by this change.

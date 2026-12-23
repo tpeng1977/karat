@@ -1,3 +1,16 @@
+## v0.59 — array-of-struct annotations parse in signatures
+
+`physics` writes `fn positions(bodies: [Body]) -> [Vec3]`, and the return type was one identifier
+scan that stopped at `[`, so the body brace failed as `check 83`. `type_end`/`group_end` now skip a
+whole annotation — references, outer `[T]`/`(T,…)` groups, `::` paths and balanced `<…>` generics —
+at all three signature sites. This is the grammar boundary only; struct-element indexing and
+`push` are the next row.
+
+- New `bootstrap/karatn/examples/arrtype.krt`: an identity fn over `[Body]`, `len` of its result,
+  `0` from both engines. `karatn.ps1` **103/103**, fixpoint **641,024 B** from the pipe, argument,
+  self-write and C route; Rust-direct stage 0 **535,040 B** (248 fn / 116 goals, 9,831 lines).
+- `check` 20 crates / 559 fn / 325 goals; diff 62 files / 123,778 tokens; shape 917; census
+  608 fn / 11,310 statements, all 0 mismatch. Docs `12 § 8.41`, Pass 83.
 ## v0.58 — named `f64` constants, and a negative immediate decoded as unsigned
 
 `examples/physics` opens with `const G: f64 = 1.0;`, and a float constant was the one const shape

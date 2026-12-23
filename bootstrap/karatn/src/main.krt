@@ -540,6 +540,83 @@ fn ident_end(src: str, p: i64) -> i64 {
     i
 }
 
+/// Past the close matching the opening bracket at `p`, nesting the same kind. The types this
+/// compiler skips contain no string, so bytes are counted without a lexer; an unbalanced input
+/// answers the NUL position rather than running off the buffer.
+fn group_end(src: str, p: i64) -> i64 {
+    let open = byte_at(src, p);
+    let mut close = 93;                 // ']'
+    if open == 40 {                     // '('
+        close = 41;
+    }
+    if open == 60 {                     // '<'
+        close = 62;
+    }
+    let n = len(src);
+    let mut depth = 0;
+    let mut i = p;
+    loop invariant { i >= p } decreases { n - i } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            return i;
+        }
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The position just past one type annotation beginning at `p`: an optional `&`/`&mut`, an outer
+/// array/tuple group `[T]`/`(T, U)`, or an identifier path with `::` separators and balanced
+/// generic `<…>` / array `[…]` groups. The parameter scan stops at `,` or `)`, but the
+/// return-type skip used to be one `ident_end`, which left the `[` of `-> [Body]` unconsumed and
+/// then reported the body's `{` missing as `check 83` (`12 § 8.41`).
+fn type_end(src: str, p: i64) -> i64 {
+    let mut i = skipws(src, p);
+    if byte_at(src, i) == 38 {          // '&'
+        i = skipws(src, i + 1);
+        let mb = ident_end(src, i);
+        if mb - i == 3 && name_is(src, i, mb, "mut") {
+            i = skipws(src, mb);
+        }
+    }
+    let c0 = byte_at(src, i);
+    if c0 == 91 || c0 == 40 {           // a leading `[T]` or `(T, …)` is the whole outer shape
+        return group_end(src, i);
+    }
+    loop invariant { i >= p } {
+        i = skipws(src, i);
+        let a = ident_end(src, i);
+        if a == i {
+            return i;
+        }
+        i = a;
+        loop invariant { i >= a } {
+            let g = skipws(src, i);
+            let c = byte_at(src, g);
+            if c == 60 || c == 91 || c == 40 {
+                i = group_end(src, g);
+                continue;
+            }
+            break;
+        }
+        let g2 = skipws(src, i);
+        if byte_at(src, g2) == 58 && byte_at(src, g2 + 1) == 58 {   // `::`
+            i = g2 + 2;
+            continue;
+        }
+        break;
+    }
+    i
+}
+
 /// Is the source range `[a, b)` the same bytes as the range packed in `pk`?
 fn seq(src: str, a: i64, b: i64, pk: i64) -> bool {
     let a2 = pk / 16777216;
@@ -634,7 +711,7 @@ fn ret_kind(src: str, S: [i64], at: i64) -> i64 {
         return 0;
     }
     let u = skipws(src, t + 2);
-    let w = ident_end(src, u);
+    let w = type_end(src, u);
     if w == u {
         return 0;
     }
@@ -8785,7 +8862,7 @@ fn parse_fn_at(src: str, S: [i64], C: [i64], sd: i64) -> bool {
     if byte_at(src, q) == 45 && byte_at(src, q + 1) == 62 {  // '->'
         S[S_POS] = q + 2;
         let r = skipws(src, S[S_POS]);
-        S[S_POS] = ident_end(src, r);
+        S[S_POS] = type_end(src, r);
     }
     // `req { … }` and `ens { … }` are contracts, not code: this backend proves nothing, so it reads
     // past them the way it reads past a loop's `invariant` (`12 § 8.29`).
@@ -9163,7 +9240,7 @@ fn scan_method(src: str, S: [i64], sd: i64) -> bool {
     if byte_at(src, q2) == 45 && byte_at(src, q2 + 1) == 62 {  // '->'
         S[S_POS] = q2 + 2;
         let r2 = skipws(src, S[S_POS]);
-        S[S_POS] = ident_end(src, r2);
+        S[S_POS] = type_end(src, r2);
     }
     loop invariant { S[S_POS] >= 0 } {
         if kw(src, S, "req") || kw(src, S, "ens") {

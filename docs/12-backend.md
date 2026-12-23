@@ -2416,6 +2416,23 @@ array-of-struct type in `fn positions(bodies: [Body]) -> [Vec3]`: the return-typ
 identifier and leaves the `[`, so the opening brace is missing (`check 83`), and after that
 `bodies[i].m` needs an array whose elements carry a struct stride. That is the struct-array row, not
 this one.
+### 8.41 Type grammar in signature position: `[Body]`, `&[T]`, `<…>`, `::`
+
+`examples/physics` declares `fn positions(bodies: [Body]) -> [Vec3]`. The parameter scan already
+skipped to `,` or `)`, but the return type was consumed with one `ident_end`, which stops on the
+opening `[`; the parser then looked for the body's `{` while the cursor was still at `[Vec3]` and
+reported `check 83`. `type_end` now reads one whole annotation — an optional `&`/`&mut`, a leading
+array/tuple group, or an identifier path with `::` segments and balanced `<…>`/`[…]`/`(…)` groups
+via `group_end` — and the three signature sites (`ret_kind`, the function scan, the method scan) use
+it. Types decide little in this backend (every struct is an address), so this is a parse boundary,
+not a new representation: an array of struct still moves as one pointer and its length word is read
+by `len`.
+
+`bootstrap/karatn/examples/arrtype.krt` pins the boundary with an identity function over `[Body]`
+and `len` of its result; both engines print `0`, and `bootstrap/karatn.ps1` reports **103/103** with
+the fixpoint byte for byte at **641,024 B**. The next wall is the value model, not the grammar:
+`out.push(bodies[i].p)` needs a growable array whose elements are addresses and an index followed
+by `.field`, recorded as the struct-array row (`12 § 8.42` next).
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -1,0 +1,15 @@
+// Array-of-struct annotations in parameter and return position. The elements are addresses in
+// this backend, so an identity function moves the array pointer and `len` reads its length word.
+struct Body {
+    m: f64,
+}
+
+fn pass(bodies: [Body]) -> [Body] {
+    bodies
+}
+
+fn main() {
+    let empty = [];
+    let same = pass(empty);
+    println!("{}", len(same));
+}
