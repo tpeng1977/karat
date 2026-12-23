@@ -1,3 +1,17 @@
+## v0.63 — the second generation
+
+The gate proved one compiler agrees with itself; it did not prove the chain closes across two
+builds. Section 8b: the C that `karatc` — itself built by `karatn`, no C compiler anywhere in that
+build — wrote for `karatn` is compiled once by `cc`, and the `karatn` that comes out must write the
+same **728,064 B** image stage 0 writes. It does (`karatn: 116/116`).
+
+Two things this row measured rather than assumed. The intermediate compiler's tables were sized by
+reading a 259-function file, so this is the only gate row that runs the enlarged `karatc` layout and
+then uses what came out of it; a table one function short of its largest input fails here and not at
+`karatc`'s own 117 (`12 § 8.43`). And the second generation is **156 s** on this box against stage 0's
+two, because `karatc` writes the checked arithmetic and the `krt_at` calls `karatn` proves away —
+`CompileToPath` grew a limit parameter for it rather than the gate growing a lie. Same source, slower
+compiler, same bytes.
 ## v0.62 — the largest source in the gate
 
 `bootstrap/karatn.ps1` compared the C the karatn-built `karatc` writes on a 2 KB fixture and on

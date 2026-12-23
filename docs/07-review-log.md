@@ -1927,3 +1927,21 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
 - **R86-03** The `(v0.62)` labels on the physics/http-demo gate output were wrong: both crates landed
   in the v0.61 commit `f1b73b7`. Messages and comments now say v0.61; v0.62 is only the gate row.
 
+## Pass 87 — v0.63, the chain across two builds
+
+- **R87-01** "The fixpoint holds" was proven for one build of one compiler. The new row takes the C
+  that a compiler *built without C* wrote for the largest source in the repository, compiles it with
+  `cc`, and requires the result to write the same 728,064 B. Nothing in the earlier eight sections
+  could catch a defect that only appears in a compiler which has read a 259-function file and is then
+  asked to compile it.
+- **R87-02** The first attempt at this row compared C against C and failed correctly: `cc` of the C
+  for a *compiler* is a compiler, not a `karatc`, and asking it for C got an image. The row is written
+  against the image, which is the thing both routes should agree on and the thing `SameBytes` on
+  `$s1` already held.
+- **R87-03** 156 s against 2 s is a number worth keeping: the C route carries the checks `karatn`
+  proves away, so the correct instrument for it is a longer limit, not a fabricated pass. A gate that
+  timed out here would have said "the second generation is broken" when it was only slow.
+- **R87-04** A redirection mistake of mine, recorded because it is easy to repeat: `> file` on a
+  native command in PowerShell re-encodes stdout, so a 728,064-byte image came back starting `00 00`
+  instead of `4D 5A` and 648,183 bytes differed. The gate's `Compile` helper uses `cmd /c … > …` and
+  `CompileToPath` lets the compiler open its own file, which is why the gate never had this bug.

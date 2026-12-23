@@ -70,12 +70,12 @@ function CompileByPath($compiler, $src, $tag) {
 # Run one compiler the way a driver is used *and* let it open its own output: two arguments, no
 # redirection at all. This is the form that needs `bytes` and `write_bytes` — a program that
 # constructs a binary image in memory and puts it on the disk itself (docs/01 § 19).
-function CompileToPath($compiler, $src, $tag) {
+function CompileToPath($compiler, $src, $tag, $limitMs = 120000) {
     $exe = Join-Path $work "$tag.exe"
     $err = Join-Path $work "$tag.err"
     if (Test-Path $exe) { Remove-Item $exe }
     $p = Start-Process $compiler -ArgumentList ('"' + $src + '" "' + $exe + '"') -RedirectStandardOutput (Join-Path $work "$tag.stdout") -RedirectStandardError $err -PassThru -NoNewWindow
-    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "${tag}: compiler did not finish in 120 s" }
+    if (-not $p.WaitForExit($limitMs)) { $p.Kill(); throw "${tag}: compiler did not finish in $([int]($limitMs / 1000)) s" }
     if (-not (Test-Path $exe) -or (Get-Item $exe).Length -eq 0) { throw "${tag}: the compiler wrote no image: $((Get-Content $err -Raw).Trim())" }
     return $exe
 }
@@ -391,6 +391,25 @@ $stage2 = Join-Path $work 'karatc-stage2.exe'
 $ok = $LASTEXITCODE -eq 0
 if ($ok) { $r = Emit $stage2 $kcOwn 'karatn-fix'; $ok = SameBytes $p $r }
 Say $ok ("fixpoint through karatn: cc of the C karatn-built karatc wrote emits the same $((Get-Item $p).Length) B again")
+
+# 8b. The second generation. Everything above proves one compiler agrees with itself; this row
+#     proves the *chain* closes: the C that `karatc` — itself built by `karatn`, no C compiler
+#     anywhere in that build — wrote for `karatn` is compiled once by `cc`, and the `karatn` that
+#     comes out must write the same image stage 0 wrote. The intermediate compiler read a
+#     259-function source to size its own tables (`12 § 8.43`), so this is also the row where a
+#     table one function short of the largest input fails: a fixpoint on `karatc`'s own 117
+#     functions cannot see it.
+$knFromC = Join-Path $work 'karatn-from-karatc-c.exe'
+& $Cc -std=c11 -O2 -I $kcCrate $u -o $knFromC 2>&1 | Select-Object -First 6
+$okL = $LASTEXITCODE -eq 0
+if ($okL) {
+    # 156 s on this box against stage 0's two: `karatc` writes the checked arithmetic and the
+    # `krt_at` calls that `karatn` proves away, so the same source runs through a slower compiler.
+    # The limit is the machine's patience, not the compiler's contract.
+    $img = CompileToPath $knFromC $knOwn 'karatn-from-karatc-image' 600000
+    $okL = (Test-Path $img) -and (SameBytes $img $s1)
+}
+Say $okL ("second generation: cc of the C the no-C karatc wrote for karatn is a karatn that writes the same $($l1) B image")
 
 # 9. The trap, in one message. Until v0.27 an image karatn wrote exited 70 for an index off the
 #    end and said nothing, while both `tools/karat` engines printed

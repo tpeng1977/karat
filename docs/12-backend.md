@@ -2532,6 +2532,13 @@ CN 16912 / FT 18960 / CLS 18976 / NS 20512` now, and `karatc` writes **375,957 B
 where the C-route compiler writes the same bytes, which is what `tests/agree.ps1` and
 `bootstrap/ladder.ps1` check rather than assume.
 
+The chain is checked one link further than it was: `bootstrap/karatn.ps1` section 8b compiles that
+375,957 B of C once with `cc`, and the `karatn` that comes out must write the same **728,064 B**
+image stage 0 wrote — a compiler whose tables were sized by reading a 259-function file, built with
+no C compiler anywhere in its own build, then handed the largest source in the repository. It takes
+156 s against stage 0's two, because `karatc` writes the checked arithmetic and the `krt_at` calls
+that `karatn` proves away: the same source, a slower compiler, the same bytes (`12 § 8.43`, Pass 87).
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
