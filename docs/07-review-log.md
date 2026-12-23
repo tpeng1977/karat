@@ -1686,3 +1686,47 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   moved into the byte-for-byte table. A number array keeps a refusal, now with a number on it
   (`check 99`) and a fixture behind it, because `[1, 2, 3]` as one address is exactly what rule 14
   forbids.
+
+## Pass 79 — v0.55, the last rendering (`12 § 8.37`)
+
+- **R79-01** `{}` on a number array was the last refusal in `karatn`'s own list and it is a rendering
+  now: `__anum` (142–150) is `__astr` with eight-byte elements, each one through `__i2s` in both
+  passes. Two passes because the length word has to be written before a byte goes into the object and
+  cannot be known until every element has been measured — the same reason `__join` and `__astr` are
+  two. The cost is a second conversion per element and a dropped object: one arena, and the answer
+  does not depend on when the arena hands the memory back.
+- **R79-02** `bytes(n)` and `zeros(n)` are the same buffer shape and print differently — `[4 bytes]`
+  against `[0, 0, 0]` — so a fifth sharing of `KIND_ARR` would have been a wrong answer for one of
+  them. `KIND_BYTES` is the sixth kind, recorded by `bytes_is_buf`, and `__bshow` writes the count
+  through `__i2s` and then ` bytes]` as seven immediates. The seven bytes are the point: a routine has
+  no source text to intern a literal from, and `strobj` needs source.
+- **R79-03** A refusal is only as good as its reach. `whole_arr_kind` answered for a bare name, so
+  `println!("{}", zeros(3))` printed `123076608` — an address in the shape of a number, exit 0. Rule
+  14's failure again, one level down: not a refusal and not a crash, two engines answering the same
+  question differently. `print_slot` now asks `bytes_is_buf`, `str_arr_is_lit` and `let_is_arr` about
+  the expression when the slot does not answer.
+- **R79-04** A whole **struct** value is refused by name (`check 100`, `examples/struct-print.krt`).
+  `karat run` writes `P { x: 1, y: 2 }`; this compiler's struct is a block of one-word fields with no
+  names and no field types in the image, so `p.x` prints and `p` does not. The refusal is the honest
+  form of "not yet", and the address of the block is not.
+- **R79-05** Three bugs, two of which printed a wrong answer rather than dying, and the pattern is
+  worth writing down: `__bshow` filled from position zero, so the digits overwrote the `[`
+  (`123011072 bytes]` — wrong by one byte reads like a formatting quirk); `__i2s` reads its argument
+  in `rcx` and `__bshow` left the count in `rax`, so the number that printed was the buffer's address
+  in decimal, and `__anum` only escaped the same bug because it had the element in both registers;
+  label 151 was already `LBL_BYTES`, the `bytes(n)` constructor — two `mark` calls for one number sent
+  the call to the constructor, which printed a buffer's contents as its own count. A label space with
+  a list is what turns the third into a rename instead of an evening.
+- **R79-06** Measured: `bootstrap/karatn.ps1` reports **91/91** — `arrays-num.krt` moved from the
+  refusal row into the byte-for-byte table (six lines, expectation taken from `karat run` first) and
+  `struct-print.krt` is the refusal row; `karat check examples vendor bootstrap --deny-warnings` 20
+  crates / 22 files, 550 functions, 316 goals, 0 error; `diff` 58 files / 118,681 tokens / 0;
+  `shape` 891 items / 0; `census` 590 functions / 10,809 statements / 0; `karat native
+  bootstrap/karatn` **498,688 B**; that compiler writes **599,040 B** from its own 9,180-line source,
+  from the pipe, from an argument and from a path it opens itself; `bootstrap/ladder.ps1` **7/7** —
+  311,623 B of C for `karatn`, one `cc`, a 599,040 B fixpoint from both stages, and `karatc` as
+  machine code at 250,368 B writing the same 311,623 B of C.
+- **R79-07** The gate's own text was wrong for a delivery: the comment above `arrays-num` said the
+  composition "does not exist" and the assertion said `check 99`. Both changed with the code, which
+  is the ordering `AGENTS.md` asks for — a fixture that keeps asserting a refusal after the answer
+  exists is a test that pins yesterday.

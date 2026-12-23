@@ -1,0 +1,12 @@
+//! struct-print: `{}` on a whole struct value is refused by name. `karat run` writes
+//! `P { x: 1, y: 2 }`; here a struct is a block of one-word fields and its field names are not in
+//! the image, so the slot is refused rather than printing the address of that block (`12 § 8.37`).
+//! `check 100`, exit 65, no image.
+
+struct P { x: i64, y: i64 }
+
+fn main() {
+    let p = P { x: 1, y: 2 };
+    println!("{}", p.x);
+    println!("{}", p);
+}

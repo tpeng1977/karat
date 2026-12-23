@@ -188,9 +188,10 @@ $expected = @{
     'methods' = "[0]`n[42]`n[-9223372036854775808]`n[-75]`n[ababab]`n[]`n[2.500]`n[-1.00]`n[3.1416]`n[id:    ]`n[hi]`n[7]`n[8]`n"
     'slots'   = "inc 6`nzero unit odd`n---- 3`n[ 1 2 3]`nlexer -> parser -> evaluator`nfalse true`n[    42] [ab    ]`nn       7`n44 4464 5`n"
     'arrays-str' = "[a, bc, ]`na`nbc`n[]`na-bc-`na, bc, `n0. a`n1. bc`n2. `n"
+    'arrays-num' = "[0, 0, 0]`n[1, -2, 300]`n[7, 8]`n[]`nbytes [4 bytes]`na=[0, 0, 0] l=[1, -2, 300]`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -308,18 +309,17 @@ if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not fi
 $said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
 $empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
 Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*the window module*ui*not in this compiler*') ("stage 0 refused gui-demo by name, wrote no image, exit 65: `"$said`"")
-#    A refusal with a number on it, and the number is the point: `{}` on a `[str]` is the
-#    interpreter's own rendering now, but `{}` on a number array would need every element through
-#    `__i2s` and the `, ` composed between them, and this compiler has the routine and not the
-#    composition. `[1, 2, 3]` would print one address; `check 99` is the answer that is not a lie
-#    (`12 § 8.36`).
-$numArrSrc = Join-Path $crate 'examples\arrays-num.krt'
-$numArrExe = Join-Path $work 'arrays-num.exe'
-$p = Start-Process $stage0 -ArgumentList ('"' + $numArrSrc + '"'), ('"' + $numArrExe + '"') -RedirectStandardOutput (Join-Path $work 'anum.out') -RedirectStandardError (Join-Path $work 'anum.err') -PassThru -NoNewWindow
-if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'arrays-num: stage 0 did not finish in 30 s' }
-$said = (Get-Content (Join-Path $work 'anum.err') -Raw).Trim()
-$empty = (-not (Test-Path $numArrExe)) -or ((Get-Item $numArrExe).Length -eq 0)
-Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 99*') ("stage 0 refused ``{}`` on a number array by name, wrote no image, exit 65: `"$said`"")
+#    A refusal with a number on it, and the number is the point: `{}` on a whole struct value.
+#    `karat run` writes `P { x: 1, y: 2 }`; here a struct is a block of one-word fields and the field
+#    names are not in the image, so `{}` on `p` is refused by name instead of printing the address of
+#    that block. `check 100` is the answer that is not a lie (`12 § 8.37`).
+$spSrc = Join-Path $crate 'examples\struct-print.krt'
+$spExe = Join-Path $work 'struct-print.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $spSrc + '"'), ('"' + $spExe + '"') -RedirectStandardOutput (Join-Path $work 'sp.out') -RedirectStandardError (Join-Path $work 'sp.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'struct-print: stage 0 did not finish in 30 s' }
+$said = (Get-Content (Join-Path $work 'sp.err') -Raw).Trim()
+$empty = (-not (Test-Path $spExe)) -or ((Get-Item $spExe).Length -eq 0)
+Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 100*') ("stage 0 refused ``{}`` on a struct by name, wrote no image, exit 65: `"$said`"")
 
 #    `["a", "b"]` used to be refused at `check 94`, because an array was eight-byte words with no
 #    element type and `{}` on a read would have printed an address where `karat run` prints text.

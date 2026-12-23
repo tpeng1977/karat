@@ -240,6 +240,18 @@ const LBL_ASTR_COPY = 138;
 const LBL_ASTR_CNEXT = 139;
 const LBL_ASTR_KINC = 140;
 const LBL_ASTR_DONE = 141;
+const LBL_ANUM = 142;    // `(rcx = a `[i64]` buffer)` → `[e0, e1, …]`, each element through `__i2s`
+const LBL_ANUM_LEN = 143;
+const LBL_ANUM_LNEXT = 144;
+const LBL_ANUM_SEP0 = 145;
+const LBL_ANUM_FILL = 146;
+const LBL_ANUM_COPY = 147;
+const LBL_ANUM_CNEXT = 148;
+const LBL_ANUM_KINC = 149;
+const LBL_ANUM_DONE = 150;
+const LBL_BSHOW = 151;   // `(rcx = a `bytes` buffer)` → `[N bytes]`, the interpreter's own words
+const LBL_BSHOW_COPY = 152;
+const LBL_BSHOW_CNEXT = 153;
 const LBL_FIRST = 200; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
@@ -254,6 +266,7 @@ const KIND_ARR = 2;      // a `[i64]` or a `bytes`: `x[i]` is an element
 const KIND_BOOL = 3;     // `true` or `false`: `{}` writes the word, not `1` (`01 § 19`)
 const KIND_F64 = 4;      // an `f64`: its eight bytes are the double's bits, and `{:.N}` prints it
 const KIND_ARRSTR = 5;   // a `[str]`: `x[i]` is an object, `.join(sep)` walks it, `{}` prints it
+const KIND_BYTES = 6;    // a `bytes`: `{}` prints `[N bytes]`, not its elements (`12 § 8.37`)
 const KIND_STRUCT = 100; // `KIND_STRUCT + id` — a pointer to a block of one-word fields
 
 // The three bit patterns the float support needs, spelled as decimal words because this compiler
@@ -3097,6 +3110,309 @@ fn emit_astr(S: [i64], C: [i64]) {
     x_load(S, C, R_AX, 40);
     x_leave(S, C);
 }
+/// `(rcx = a `[i64]` buffer)` → `[e0, e1, …]` with a space after every comma, which is what the
+/// interpreter prints for `zeros(3)` and for `[1, -2, 300]`. Two passes over the buffer: the first
+/// asks `__i2s` for each element's decimal and adds its length up, the second copies those decimals
+/// into the object the answer is. The objects the first pass made are dropped — one arena, and the
+/// second pass needs them again anyway (`12 § 8.37`).
+fn emit_anum(S: [i64], C: [i64]) {
+    mark(S, LBL_ANUM);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 128);                  // sub rsp, 128
+    x_store(S, C, 8, R_CX);          // the buffer
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — n, the buffer's length word
+    x_store(S, C, 16, R_AX);         // n
+    x_mov32(S, C, R_AX, 2);
+    x_store(S, C, 24, R_AX);         // total = 2, for the two brackets
+    x_store0(S, C, 32);              // k
+    mark(S, LBL_ANUM_LEN);
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ANUM_LNEXT);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);           // past the length word
+    x_load(S, C, R_DX, 32);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // mov rcx, [rcx + rdx*8] — the element, eight bytes
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx — the number `__i2s` wants
+    call_l(S, C, LBL_I2S);           // → its decimal, as a string object
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 8);                     // mov rcx, [rax] — that object's length
+    x_load(S, C, R_AX, 24);
+    x_add(S, C, R_AX, R_CX);
+    x_store(S, C, 24, R_AX);
+    x_load(S, C, R_AX, 32);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_ANUM_SEP0);       // the first element has no `, ` in front of it
+    x_load(S, C, R_AX, 24);
+    x_add8(S, C, R_AX, 2);
+    x_store(S, C, 24, R_AX);
+    mark(S, LBL_ANUM_SEP0);
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 32, R_AX);
+    x_jmp(S, C, LBL_ANUM_LEN);
+    mark(S, LBL_ANUM_LNEXT);
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 24);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 40, R_AX);         // the object
+    x_load(S, C, R_CX, 24);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // the length word
+    x_store0(S, C, 32);              // k
+    x_mov32(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);         // where the next byte goes
+    x_mov32(S, C, R_AX, 91);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_mov8(S, C, R_CX, R_AX);        // `[`
+    mark(S, LBL_ANUM_FILL);
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ANUM_DONE);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 32);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // the element, eight bytes
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx
+    call_l(S, C, LBL_I2S);
+    x_store(S, C, 56, R_AX);         // the element's decimal object
+    x_store0(S, C, 64);              // j
+    mark(S, LBL_ANUM_COPY);
+    x_load(S, C, R_CX, 56);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov rcx, [rcx] — its length
+    x_load(S, C, R_AX, 64);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ANUM_CNEXT);
+    x_load(S, C, R_CX, 56);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 64);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 64);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 64, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_jmp(S, C, LBL_ANUM_COPY);
+    mark(S, LBL_ANUM_CNEXT);
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_ANUM_KINC);
+    x_mov32(S, C, R_AX, 44);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_mov32(S, C, R_AX, 32);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    mark(S, LBL_ANUM_KINC);
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 32, R_AX);
+    x_jmp(S, C, LBL_ANUM_FILL);
+    mark(S, LBL_ANUM_DONE);
+    x_mov32(S, C, R_AX, 93);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);        // `]`
+    x_load(S, C, R_AX, 48);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 48, R_AX);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_CX, R_DX);        // the NUL past the last byte
+    x_load(S, C, R_AX, 40);
+    x_leave(S, C);
+}
+/// `(rcx = a `bytes` buffer)` → `[N bytes]`, the sentence the interpreter prints for one. The count
+/// is the buffer's own length word through `__i2s`; the seven bytes after it are written into the
+/// answer rather than interned as a literal, because a routine has no source text to intern from
+/// (`12 § 8.37`).
+fn emit_bytes(S: [i64], C: [i64]) {
+    mark(S, LBL_BSHOW);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 96);                   // sub rsp, 96
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — n, the buffer's length word
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax — `__i2s` reads its argument there
+    call_l(S, C, LBL_I2S);           // its decimal, as a string object
+    x_store(S, C, 56, R_AX);         // the digits
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 8);                     // mov rcx, [rax] — how many digits
+    x_store(S, C, 64, R_CX);
+    x_load(S, C, R_AX, 64);
+    x_add8(S, C, R_AX, 8);           // `[` + digits + ` bytes]`
+    x_store(S, C, 24, R_AX);         // total
+    x_xor32(S, C, R_CX, R_CX);
+    x_load(S, C, R_DX, 24);
+    x_add8(S, C, R_DX, 9);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 40, R_AX);         // the object
+    x_load(S, C, R_CX, 24);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // the length word
+    x_mov32(S, C, R_AX, 91);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_mov8(S, C, R_CX, R_AX);        // `[`
+    x_mov32(S, C, R_AX, 1);
+    x_store(S, C, 32, R_AX);         // pos: past the `[`
+    x_store0(S, C, 72);              // j
+    mark(S, LBL_BSHOW_COPY);
+    x_load(S, C, R_CX, 56);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov rcx, [rcx] — the digits' length
+    x_load(S, C, R_AX, 72);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_BSHOW_CNEXT);
+    x_load(S, C, R_CX, 56);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 72);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 32);
+    x_add(S, C, R_CX, R_DX);
+    x_mov8(S, C, R_CX, R_AX);
+    x_load(S, C, R_AX, 72);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 72, R_AX);
+    x_load(S, C, R_AX, 32);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 32, R_AX);
+    x_jmp(S, C, LBL_BSHOW_COPY);
+    mark(S, LBL_BSHOW_CNEXT);
+    // ` bytes]`, seven bytes, each one straight into the answer.
+    x_load(S, C, R_CX, 40);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 32);
+    x_add(S, C, R_CX, R_DX);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 32);                    // mov byte [rcx], ' '
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);                     // add rcx, 1
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 98);                    // `b`
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 121);                   // `y`
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 116);                   // `t`
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 101);                   // `e`
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 115);                   // `s`
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 93);                    // `]`
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 1);
+    tb(S, C, 198);
+    tb(S, C, 1);
+    tb(S, C, 0);                     // the NUL past the last byte
+    x_load(S, C, R_AX, 40);
+    x_leave(S, C);
+}
 /// `(rcx = string object, rdx = width, r8 = 0 for `{:>w}` or 1 for `{:<w}`)` → a string object of
 /// exactly `width` bytes, the source at one end and spaces at the other. A source already at least
 /// that long is returned untouched, which is what both format specifiers mean.
@@ -4540,6 +4856,18 @@ fn let_is_arr(src: str, p: i64) -> bool {
     byte_at(src, skipws(src, e)) == 40
 }
 
+/// Is the expression starting at `p` the call `bytes(n)`? The buffer is the same shape as `zeros(n)`
+/// — a length word and the bytes after it — but the interpreter renders it `[N bytes]` instead of
+/// listing its elements, so `{}` has to know which of the two it was given (`12 § 8.37`).
+fn bytes_is_buf(src: str, p: i64) -> bool {
+    let q = skipws(src, p);
+    let e = ident_end(src, q);
+    if !name_is(src, q, e, "bytes") {
+        return false;
+    }
+    byte_at(src, skipws(src, e)) == 40
+}
+
 /// The kind of an array an expression names *whole*: `names` answers, `names[0]` and `names.join(x)`
 /// do not, because those are about an element and about a method. -1 when the piece is not a
 /// variable at all (`12 § 8.36`).
@@ -4554,7 +4882,7 @@ fn whole_arr_kind(src: str, S: [i64], p: i64) -> i64 {
         return -1;
     }
     let k = S[S_SFLAG + slot];
-    if k != KIND_ARR && k != KIND_ARRSTR {
+    if k != KIND_ARR && k != KIND_ARRSTR && k != KIND_BYTES {
         return -1;
     }
     let a = byte_at(src, skipws(src, e));
@@ -4562,6 +4890,27 @@ fn whole_arr_kind(src: str, S: [i64], p: i64) -> i64 {
         return -1;                   // indexed, a method, a call: not the array itself
     }
     k
+}
+
+/// Is the expression a whole struct value, one whose `{}` would have to spell the type's name and
+/// every field? `p` and not `p.x`: a field is a number and prints as one. The interpreter writes
+/// `P { x: 1, y: 2 }`, which needs the field names in the image, and this backend has none — so the
+/// slot is refused by name rather than printing the address of the block (`12 § 8.37`).
+fn whole_struct_kind(src: str, S: [i64], p: i64) -> bool {
+    let q = skipws(src, p);
+    let e = ident_end(src, q);
+    if e == q {
+        return false;
+    }
+    let slot = sym_find(src, S, q, e);
+    if slot < 0 {
+        return false;
+    }
+    if S[S_SFLAG + slot] < KIND_STRUCT {
+        return false;
+    }
+    let a = byte_at(src, skipws(src, e));
+    a != 91 && a != 46 && a != 40
 }
 
 /// Is this initializer an array literal whose first element is a string? `["a", "b"]` and
@@ -6326,6 +6675,9 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     if let_is_arr(src, vp) {
         kind = KIND_ARR;            // `zeros(n)` and `bytes(n)` are buffers, whatever else they look like
     }
+    if bytes_is_buf(src, vp) {
+        kind = KIND_BYTES;          // `bytes(n)`: `{}` prints `[N bytes]`, not N numbers
+    }
     if str_arr_is_lit(src, vp) {
         kind = KIND_ARRSTR;         // `["a", "b"]`: the same buffer, an object address per element
     }
@@ -6845,13 +7197,30 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
     tb(S, C, 137);
     tb(S, C, 69);
     tb(S, C, 240);                 // mov [rbp-16], rax — the value, parked
-    let ak = whole_arr_kind(src, S, ap);
-    if ak == KIND_ARR {
-        S[S_POS] = ap;
-        S[S_ERR] = 99;             // a number array: every element would need its own printer
-        return false;
+    let mut ak = whole_arr_kind(src, S, ap);
+    if ak < 0 {
+        // A fresh buffer written straight into the slot — `zeros(3)`, `[7, 8]`, `bytes(2)` — is the
+        // same three kinds, and without this the address of the buffer printed as a number
+        // (`12 § 8.37`).
+        if bytes_is_buf(src, ap) {
+            ak = KIND_BYTES;
+        } else {
+            if str_arr_is_lit(src, ap) {
+                ak = KIND_ARRSTR;
+            } else {
+                if let_is_arr(src, ap) {
+                    ak = KIND_ARR;
+                } else {
+                    if whole_struct_kind(src, S, ap) {
+                        S[S_POS] = ap;
+                        S[S_ERR] = 100; // `P { x: 1, y: 2 }` needs the field names; the block has none
+                        return false;
+                    }
+                }
+            }
+        }
     }
-    if ak == KIND_ARRSTR {
+    if ak == KIND_ARR || ak == KIND_ARRSTR || ak == KIND_BYTES {
         if width >= 0 {
             S[S_POS] = i;
             S[S_ERR] = 98;         // a width on an array is a spec this subset does not carry
@@ -6863,7 +7232,16 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
         tb(S, C, 139);
         tb(S, C, 77);
         tb(S, C, 240);             // mov rcx, [rbp-16] — the buffer
-        call_l(S, C, LBL_ASTR);    // `[e0, e1, …]`, the rendering `karat run` prints
+        if ak == KIND_ARR {
+            call_l(S, C, LBL_ANUM); // `[e0, e1, …]` — the numbers
+        } else {
+            if ak == KIND_BYTES {
+                call_l(S, C, LBL_BSHOW);  // `[N bytes]`
+            } else {
+                call_l(S, C, LBL_ASTR);   // `[e0, e1, …]` — the strings
+            }
+        }
+        // Each of the three answers with one object: the rendering `karat run` prints.
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 69);
@@ -8703,6 +9081,8 @@ fn main() {
     emit_pad(S, C);
     emit_b2s(S, C);
     emit_astr(S, C);
+    emit_anum(S, C);
+    emit_bytes(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
     emit_kreadin(S, C);

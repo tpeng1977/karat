@@ -1034,3 +1034,26 @@ functions / 10,475 statements / 0 mismatches**; `bootstrap/karatn.ps1` reports *
 at **473,088 B** and a self-compiled image of **564,736 B** from 8,800 lines of source; `karatn`
 builds `bootstrap/karatc` as a **249,344 B** image with no C, and the C that compiler writes for its
 own source is **134,450 B**, byte-identical from either route and reproduced by one `cc`.
+## Baseline, re-measured 2026-12-23, after a number array learned to print
+
+`{}` on a number array prints now, and so does `{}` on a `bytes`: `[0, 0, 0]`, `[1, -2, 300]`,
+`[7, 8]` written straight into the slot, `[]`, and `[4 bytes]` — each one the interpreter's own
+line, byte for byte. `__anum` (labels 142–150) is `__astr` with eight-byte elements through `__i2s`;
+`KIND_BYTES` is the sixth kind and `__bshow` (151–153) writes the count and then ` bytes]`. `{}` on a
+whole **struct** value is refused by name at `check 100` (`examples/struct-print.krt`): `karat run`
+writes `P { x: 1, y: 2 }` and this compiler's struct carries no field names.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files, 550 functions,
+316 goals**; `diff`/`shape`/`census` **58 files / 118,681 tokens / 891 items / 590 functions / 10,809
+statements / 0 mismatches**; `bootstrap/karatn.ps1` **91/91** — `examples/arrays-num.krt` moved from
+the refusal row into the byte-for-byte table and `examples/struct-print.krt` is the refusal row;
+`karat native bootstrap/karatn` **498,688 B** (242 fn, 492,796 B of x86-64); that compiler writes
+**599,040 B** from its own 9,180-line source, identical from the pipe, from an argument and from a
+path it opens itself; `bootstrap/ladder.ps1` **7/7** — 311,623 B of C for `karatn`, one `cc -O2`,
+599,040 B from both stages, `karatc` as machine code at 250,368 B writing the same 311,623 B of C.
+
+Two bugs printed a wrong answer rather than dying, and both are one character wide: `__bshow` filled
+from position zero, so the digits overwrote the `[`; and `__i2s` reads its argument in `rcx` while
+`__bshow` left the count in `rax`, so the number that printed was a buffer address in decimal. The
+third was a label number — 151 was already `LBL_BYTES`, the `bytes(n)` constructor — which is why the
+label space is a list with names on it.

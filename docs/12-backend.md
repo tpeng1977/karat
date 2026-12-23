@@ -2238,11 +2238,10 @@ word before any of it. That last detail is the whole routine: `__join` and `__as
 for one reason — the length has to be written into the object before a byte goes into it, and it
 cannot be known until every element has been measured.
 
-A **number** array is refused by name instead: `check 99`, exit 65, no image
-(`examples/arrays-num.krt`). The composition it would need is `__i2s` per element and `, ` between
-them — the routine exists and the composition does not — and `[1, 2, 3]` printed as one address is
-the failure rule 14 forbids. A row with a number on it and a fixture behind it is the honest form of
-"not yet".
+A **number** array was refused by name at first — `check 99`, exit 65, no image — because the
+composition it needs is `__i2s` per element and `, ` between them, and `[1, 2, 3]` printed as one
+address is the failure rule 14 forbids. That refusal is gone: § 8.37 is the composition, and
+`examples/arrays-num.krt` is one of the byte-for-byte rows now.
 
 **Two bugs, and neither was a crash in the interesting case.** `mov rax, [rcx]` was written with
 ModRM `0x00` — that is `[rax]`, not `[rcx]` — and the image died with `0xC0000005` on the first
@@ -2256,6 +2255,53 @@ The fixture moved with the code. It used to be the gate's one refusal-with-a-num
 of the byte-for-byte rows: 37 B of output, eight lines, taken from `karat run` before the image
 existed, through `["a", "bc", ""]` — the empty element included, because an empty object is where a
 length and an address stop agreeing by accident.
+
+### 8.37 A number array prints, a `bytes` says how many, and a struct is refused
+
+Two more renderings, because the interpreter has them and an image that printed an address where
+`karat run` prints a list is the same defect § 8.36 closed one level up.
+
+**A number array is `[e0, e1, …]`.** `__anum` (labels 142–150) is `__astr` with one difference: an
+element is eight bytes of the buffer, not an object, so each one goes through `__i2s` first and the
+length the first pass adds up is the length of the decimal that call answers with. Both passes call
+`__i2s`, so a five-element array converts ten times and drops five — one arena, allocated in the
+order the two passes ask, and a dropped object costs nothing but the bytes it took. The buffer is
+the same one `zeros` makes: a length word, then the elements.
+
+**A `bytes` says `[N bytes]`.** `karat run` prints `[4 bytes]` for `bytes(4)`, not four zeros, and
+the two buffers have the same shape — a length word and the bytes after it — so the word beside the
+name is what tells them apart. `KIND_BYTES` is the sixth kind, recorded by `bytes_is_buf` (the name
+`bytes`, then `(`); `__bshow` (labels 151–153) writes `[`, the count through `__i2s`, and the seven
+bytes ` bytes]` as immediates, because a routine has no source text to intern a literal from.
+`zeros(3)` and `[1, -2, 300]` keep `KIND_ARR` and print their elements.
+
+**The three kinds are read from the source, not only from the slot.** `whole_arr_kind` answers only
+for a bare name, so `println!("{}", zeros(3))` — a buffer written straight into the slot — fell
+through to the number printer and printed `123076608`, an address in the shape of a number, exit 0.
+`print_slot` now asks `bytes_is_buf`, `str_arr_is_lit` and `let_is_arr` about the expression itself
+when the slot does not answer, which is the same three-way decision one level down.
+
+**A struct is refused by name: `check 100`.** `karat run` writes `P { x: 1, y: 2 }`, and this
+compiler's struct is a block of one-word fields with no names and no field types in the image —
+`p.x` is an offset it computed, not a lookup. Printing the block's address instead would be a wrong
+answer that looks like data, so `whole_struct_kind` refuses `{}` on a whole struct value
+(`examples/struct-print.krt`) while `p.x` keeps printing the number it is.
+
+**Three bugs, and two of them printed the wrong thing rather than dying.** `mov byte [rcx], imm8` in
+`__bshow` ran with the write position at zero, so the digits overwrote the `[` and the line came out
+`123011072 bytes]` — a rendering wrong in exactly one byte, which reads like a formatting quirk.
+`__i2s` reads its argument in `rcx`, and `__bshow` left it in `rax`, so the count that printed was
+the buffer's address in decimal; `__anum` got away with the same call only because it had copied the
+element into `rax` and left it in `rcx` as well. And the label number 151 was already `LBL_BYTES`,
+the `bytes(n)` constructor: two `mark` calls for one number, so the call went to the constructor and
+printed a buffer's contents as its own count. The fix is a name and not a number — `LBL_BSHOW` —
+which is why the label space has a list.
+
+The fixture moved the other way this time. `examples/arrays-num.krt` was the gate's refusal row; it
+is a byte-for-byte row now, six lines through `zeros(3)`, a literal with a negative element,
+`[7, 8]` written straight into the slot, `zeros(0)`, `bytes(4)` and two arrays in one line. The
+refusal row is `examples/struct-print.krt`.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

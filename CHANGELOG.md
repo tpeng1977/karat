@@ -1,3 +1,40 @@
+## v0.55 — a number array prints, and a `bytes` says how many
+
+`{}` on a number array was the last refusal in this compiler's own list, and v0.54 made the other
+two renderings work. It prints now, `[e0, e1, …]`, byte for byte what `karat run` prints — and so
+does `{}` on a `bytes`, which is `[N bytes]` and not the N zeros it holds.
+
+- `__anum` (labels 142–150): `__astr` with eight-byte elements. Both passes go through `__i2s` —
+  the first to learn each decimal's length, the second to copy it — so a five-element array converts
+  ten times and drops five. One arena; a dropped object costs the bytes it took.
+- `KIND_BYTES`, the sixth kind, recorded by `bytes_is_buf`: `zeros(n)` and `bytes(n)` are the same
+  buffer shape and print differently, so the word beside the name has to say which it is.
+  `__bshow` (labels 151–153) writes `[`, the count through `__i2s`, then ` bytes]` as seven
+  immediates — a routine has no source text to intern a literal from.
+- The three array kinds are asked of the **expression**, not only of the slot. `whole_arr_kind`
+  answers for a bare name, so `println!("{}", zeros(3))` fell through to the number printer and
+  printed `123076608`: an address in the shape of a number, exit 0.
+- `{}` on a whole **struct** value is refused by name: `check 100`, exit 65, no image.
+  `karat run` writes `P { x: 1, y: 2 }`; here a struct is a block of one-word fields with no names
+  in the image, so `p.x` prints and `p` does not — and the address of the block is not an answer.
+
+Three bugs, two of which printed a wrong answer rather than dying:
+
+- `__bshow` filled the object from position zero, so the digits overwrote the `[` and the line came
+  out `123011072 bytes]`. Wrong by one byte is the kind of wrong that reads like a formatting quirk.
+- `__i2s` reads its argument in `rcx`; `__bshow` left the count in `rax` and the buffer in `rcx`, so
+  the count that printed was the buffer's address in decimal. `__anum` got away with the same call
+  only because it had the element in both registers.
+- Label 151 was already `LBL_BYTES`, the `bytes(n)` constructor. Two `mark` calls for one number
+  meant the call went to the constructor and printed a buffer's contents as its own count. The fix
+  is a name — `LBL_BSHOW` — and the reason the label space has a list.
+
+The gate moved with the code: `examples/arrays-num.krt` was the refusal row and is a byte-for-byte
+row now (six lines), and `examples/struct-print.krt` is the refusal row that has a number on it.
+`bootstrap/karatn.ps1` reports **91/91**; `diff`/`shape`/`census` report 58 files / 118,681 tokens /
+891 items / 590 functions / 10,809 statements / 0 mismatches; `ladder.ps1` **7/7**. `12 § 8.37` is
+the section.
+
 ## v0.54 — cli-demo compiles with no C
 
 The crate this line of work existed for compiles with no C anywhere and prints the interpreter's 36
