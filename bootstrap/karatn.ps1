@@ -377,6 +377,15 @@ $p = Emit $kc $kcOwn 'karatn-self'
 $q = Emit $ref $kcOwn 'ref-self'
 Say ((Get-Item $p).Length -gt 50000 -and (SameBytes $p $q)) ("and for its own source ($((Get-Item $p).Length) B)")
 
+# The largest source is the other compiler: 259 functions, and the static tables in `karatc`
+# are sized from the biggest file it has read (`12 § 8.43`). This row is the one that went red at
+# `index 6400 is out of bounds for length 6400` when the function table stopped at 256; a check on
+# `karatc`'s own 117 functions could not see it.
+$knOwn = Join-Path $root 'bootstrap\karatn\src\main.krt'
+$u = Emit $kc $knOwn 'karatn-on-karatn'
+$v = Emit $ref $knOwn 'ref-on-karatn'
+Say ((Get-Item $u).Length -gt 300000 -and (SameBytes $u $v)) ("and for karatn itself, the largest source ($((Get-Item $u).Length) B)")
+
 $stage2 = Join-Path $work 'karatc-stage2.exe'
 & $Cc -std=c11 -O2 -I $kcCrate $p -o $stage2 2>&1 | Select-Object -First 6
 $ok = $LASTEXITCODE -eq 0
@@ -777,7 +786,7 @@ Say ($cPhysI -eq 0 -and $cPhys0 -eq 0 -and $gotPhys -eq $wantPhys) `
 
 # 17. `examples/http-demo` — HTTP/1.1 parse, route and serialise (`vendor/cli` + demo), using
 #     `split`, `starts_with`, `to_lower`, `trim`, chained methods on `[str]` indexing and struct
-#     fields, and `len(r.body).to_string()`. Output must match `karat run` byte for byte (v0.62).
+#     fields, and `len(r.body).to_string()`. Output must match `karat run` byte for byte (v0.61).
 $httpCrate = Join-Path $root 'examples\http-demo'
 $httpUnit = @((Join-Path $root 'vendor\cli\src\lib.krt'), (Join-Path $httpCrate 'src\main.krt'))
 $eHttpI = Join-Path $work 'http-i.err'
@@ -792,7 +801,7 @@ if (-not (Test-Path $httpExe)) { throw "http-demo: the compiler wrote no image: 
 $cHttp0 = RunSay $httpExe @() (Join-Path $work 'http-s0.err2') 'http-s0'
 $gotHttp = ((Get-Content (Join-Path $work 'http-s0.out') -Raw) -replace "`r`n","`n")
 Say ($cHttpI -eq 0 -and $cHttp0 -eq 0 -and $gotHttp -eq $wantHttp) `
-    ("examples/http-demo compiled with no C prints the interpreter's output byte for byte (v0.62)")
+    ("examples/http-demo compiled with no C prints the interpreter's output byte for byte (v0.61)")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

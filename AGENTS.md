@@ -1213,7 +1213,7 @@ inside its ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **134,455 B** (`s
 FNV-1a `A88F0B7B05407547`) and 4/4; `bootstrap/ladder.ps1` 7/7 — stage 2 436,354 B, stages 3 and 4
 728,064 B, stage 5b 375,957 B.
 
-`bootstrap/karatn.ps1` **114/114** — stage 0 at **604,672 B** (Rust-direct), the fixpoint at
+`bootstrap/karatn.ps1` **115/115** — stage 0 at **604,672 B** (Rust-direct), the fixpoint at
 **728,064 B** from the pipe, from an argument, from the compiler's own file write and from the C
 route (664,975 B), and the two new checks are a whole crate each: physics and http-demo, compared
 with `karat run` once wall-clock numbers are masked. `karatc` as machine code is 252,416 B and writes
@@ -1222,4 +1222,13 @@ the same 134,455 B of C as the C-route compiler. `bootstrap/subset.ps1` 3/3 by `
 words at five words a function and `karatn` declares 259, so the table ran into the const table and
 `karatc` stopped at `index 6400 is out of bounds for length 6400`; the layout is `SYM 16 / SF 8208 /
 FD 8720 / FN 10768 / CN 16912 / FT 18960 / CLS 18976 / NS 20512` (`12 § 8.43`).
+
+## Baseline, re-measured 2026-12-23, v0.62 — the gate feeds the largest source
+
+`bootstrap/karatn.ps1` is **115/115**: section 8 now compiles `karatn`'s own 259-function source with
+the karatn-built `karatc` and requires the same **375,957 B** of C the C-built compiler writes,
+beside the 2,044 B fixture and the 134,455 B self-source. The cc fixpoint still closes on
+`karatc`'s own C (4/4). No compiler source changed in this delivery; `check`, `diff`, `shape`,
+`census`, `native`, `proofs`, `agree`, `ladder`, `subset`, `selfhost`, `bench`, `gui` and `run` are
+unchanged from the v0.61 green run (`f1b73b7`).
 

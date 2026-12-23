@@ -1913,3 +1913,17 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   `asm!`). Each refuses by name with the sentence in the gate that proves it, and none of them had a
   contract deleted to fit.
 
+## Pass 86 — v0.62, the gate row that has to be bigger than the bug
+
+- **R86-01** The v0.61 table overflow was found by `tests/agree.ps1`'s ladder and not by the karatn
+  gate, because section 8 fed the karatn-built `karatc` only a 2 KB fixture and its own 117-function
+  source. A capacity sized from the largest input is only exercised by the largest input; the new
+  row feeds it `karatn` (259 functions, 375,957 B of C) and compares against the C-built compiler.
+- **R86-02** The first red run was the test, not the compiler: the added row reused `$p`, and the
+  following cc-fixpoint block compiles `$p` and expects `karatc`'s own C. The symptom was
+  "emits the same 375957 B again" against a 134,455 B reference. Distinct names (`$u`/`$v`) fixed it;
+  the lesson is that a gate script's temporaries are shared state across what read like separate
+  checks, and a new row belongs in its own namespace.
+- **R86-03** The `(v0.62)` labels on the physics/http-demo gate output were wrong: both crates landed
+  in the v0.61 commit `f1b73b7`. Messages and comments now say v0.61; v0.62 is only the gate row.
+

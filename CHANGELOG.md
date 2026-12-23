@@ -1,3 +1,14 @@
+## v0.62 — the largest source in the gate
+
+`bootstrap/karatn.ps1` compared the C the karatn-built `karatc` writes on a 2 KB fixture and on
+`karatc`'s own 134,455-byte source, but not on `karatn`: the 259-function, 375,957-byte input whose
+function table overflow produced the v0.61 `index 6400 is out of bounds for length 6400`. A table
+sized from the largest file read is exactly the bug those two smaller inputs cannot see, so the gate
+now emits `karatn`'s source with both compilers and requires byte-identical C. The first run of the
+new row failed for a test-only reason — the row reused `$p`, which the cc-fixpoint check after it
+also reads, so the fixpoint compiled 375,957 bytes where it expected 134,455; the two outputs now use
+separate names. `karatn: 115/115`. No compiler source changed.
+
 ## v0.61 — `bodies[i].p`, `{}` on a double, and the two crates it lets the direct backend compile
 
 `examples/physics` reads a field of an array element — `bodies[j].p.x`, `out.push(bodies[i].p)` —
