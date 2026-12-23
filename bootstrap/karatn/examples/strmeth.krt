@@ -1,0 +1,17 @@
+struct Pair {
+    pub k: str,
+    pub v: str,
+}
+
+fn main() {
+    let raw = "  Content-Type : Application/JSON  ";
+    let parts = raw.split(":");
+    let k = parts[0].trim().to_lower();
+    let v = parts[1].trim();
+    let p = Pair { k, v };
+    println!("{}={}", p.k, p.v);
+    println!("{} {} {}", p.k.starts_with("content"), p.k.starts_with("host"), p.k == "content-type");
+    println!("hdr={} len={}", len(parts), len(p.v).to_string());
+    let xs = "a--b--c".split("--");
+    println!("{} [{}]", len(xs), xs.join(","));
+}

@@ -228,6 +228,15 @@ const LBL_PARSE_SIGN = 156;
 const LBL_PARSE_LOOP = 157;
 const LBL_PARSE_DONE = 158;
 const LBL_PARSE_OUT = 159;
+const LBL_F2SH = 164;     // `{}` on a double: the shortest decimal that reads back as the same bits
+const LBL_F2SH_MUL = 165;
+const LBL_F2SH_SCL = 166;
+const LBL_F2SH_NEXT = 167;
+const LBL_F2SH_BUILD = 168;
+const LBL_F2SH_SCAN = 169;
+const LBL_F2SH_DOT = 170;
+const LBL_F2SH_LEN = 171;
+const LBL_F2SH_DONE = 198;  // `{}` on an integral double: the `.0` the interpreter appends
 const LBL_PUSH = 160;     // `a.push(v)`: one more element, in place or in a doubled buffer
 const LBL_PUSH_ROOM = 161;
 const LBL_PUSH_CP = 162;
@@ -264,6 +273,32 @@ const LBL_ANUM_DONE = 150;
 const LBL_BSHOW = 151;   // `(rcx = a `bytes` buffer)` → `[N bytes]`, the interpreter's own words
 const LBL_BSHOW_COPY = 152;
 const LBL_BSHOW_CNEXT = 153;
+const LBL_TRIM = 172;    // `str.trim()`: drop leading/trailing ASCII whitespace
+const LBL_TRIM_L = 173;
+const LBL_TRIM_LD = 174;
+const LBL_TRIM_R = 175;
+const LBL_TRIM_RD = 176;
+const LBL_TRIM_CP = 177;
+const LBL_TRIM_DN = 178;
+const LBL_TRIM_EX = 197;
+const LBL_LOWER = 179;   // `str.to_lower()`: fold ASCII 'A'..'Z' to 'a'..'z'
+const LBL_LOWER_LP = 180;
+const LBL_LOWER_ST = 181;
+const LBL_LOWER_DN = 182;
+const LBL_SWITH = 183;   // `str.starts_with(prefix)` -> 0/1
+const LBL_SWITH_LP = 184;
+const LBL_SWITH_NO = 185;
+const LBL_SWITH_YES = 186;
+const LBL_SPLIT = 187;   // `str.split(sep)` -> `[str]`
+const LBL_SPLIT_LP = 188;
+const LBL_SPLIT_CMP = 189;
+const LBL_SPLIT_MIS = 190;
+const LBL_SPLIT_HIT = 191;
+const LBL_SPLIT_ADD = 192;
+const LBL_SPLIT_CP = 193;
+const LBL_SPLIT_CPN = 194;
+const LBL_SPLIT_TAIL = 195;
+const LBL_SPLIT_DONE = 196;
 const LBL_FIRST = 200; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
@@ -280,6 +315,10 @@ const KIND_F64 = 4;      // an `f64`: its eight bytes are the double's bits, and
 const KIND_ARRSTR = 5;   // a `[str]`: `x[i]` is an object, `.join(sep)` walks it, `{}` prints it
 const KIND_BYTES = 6;    // a `bytes`: `{}` prints `[N bytes]`, not its elements (`12 § 8.37`)
 const KIND_STRUCT = 100; // `KIND_STRUCT + id` — a pointer to a block of one-word fields
+const KIND_ARR_SD = 1000; // `KIND_ARR_SD + id` — an array whose elements are that struct's
+                          // addresses, so `a[i].field` knows which block it just loaded
+                          // (`12 § 8.43`). Above `KIND_STRUCT`'s band, so `sym_sd` has to
+                          // exclude it rather than read `901` out of `1001`.
 
 // The three bit patterns the float support needs, spelled as decimal words because this compiler
 // has no way to write an `f64` constant before it can read one. 1.0, 10.0 and 0.5: a literal is
@@ -728,6 +767,9 @@ fn ret_kind(src: str, S: [i64], at: i64) -> i64 {
     }
     if k == KIND_F64 {
         return 3;
+    }
+    if k >= KIND_ARR_SD {
+        return k;                    // `[Body]` — an array whose elements name a struct
     }
     if k >= KIND_STRUCT {
         return k;
@@ -2642,7 +2684,7 @@ fn emit_f2s(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 129);
     tb(S, C, 236);
-    t32(S, C, 176);                  // sub rsp, 176 — locals to 80, digits from 168 down
+    t32(S, C, 176);                  // sub rsp, 176 — locals to 80, digits from 96 down
     x_store(S, C, 8, R_CX);          // the bits
     x_store(S, C, 16, R_DX);         // N
     x_mov(S, C, R_AX, R_CX);
@@ -2672,7 +2714,7 @@ fn emit_f2s(S: [i64], C: [i64]) {
     mark(S, LBL_F2S_SCL);
     x_dop(S, C, 0, 1, 89);           // |v| * 10^N
     x_cvt_d2i(S, C, R_AX, 0);        // nearest even
-    x_lea_rsp(S, C, R_9, 168);
+    x_lea_rsp(S, C, R_9, 96);        // rbp - 80: below every local, inside the frame
     x_mov(S, C, R_8, R_9);
     x_test(S, C, R_AX, R_AX);
     jnz_l(S, C, LBL_F2S_LOOP);
@@ -2786,6 +2828,474 @@ fn emit_f2s(S: [i64], C: [i64]) {
 
 /// `(rcx = a string, rdx = n)` → the string n times, as a new object. A count below zero is zero,
 /// which is `str::repeat`'s clamp in the interpreter and one `test` here.
+/// `(rcx = the bits of a double)` → the shortest decimal that reads back as those bits, as a
+/// string object. Rust's `{}` on `f64` prints that and nothing else, so an image that printed
+/// `{:.6}` instead would disagree with `karat run` on every line physics writes: `dt 0.001`
+/// became `0.001000` (`12 § 8.43`).
+///
+/// The test is a round trip, not a digit count: for N = 0, 1, … the mantissa is `|v| * 10^N`
+/// rounded to the nearest even integer, the fraction is that mantissa divided by `10^N` again,
+/// and the first N whose division lands on the same eight bytes is the answer. Trailing zeros of
+/// a fraction are then dropped, which is what "shortest" means and what `1000` must not lose —
+/// N = 0 prints an integer with no point at all.
+fn emit_f2sh(S: [i64], C: [i64]) {
+    mark(S, LBL_F2SH);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_CX);          // the bits
+    x_mov(S, C, R_AX, R_CX);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 186);
+    tb(S, C, 240);
+    tb(S, C, 63);                    // btr rax, 63 — |v|
+    x_store(S, C, 16, R_AX);         // |v|, as bits: the value whose answer is being found
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 24, R_AX);         // N
+    mark(S, LBL_F2SH_NEXT);
+    mov64(S, C, F64_ONE);
+    x_movq_x(S, C, 1, R_AX);         // xmm1 = 1.0, then 10^N
+    mov64(S, C, F64_TEN);
+    x_movq_x(S, C, 2, R_AX);         // xmm2 = 10.0
+    x_load(S, C, R_CX, 24);
+    mark(S, LBL_F2SH_MUL);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_F2SH_SCL);
+    x_dop(S, C, 1, 2, 89);           // mulsd xmm1, xmm2
+    x_dec(S, C, R_CX);
+    x_jmp(S, C, LBL_F2SH_MUL);
+    mark(S, LBL_F2SH_SCL);
+    x_load(S, C, R_AX, 16);
+    x_movq_x(S, C, 0, R_AX);         // xmm0 = |v|
+    x_dop(S, C, 0, 1, 89);           // |v| * 10^N
+    x_cvt_d2i(S, C, R_AX, 0);        // the mantissa, nearest even
+    x_store(S, C, 40, R_AX);         // kept: an integral value is the one that prints `.0`
+    x_cvt_i2d(S, C, 3, R_AX);        // and back, as a double
+    x_dop(S, C, 3, 1, 94);           // divsd xmm3, xmm1 — the fraction the string will say
+    x_movq_r(S, C, R_AX, 3);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    jz_l(S, C, LBL_F2SH_BUILD);      // this N reads back as the same double
+    x_load(S, C, R_CX, 24);
+    x_inc(S, C, R_CX);
+    x_store(S, C, 24, R_CX);
+    x_mov32(S, C, R_AX, 17);
+    x_cmp(S, C, R_CX, R_AX);
+    x_jcc(S, C, CC_G, LBL_F2SH_BUILD);   // seventeen places is the most a double can need
+    x_jmp(S, C, LBL_F2SH_NEXT);
+    mark(S, LBL_F2SH_BUILD);
+    x_load(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 24);
+    call_l(S, C, LBL_F2S);
+    x_store(S, C, 32, R_AX);         // the object the fixed printer just built
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 8);                     // mov rcx, [rax] — the length
+    x_lea(S, C, R_11, R_AX, 8);
+    x_add(S, C, R_11, R_CX);         // one past the last byte
+    x_load(S, C, R_DX, 24);
+    x_test(S, C, R_DX, R_DX);
+    jnz_l(S, C, LBL_F2SH_SCAN);
+    x_test(S, C, R_CX, R_CX);        // N == 0: keep every digit, drop only the trailing '.'
+    jz_l(S, C, LBL_F2SH_LEN);
+    x_dec(S, C, R_11);
+    x_movzx(S, C, R_DX, R_11);
+    x_jmp(S, C, LBL_F2SH_DOT);
+    mark(S, LBL_F2SH_SCAN);
+    x_test(S, C, R_CX, R_CX);
+    jz_l(S, C, LBL_F2SH_LEN);
+    x_dec(S, C, R_11);
+    x_movzx(S, C, R_DX, R_11);
+    x_cmp8(S, C, R_DX, 48);          // '0'
+    jnz_l(S, C, LBL_F2SH_DOT);
+    x_dec(S, C, R_CX);
+    x_jmp(S, C, LBL_F2SH_SCAN);
+    mark(S, LBL_F2SH_DOT);
+    x_cmp8(S, C, R_DX, 46);          // '.'
+    jnz_l(S, C, LBL_F2SH_LEN);
+    x_dec(S, C, R_CX);
+    mark(S, LBL_F2SH_LEN);
+    x_load(S, C, R_AX, 32);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the length, trimmed
+    // `karat run` prints an integral double as `1.0`, not `1` (`fmt_float`, interp.rs): N == 0
+    // matched, so the string is all digits and still needs the two bytes appended here.
+    x_load(S, C, R_DX, 24);
+    x_test(S, C, R_DX, R_DX);
+    jnz_l(S, C, LBL_F2SH_DONE);
+    x_load(S, C, R_DX, 40);
+    tb(S, C, 73);
+    tb(S, C, 184);
+    tb(S, C, 0);
+    tb(S, C, 128);
+    tb(S, C, 198);
+    tb(S, C, 164);
+    tb(S, C, 126);
+    tb(S, C, 141);
+    tb(S, C, 3);
+    tb(S, C, 0);                     // movabs r8, 1000000000000000 — the interpreter's 1e15 line
+    x_cmp(S, C, R_DX, R_8);
+    x_jcc(S, C, CC_GE, LBL_F2SH_DONE);   // past that line Display drops the `.0` too
+    x_store_i(S, C, 64, 2);          // the object: two bytes, and the NUL every object carries
+    x_lea_rbp(S, C, R_DX, 56);
+    x_byte_b(S, C, R_DX, 46);        // '.'
+    x_lea_rbp(S, C, R_DX, 55);
+    x_byte_b(S, C, R_DX, 48);        // '0'
+    x_lea_rbp(S, C, R_DX, 54);
+    x_byte_b(S, C, R_DX, 0);
+    x_load(S, C, R_CX, 32);
+    x_lea_rbp(S, C, R_DX, 64);
+    call_l(S, C, LBL_CAT);           // one new object holding both, in order
+    mark(S, LBL_F2SH_DONE);
+    x_leave(S, C);
+}
+/// `(rcx = a string)` → a new string with leading and trailing ASCII whitespace stripped
+/// (`' '`, `'\t'`, `'\n'`, `'\r'`).
+fn emit_trim(S: [i64], C: [i64]) {
+    mark(S, LBL_TRIM);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 96);                   // sub rsp, 96
+    x_store(S, C, 8, R_CX);          // src
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — len
+    x_store(S, C, 16, R_AX);         // end
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 24, R_AX);         // start = 0
+    mark(S, LBL_TRIM_L);
+    x_load(S, C, R_AX, 24);
+    x_load(S, C, R_CX, 16);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_TRIM_LD);
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_add(S, C, R_8, R_AX);
+    x_movzx(S, C, R_DX, R_8);
+    x_cmp8(S, C, R_DX, 32);
+    jz_l(S, C, LBL_TRIM_R);
+    x_cmp8(S, C, R_DX, 9);
+    jz_l(S, C, LBL_TRIM_R);
+    x_cmp8(S, C, R_DX, 10);
+    jz_l(S, C, LBL_TRIM_R);
+    x_cmp8(S, C, R_DX, 13);
+    jnz_l(S, C, LBL_TRIM_LD);
+    mark(S, LBL_TRIM_R);
+    x_inc(S, C, R_AX);
+    x_store(S, C, 24, R_AX);
+    x_jmp(S, C, LBL_TRIM_L);
+    mark(S, LBL_TRIM_LD);
+    x_load(S, C, R_AX, 16);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_B, LBL_TRIM_RD);
+    jz_l(S, C, LBL_TRIM_RD);
+    x_dec(S, C, R_AX);
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_add(S, C, R_8, R_AX);
+    x_movzx(S, C, R_DX, R_8);
+    x_cmp8(S, C, R_DX, 32);
+    jz_l(S, C, LBL_TRIM_CP);
+    x_cmp8(S, C, R_DX, 9);
+    jz_l(S, C, LBL_TRIM_CP);
+    x_cmp8(S, C, R_DX, 10);
+    jz_l(S, C, LBL_TRIM_CP);
+    x_cmp8(S, C, R_DX, 13);
+    jnz_l(S, C, LBL_TRIM_RD);
+    mark(S, LBL_TRIM_CP);
+    x_store(S, C, 16, R_AX);
+    x_jmp(S, C, LBL_TRIM_LD);
+    mark(S, LBL_TRIM_RD);
+    x_load(S, C, R_CX, 16);
+    x_load(S, C, R_AX, 24);
+    x_sub(S, C, R_CX, R_AX);         // newlen = end - start
+    x_store(S, C, 32, R_CX);
+    x_mov(S, C, R_DX, R_CX);
+    x_add8(S, C, R_DX, 9);
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_CX, 32);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_load(S, C, R_DX, 24);
+    x_add(S, C, R_8, R_DX);          // src + 8 + start
+    x_lea(S, C, R_9, R_AX, 8);       // dst + 8
+    x_xor32(S, C, R_10, R_10);
+    mark(S, LBL_TRIM_DN);
+    x_cmp(S, C, R_10, R_CX);
+    x_jcc(S, C, CC_GE, LBL_TRIM_EX);
+    x_movzx(S, C, R_DX, R_8);
+    x_mov8(S, C, R_9, R_DX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_jmp(S, C, LBL_TRIM_DN);
+    mark(S, LBL_TRIM_EX);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_9, R_DX);
+    x_load(S, C, R_AX, 40);
+    x_leave(S, C);
+}
+
+/// `(rcx = a string)` → a new string with ASCII `'A'..'Z'` folded to `'a'..'z'`.
+fn emit_lower(S: [i64], C: [i64]) {
+    mark(S, LBL_LOWER);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_CX);          // src
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx]
+    x_store(S, C, 16, R_AX);         // len
+    x_mov(S, C, R_DX, R_AX);
+    x_add8(S, C, R_DX, 9);
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 24, R_AX);
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_lea(S, C, R_9, R_AX, 8);
+    x_xor32(S, C, R_10, R_10);
+    mark(S, LBL_LOWER_LP);
+    x_cmp(S, C, R_10, R_CX);
+    x_jcc(S, C, CC_GE, LBL_LOWER_DN);
+    x_movzx(S, C, R_DX, R_8);
+    x_cmp8(S, C, R_DX, 65);          // 'A'
+    x_jcc(S, C, CC_B, LBL_LOWER_ST);
+    x_cmp8(S, C, R_DX, 90);          // 'Z'
+    x_jcc(S, C, CC_A, LBL_LOWER_ST);
+    x_add8(S, C, R_DX, 32);
+    mark(S, LBL_LOWER_ST);
+    x_mov8(S, C, R_9, R_DX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_jmp(S, C, LBL_LOWER_LP);
+    mark(S, LBL_LOWER_DN);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_9, R_DX);
+    x_load(S, C, R_AX, 24);
+    x_leave(S, C);
+}
+
+/// `(rcx = a string, rdx = prefix)` → `1` if `rcx` starts with `rdx`, else `0`.
+fn emit_swith(S: [i64], C: [i64]) {
+    mark(S, LBL_SWITH);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — slen
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 2);                     // mov r8, [rdx] — plen
+    x_cmp(S, C, R_8, R_AX);
+    x_jcc(S, C, CC_A, LBL_SWITH_NO);
+    x_lea(S, C, R_9, R_CX, 8);
+    x_lea(S, C, R_10, R_DX, 8);
+    x_xor32(S, C, R_11, R_11);
+    mark(S, LBL_SWITH_LP);
+    x_cmp(S, C, R_11, R_8);
+    x_jcc(S, C, CC_GE, LBL_SWITH_YES);
+    x_movzx(S, C, R_AX, R_9);
+    x_movzx(S, C, R_CX, R_10);
+    x_cmp(S, C, R_AX, R_CX);
+    jnz_l(S, C, LBL_SWITH_NO);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_inc(S, C, R_11);
+    x_jmp(S, C, LBL_SWITH_LP);
+    mark(S, LBL_SWITH_NO);
+    x_xor32(S, C, R_AX, R_AX);
+    tb(S, C, 195);                   // ret
+    mark(S, LBL_SWITH_YES);
+    x_mov32(S, C, R_AX, 1);
+    tb(S, C, 195);                   // ret
+}
+
+/// `(rcx = a string, rdx = separator)` → a `[str]` buffer holding every slice between matches.
+fn emit_split(S: [i64], C: [i64]) {
+    mark(S, LBL_SPLIT);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 128);                  // sub rsp, 128
+    x_store(S, C, 8, R_CX);          // src
+    x_store(S, C, 16, R_DX);         // sep
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx]
+    x_store(S, C, 24, R_AX);         // slen
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 2);                     // mov rax, [rdx]
+    x_store(S, C, 32, R_AX);         // plen
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ZEROS);
+    x_store(S, C, 40, R_AX);         // out = zeros(0)
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 48, R_AX);         // pos = 0
+    x_store(S, C, 56, R_AX);         // start = 0
+    x_load(S, C, R_AX, 32);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_SPLIT_TAIL);      // empty separator: single element [src]
+    mark(S, LBL_SPLIT_LP);
+    x_load(S, C, R_AX, 48);          // pos
+    x_load(S, C, R_CX, 32);          // plen
+    x_add(S, C, R_AX, R_CX);         // pos + plen
+    x_load(S, C, R_DX, 24);          // slen
+    x_cmp(S, C, R_AX, R_DX);
+    x_jcc(S, C, CC_A, LBL_SPLIT_TAIL);
+    // compare sep[0..plen] against src[pos..pos+plen]
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_load(S, C, R_AX, 48);
+    x_add(S, C, R_8, R_AX);          // src + 8 + pos
+    x_load(S, C, R_9, 16);
+    x_add8(S, C, R_9, 8);            // sep + 8
+    x_xor32(S, C, R_10, R_10);
+    mark(S, LBL_SPLIT_CMP);
+    x_cmp(S, C, R_10, R_CX);
+    x_jcc(S, C, CC_GE, LBL_SPLIT_HIT);
+    x_movzx(S, C, R_AX, R_8);
+    x_movzx(S, C, R_DX, R_9);
+    x_cmp(S, C, R_AX, R_DX);
+    jnz_l(S, C, LBL_SPLIT_MIS);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_jmp(S, C, LBL_SPLIT_CMP);
+    mark(S, LBL_SPLIT_MIS);
+    x_load(S, C, R_AX, 48);
+    x_inc(S, C, R_AX);
+    x_store(S, C, 48, R_AX);
+    x_jmp(S, C, LBL_SPLIT_LP);
+    mark(S, LBL_SPLIT_HIT);
+    // slice src[start..pos] into a new string object
+    x_load(S, C, R_CX, 48);
+    x_load(S, C, R_AX, 56);
+    x_sub(S, C, R_CX, R_AX);
+    x_store(S, C, 64, R_CX);         // piece len
+    x_mov(S, C, R_DX, R_CX);
+    x_add8(S, C, R_DX, 9);
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 72, R_AX);         // piece ptr
+    x_load(S, C, R_CX, 64);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_load(S, C, R_DX, 56);
+    x_add(S, C, R_8, R_DX);
+    x_lea(S, C, R_9, R_AX, 8);
+    x_xor32(S, C, R_10, R_10);
+    mark(S, LBL_SPLIT_ADD);
+    x_cmp(S, C, R_10, R_CX);
+    x_jcc(S, C, CC_GE, LBL_SPLIT_CP);
+    x_movzx(S, C, R_DX, R_8);
+    x_mov8(S, C, R_9, R_DX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_jmp(S, C, LBL_SPLIT_ADD);
+    mark(S, LBL_SPLIT_CP);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_9, R_DX);
+    x_load(S, C, R_CX, 40);
+    x_load(S, C, R_DX, 72);
+    call_l(S, C, LBL_PUSH);
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_AX, 48);
+    x_load(S, C, R_CX, 32);
+    x_add(S, C, R_AX, R_CX);
+    x_store(S, C, 48, R_AX);
+    x_store(S, C, 56, R_AX);         // start = pos + plen
+    x_jmp(S, C, LBL_SPLIT_LP);
+    mark(S, LBL_SPLIT_TAIL);
+    // final slice src[start..slen]
+    x_load(S, C, R_CX, 24);
+    x_load(S, C, R_AX, 56);
+    x_sub(S, C, R_CX, R_AX);
+    x_store(S, C, 64, R_CX);
+    x_mov(S, C, R_DX, R_CX);
+    x_add8(S, C, R_DX, 9);
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 72, R_AX);
+    x_load(S, C, R_CX, 64);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_load(S, C, R_DX, 56);
+    x_add(S, C, R_8, R_DX);
+    x_lea(S, C, R_9, R_AX, 8);
+    x_xor32(S, C, R_10, R_10);
+    mark(S, LBL_SPLIT_CPN);
+    x_cmp(S, C, R_10, R_CX);
+    x_jcc(S, C, CC_GE, LBL_SPLIT_DONE);
+    x_movzx(S, C, R_DX, R_8);
+    x_mov8(S, C, R_9, R_DX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_jmp(S, C, LBL_SPLIT_CPN);
+    mark(S, LBL_SPLIT_DONE);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_9, R_DX);
+    x_load(S, C, R_CX, 40);
+    x_load(S, C, R_DX, 72);
+    call_l(S, C, LBL_PUSH);
+    x_leave(S, C);
+}
 fn emit_rep(S: [i64], C: [i64]) {
     mark(S, LBL_REP);
     tb(S, C, 85);
@@ -4587,7 +5097,19 @@ fn sym_str(S: [i64], slot: i64) -> bool {
 }
 
 fn sym_arr(S: [i64], slot: i64) -> bool {
-    S[S_SFLAG + slot] == KIND_ARR
+    let k = S[S_SFLAG + slot];
+    k == KIND_ARR || k >= KIND_ARR_SD
+}
+
+/// The struct an array's elements point at, or 0. `[Body]` is a `[i64]` of addresses, and the
+/// difference between it and `[i64]` is exactly this word: `bodies[i].p` cannot be lowered
+/// without knowing which block `bodies[i]` loaded (`12 § 8.43`).
+fn sym_arr_sd(S: [i64], slot: i64) -> i64 {
+    let k = S[S_SFLAG + slot];
+    if k < KIND_ARR_SD {
+        return 0;
+    }
+    k - KIND_ARR_SD
 }
 
 fn sym_bool(S: [i64], slot: i64) -> bool {
@@ -4603,7 +5125,7 @@ fn sym_set_str(S: [i64], slot: i64, v: i64) {
 /// "is this a string" is about (`12 § 8.25`).
 fn sym_sd(S: [i64], slot: i64) -> i64 {
     let k = S[S_SFLAG + slot];
-    if k < KIND_STRUCT {
+    if k < KIND_STRUCT || k >= KIND_ARR_SD {
         return 0;
     }
     k - KIND_STRUCT
@@ -4732,7 +5254,23 @@ fn ty_kind(src: str, S: [i64], u: i64, w: i64) -> i64 {
     if name_is(src, u, w, "f64") || name_is(src, u, w, "f32") {
         return KIND_F64;
     }
-    if byte_at(src, u) == 91 || name_is(src, u, w, "bytes") {
+    if byte_at(src, u) == 91 {       // `[T]` — and if `T` is a struct, so are the elements
+        let a2 = skipws(src, u + 1);
+        let mut w2 = a2;
+        loop invariant { w2 >= a2 } {
+            let c = byte_at(src, w2);
+            if c == 0 || c == 93 {
+                break;
+            }
+            w2 += 1;
+        }
+        let sd2 = sd_find(src, S, a2, w2);
+        if sd2 > 0 {
+            return KIND_ARR_SD + sd2;
+        }
+        return KIND_ARR;
+    }
+    if name_is(src, u, w, "bytes") {
         return KIND_ARR;
     }
     // `&V` and `&mut V` name the same thing `V` does: every struct is an address here, so a
@@ -4875,6 +5413,25 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
                 i += 1;
             }
         }
+        // `1e-9` is a double with no decimal point in it at all, and physics writes its softening
+        // length that way. Without this the literal's *value* was a double and its *kind* was a
+        // number, so `{:.4}` formatted the eight bytes as an integer (`12 § 8.43`).
+        if byte_at(src, i) == 101 || byte_at(src, i) == 69 {
+            let mut j = i + 1;
+            if byte_at(src, j) == 45 || byte_at(src, j) == 43 {
+                j += 1;
+            }
+            if byte_at(src, j) >= 48 && byte_at(src, j) <= 57 {
+                while byte_at(src, j) >= 48 && byte_at(src, j) <= 57
+                    invariant { j >= i }
+                    decreases { len(src) - j }
+                {
+                    j += 1;
+                }
+                isfl = true;
+                i = j;
+            }
+        }
         if cast != 0 {
             let ce = cast_end_at(src, i);
             if ce < 0 {
@@ -4924,6 +5481,36 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
                 }
             }
             return member_is_f64(src, S, sym_sd(S, slot), g);
+        }
+        // `bodies[j].m` and `ps[i].x` — an element of a struct array, then a field of it. The
+        // element kind that makes the read legal also makes the field's type readable, which is
+        // what `{:.3}` and float arithmetic ask about the text (`12 § 8.43`).
+        if byte_at(src, g) == 91 {
+            let esd3 = sym_arr_sd(S, slot);
+            if esd3 > 0 {
+                let mut k3 = g + 1;
+                let mut d4 = 1;
+                loop invariant { d4 >= 0 } {
+                    let c3 = byte_at(src, k3);
+                    if c3 == 0 {
+                        break;
+                    }
+                    if c3 == 91 {
+                        d4 += 1;
+                    }
+                    if c3 == 93 {
+                        d4 -= 1;
+                        if d4 == 0 {
+                            break;
+                        }
+                    }
+                    k3 += 1;
+                }
+                let dot4 = skipws(src, k3 + 1);
+                if byte_at(src, dot4) == 46 {
+                    return member_is_f64(src, S, esd3, dot4);
+                }
+            }
         }
         return sym_f64(S, slot);
     }
@@ -5205,7 +5792,7 @@ fn whole_arr_kind(src: str, S: [i64], p: i64) -> i64 {
         return -1;
     }
     let k = S[S_SFLAG + slot];
-    if k != KIND_ARR && k != KIND_ARRSTR && k != KIND_BYTES {
+    if k != KIND_ARR && k != KIND_ARRSTR && k != KIND_BYTES && k < KIND_ARR_SD {
         return -1;
     }
     let a = byte_at(src, skipws(src, e));
@@ -5229,7 +5816,8 @@ fn whole_struct_kind(src: str, S: [i64], p: i64) -> bool {
     if slot < 0 {
         return false;
     }
-    if S[S_SFLAG + slot] < KIND_STRUCT {
+    let k = S[S_SFLAG + slot];
+    if k < KIND_STRUCT || k >= KIND_ARR_SD {
         return false;
     }
     let a = byte_at(src, skipws(src, e));
@@ -5287,13 +5875,70 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
         if byte_at(src, g) == 40 {
             let lbl = fn_find(src, S, q, e);
             if lbl >= 0 {
-                return fn_ret_str(S, lbl);
+                if fn_ret_str(S, lbl) {
+                    return true;
+                }
+            }
+            // `len(r.body).to_string()` — a call whose own answer is not a string may still be
+            // followed by a method that answers one (`12 § 8.44`).
+            let pe = paren_end(src, g);
+            if pe > 0 {
+                let mut g3 = skipws(src, pe);
+                if byte_at(src, g3) == 46 {
+                    let ma = skipws(src, g3 + 1);
+                    let mb = ident_end(src, ma);
+                    if byte_at(src, skipws(src, mb)) == 40 {
+                        if name_is(src, ma, mb, "to_string") || name_is(src, ma, mb, "to_fixed")
+                            || name_is(src, ma, mb, "repeat") || name_is(src, ma, mb, "join")
+                            || name_is(src, ma, mb, "trim") || name_is(src, ma, mb, "to_lower")
+                        {
+                            return true;
+                        }
+                    }
+                }
             }
         }
         return false;
     }
     if sym_str(S, slot) {
         return true;
+    }
+    // `req.path == "/"` and `"Content-Type: " + r.ctype`: a struct field whose declared type is
+    // `str` is a string wherever `==` or `+` asks this function (`12 § 8.44`).
+    let sd0 = sym_sd(S, slot);
+    let g_sd = skipws(src, e);
+    if sd0 > 0 && byte_at(src, g_sd) == 46 {
+        let fa = skipws(src, g_sd + 1);
+        let fb = ident_end(src, fa);
+        let fj = fld_find(src, S, sd0, fa, fb);
+        if fj >= 0 && fld_kind(S, sd0, fj) == KIND_STR && byte_at(src, skipws(src, fb)) != 46 {
+            return true;
+        }
+    }
+    // `v.to_fixed(2)` and `e.to_string()` answer a `str` whatever their receiver was: in
+    // `sign + v.to_fixed(2)` the `+` asks this function about the right side, and without it
+    // the compiler did integer addition on a string pointer and crashed inside `sci` (`12 § 8.43`).
+    let mut g2 = skipws(src, e);
+    loop invariant { g2 >= e } {
+        if byte_at(src, g2) != 46 {
+            break;
+        }
+        let ma = skipws(src, g2 + 1);
+        let mb = ident_end(src, ma);
+        if mb == ma {
+            break;
+        }
+        let mp = skipws(src, mb);
+        if byte_at(src, mp) == 40 {
+            if name_is(src, ma, mb, "to_string") || name_is(src, ma, mb, "to_fixed")
+                || name_is(src, ma, mb, "repeat") || name_is(src, ma, mb, "join")
+                || name_is(src, ma, mb, "trim") || name_is(src, ma, mb, "to_lower")
+            {
+                return true;
+            }
+            break;
+        }
+        g2 = mp;
     }
     // `names[0]` on a `[str]` is the object stored there, so it is text wherever the string writer
     // is asked. The element kind is the array's own flag, and the flag is what a literal of string
@@ -5311,6 +5956,36 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
 /// Does this piece hold a method that answers a string? `{}` has to know, and the three methods
 /// `rt_method` lowers all answer one, whatever the receiver was — `7.to_string()` is a string,
 /// `2.5.to_fixed(2)` is a string, `"x".repeat(3)` is a string (`docs/12 § 8.33`).
+/// Does this piece call `.split(...)` at depth 0? Used by `let` to mark the binding `KIND_ARRSTR`.
+fn rt_is_split(src: str, from: i64) -> bool {
+    let mut i = from;
+    let mut depth = 0;
+    loop invariant { i >= from } {
+        let c = byte_at(src, i);
+        if c == 0 || c == 59 || c == 123 || c == 125 {
+            return false;
+        }
+        if c == 40 || c == 91 {
+            depth += 1;
+        } else if c == 41 || c == 93 {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        } else if c == 44 && depth == 0 {
+            return false;
+        } else if c == 46 && depth == 0 {
+            let a = i + 1;
+            let b = ident_end(src, a);
+            if byte_at(src, skipws(src, b)) == 40 && name_is(src, a, b, "split") {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn rt_is_str(src: str, from: i64) -> bool {
     let mut i = from;
     let mut depth = 0;
@@ -5334,6 +6009,7 @@ fn rt_is_str(src: str, from: i64) -> bool {
             if byte_at(src, skipws(src, b)) == 40 {
                 if name_is(src, a, b, "to_string") || name_is(src, a, b, "to_fixed")
                     || name_is(src, a, b, "repeat") || name_is(src, a, b, "join")
+                    || name_is(src, a, b, "trim") || name_is(src, a, b, "to_lower")
                 {
                     return true;
                 }
@@ -5378,8 +6054,8 @@ fn rt_is_num(src: str, from: i64) -> bool {
     false
 }
 fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
-    if rt_is_num(src, p) {
-        return false;                // `.parse()` answers a number, whatever it was asked of
+    if rt_is_num(src, p) || rt_is_starts_with(src, p) {
+        return false;                // `.parse()` is a number; `.starts_with()` is a bool
     }
     if rt_is_str(src, p) {
         return true;
@@ -5391,15 +6067,57 @@ fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
     if byte_at(src, q) == 34 {
         return true;                 // a literal, which no operator follows inside the piece
     }
-    let e = ident_end(src, q);
+    let mut e = ident_end(src, q);
     if e == q {
         return true;
+    }
+    // Skip simple `.field` chain so `p.k == "content-type"` sees `=` and not `.`.
+    loop invariant { e >= q } {
+        let g = skipws(src, e);
+        if byte_at(src, g) != 46 {
+            break;
+        }
+        let fa = skipws(src, g + 1);
+        let fb = ident_end(src, fa);
+        if fb == fa || byte_at(src, skipws(src, fb)) == 40 {
+            break;
+        }
+        e = fb;
     }
     let c = byte_at(src, skipws(src, e));
     if c == 61 || c == 33 || c == 60 || c == 62 || c == 45 || c == 42 || c == 47 {
         return false;
     }
     true
+}
+
+fn rt_is_starts_with(src: str, from: i64) -> bool {
+    let mut i = from;
+    let mut depth = 0;
+    loop invariant { i >= from } {
+        let c = byte_at(src, i);
+        if c == 0 || c == 59 || c == 123 || c == 125 {
+            return false;
+        }
+        if c == 40 || c == 91 {
+            depth += 1;
+        } else if c == 41 || c == 93 {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        } else if c == 44 && depth == 0 {
+            return false;
+        } else if c == 46 && depth == 0 {
+            let a = i + 1;
+            let b = ident_end(src, a);
+            if byte_at(src, skipws(src, b)) == 40 && name_is(src, a, b, "starts_with") {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Does this piece of text hold a comparison at its own level? `==` and `!=` are unambiguous;
@@ -5470,6 +6188,9 @@ fn if_branch_open(src: str, p: i64) -> i64 {
 }
 
 fn expr_is_bool(src: str, S: [i64], p: i64) -> bool {
+    if rt_is_starts_with(src, p) {
+        return true;
+    }
     let q = skipws(src, p);
     if kw_at(src, q, "if") {
         let b = if_branch_open(src, q);
@@ -5987,6 +6708,32 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
     if name_is(src, a, b, "join") && (kind == KIND_ARR || kind == KIND_ARRSTR) {
         return rt_arg_call(src, S, C, LBL_JOIN);
     }
+    if name_is(src, a, b, "trim") && kind == KIND_STR {
+        let e = skipws(src, g + 1);
+        if byte_at(src, e) != 41 {
+            return false;
+        }
+        S[S_POS] = e + 1;
+        x_mov(S, C, R_CX, R_AX);
+        call_l(S, C, LBL_TRIM);
+        return true;
+    }
+    if name_is(src, a, b, "to_lower") && kind == KIND_STR {
+        let e = skipws(src, g + 1);
+        if byte_at(src, e) != 41 {
+            return false;
+        }
+        S[S_POS] = e + 1;
+        x_mov(S, C, R_CX, R_AX);
+        call_l(S, C, LBL_LOWER);
+        return true;
+    }
+    if name_is(src, a, b, "starts_with") && kind == KIND_STR {
+        return rt_arg_call(src, S, C, LBL_SWITH);
+    }
+    if name_is(src, a, b, "split") && kind == KIND_STR {
+        return rt_arg_call(src, S, C, LBL_SPLIT);
+    }
     return false;
 }
 
@@ -6126,6 +6873,7 @@ fn lit_count(src: str, p: i64) -> i64 {
     let mut depth = 0;
     let mut commas = 0;
     let mut any = 0;
+    let mut last = 0;
     loop invariant { i > p } {
         let c = byte_at(src, i);
         if c == 0 {
@@ -6135,31 +6883,41 @@ fn lit_count(src: str, p: i64) -> i64 {
             if any == 0 {
                 return 0;
             }
+            // A trailing comma is a comma and not a missing element: `[a, b,]` has two. physics
+            // writes its three-body initialiser that way, one body per line (`12 § 8.43`).
+            if last == 44 {
+                return commas;
+            }
             return commas + 1;
         }
         if c == 34 {
             any = 1;
+            last = 34;
             i = strbody(src, i) + 1;
             continue;
         }
         if c == 40 || c == 91 || c == 123 {
             depth += 1;
             any = 1;
+            last = c;
             i += 1;
             continue;
         }
         if c == 41 || c == 93 || c == 125 {
             depth -= 1;
+            last = c;
             i += 1;
             continue;
         }
         if c == 44 && depth == 0 {
             commas += 1;
+            last = 44;
             i += 1;
             continue;
         }
         if c != 32 && c != 10 && c != 13 && c != 9 && depth == 0 {
             any = 1;
+            last = c;
         }
         i += 1;
     }
@@ -6179,7 +6937,13 @@ fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
     }
     mov_imm_c(S, C, n);
     call_l(S, C, LBL_ZEROS);         // rax = the buffer, its length word already written
-    tb(S, C, 80);                    // push rax — the buffer, held across the elements
+    // The buffer is parked in a slot, not pushed on the stack. `push` was the obvious place and
+    // the wrong one: an element that calls anything writes its arguments into the 32-byte shadow
+    // space at `[rsp]`, which is where the pushed word was — so `[Body { p: P::new(..), .. }]`
+    // stored a double as a pointer and the program died on the first `len` (`12 § 8.43`).
+    let d = S[S_DEPTH];
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
     S[S_POS] = p + 1;
     let mut k = 0;
     while k < n invariant { k >= 0 } decreases { n - k } {
@@ -6190,11 +6954,7 @@ fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
         if !expr(src, S, C) {
             return false;
         }
-        tb(S, C, 72);
-        tb(S, C, 139);
-        tb(S, C, 76);
-        tb(S, C, 36);
-        tb(S, C, 0);                 // mov rcx, [rsp] — the buffer
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 129);               // mov [rcx + disp32], rax — element k, at 8 + 8k
@@ -6211,8 +6971,9 @@ fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
         return false;
     }
     S[S_POS] = S[S_POS] + 1;
-    tb(S, C, 88);                    // pop rax — the array is the value
-    return true;
+    S[S_DEPTH] = d;
+    mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+    true
 }
 fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
@@ -6336,8 +7097,9 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         // `1.5` — a decimal point followed by a digit is a double, and the word left in `rax` is
         // its bits. The mantissa is every digit with the point taken out; the scale is the count
         // of digits after it.
+        let mut frac = 0;
+        let mut isf = false;
         if byte_at(src, i) == 46 && byte_at(src, i + 1) >= 48 && byte_at(src, i + 1) <= 57 {
-            let mut p10 = 0;
             i += 1;
             loop invariant { i >= p } {
                 let d = byte_at(src, i);
@@ -6345,14 +7107,57 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
                     break;
                 }
                 v = v * 10 + (d - 48);
-                p10 += 1;
+                frac += 1;
                 i += 1;
             }
-            S[S_POS] = i;
-            emit_f64_const(S, C, v, p10);
+            isf = true;
+        }
+        // `1e-9` and `2.5e3`: an exponent is a decimal point that moves. physics writes its
+        // softening length as `1e-9`, and a compiler that stopped at the `e` refused the whole
+        // crate with `check 32`, "a `;` is expected", at the first `let` that held one (`12 § 8.43`).
+        // A negative exponent lengthens the fraction; a positive one scales the mantissa, exact
+        // for the exponents a program writes (past 18 digits it is refused, not rounded).
+        let mut i2 = i;
+        if byte_at(src, i2) == 101 || byte_at(src, i2) == 69 {
+            let mut j = i2 + 1;
+            let mut neg = false;
+            if byte_at(src, j) == 45 || byte_at(src, j) == 43 {
+                neg = byte_at(src, j) == 45;
+                j += 1;
+            }
+            let mut ex = 0;
+            let mut nd = 0;
+            loop invariant { j >= i2 + 1 } {
+                let d = byte_at(src, j);
+                if d < 48 || d > 57 {
+                    break;
+                }
+                ex = ex * 10 + (d - 48);
+                nd += 1;
+                j += 1;
+            }
+            if nd > 0 && ex <= 18 {
+                if neg {
+                    frac = frac + ex;
+                } else {
+                    let mut q = 0;
+                    while q < ex
+                        invariant { q >= 0 }
+                        decreases { ex - q }
+                    {
+                        v = v * 10;
+                        q += 1;
+                    }
+                }
+                i2 = j;
+                isf = true;
+            }
+        }
+        S[S_POS] = i2;
+        if isf {
+            emit_f64_const(S, C, v, frac);
             return true;
         }
-        S[S_POS] = i;
         mov_imm(S, C, v);
         return true;
     }
@@ -6825,6 +7630,29 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
             } else {
                 index_read(S, C, d, 1);
             }
+            // `bodies[i].p` — the element is an address, and what follows the `]` says what is in
+            // the block it points at. The kind the slot carries is the only place that difference
+            // can live, because `[Body]` and `[i64]` are the same eight-byte elements (`12 § 8.43`).
+            let esd = sym_arr_sd(S, slot);
+            if esd > 0 {
+                let q3 = skipws(src, S[S_POS]);
+                if byte_at(src, q3) == 46 {
+                    S[S_POS] = q3;
+                    return expr_member(src, S, C, esd);
+                }
+            }
+            if S[S_SFLAG + slot] == KIND_ARRSTR || sym_str(S, slot) {
+                loop invariant { S[S_POS] >= 0 } {
+                    let q3 = skipws(src, S[S_POS]);
+                    if byte_at(src, q3) != 46 || byte_at(src, q3 + 1) == 46 {
+                        break;
+                    }
+                    if !rt_method_kind(src, S, C, KIND_STR, q3) {
+                        S[S_ERR] = 63;
+                        return false;
+                    }
+                }
+            }
             return true;
         }
         mov_load(S, C, slot_of(S, slot));
@@ -6864,7 +7692,7 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         // The same continuation for a plain call: `dist(a, b).x` and `Vec3::zero().scale(2.0)`
         // reach a field or a method of the answer, not of the name (`12 § 8.38`).
         let rk = fn_ret_kind(S, lbl);
-        if rk >= KIND_STRUCT {
+        if rk >= KIND_STRUCT && rk < KIND_ARR_SD {
             let q3 = skipws(src, S[S_POS]);
             if byte_at(src, q3) == 46 {
                 return expr_member(src, S, C, rk - KIND_STRUCT);
@@ -6916,7 +7744,7 @@ fn expr_member(src: str, S: [i64], C: [i64], sd: i64) -> bool {
         // to continue a *name*, and `vendor/math`'s `dist` — one line, `a.sub(b).length()` — was
         // `check 63`, "that is not a struct" (`12 § 8.38`).
         let rk = fn_ret_kind(S, lbl);
-        if rk >= KIND_STRUCT {
+        if rk >= KIND_STRUCT && rk < KIND_ARR_SD {
             let q3 = skipws(src, S[S_POS]);
             if byte_at(src, q3) == 46 {
                 return expr_member(src, S, C, rk - KIND_STRUCT);
@@ -6931,8 +7759,23 @@ fn expr_member(src: str, S: [i64], C: [i64], sd: i64) -> bool {
     }
     x_load_field(S, C, j * 8);
     let fk = fld_kind(S, sd, j);
-    if fk >= KIND_STRUCT {
-        return expr_member(src, S, C, fk - KIND_STRUCT);
+    if fk >= KIND_STRUCT && fk < KIND_ARR_SD {
+        // A field whose type is a struct is an address, so another `.` continues into it — but
+        // only if there *is* another `.`. Recursing unconditionally made `bs[0].p`, a struct-valued
+        // field read that ends the expression, `check 63` at the newline (`12 § 8.43`).
+        let q4 = skipws(src, S[S_POS]);
+        if byte_at(src, q4) == 46 {
+            return expr_member(src, S, C, fk - KIND_STRUCT);
+        }
+    } else {
+        // `req.headers.to_string()` — a runtime method on a non-struct field value.
+        let q4 = skipws(src, S[S_POS]);
+        if byte_at(src, q4) == 46 && byte_at(src, q4 + 1) != 46 {
+            if !rt_method_kind(src, S, C, fk, q4) {
+                S[S_ERR] = 63;
+                return false;
+            }
+        }
     }
     true
 }
@@ -7312,12 +8155,16 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     }
     if let_is_arr(src, vp) {
         kind = KIND_ARR;            // `zeros(n)` and `bytes(n)` are buffers, whatever else they look like
+        let asd = arr_lit_sd(src, S, vp);
+        if asd > 0 {
+            kind = KIND_ARR_SD + asd;   // `[Body { .. }, ..]` — its elements are structs
+        }
     }
     if bytes_is_buf(src, vp) {
         kind = KIND_BYTES;          // `bytes(n)`: `{}` prints `[N bytes]`, not N numbers
     }
-    if str_arr_is_lit(src, vp) {
-        kind = KIND_ARRSTR;         // `["a", "b"]`: the same buffer, an object address per element
+    if str_arr_is_lit(src, vp) || rt_is_split(src, vp) {
+        kind = KIND_ARRSTR;         // `["a", "b"]` / `s.split(sep)`: object address per element
     }
     if f64_scan(src, S, vp, 0) {
         kind = KIND_F64;
@@ -7325,6 +8172,13 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     let sk = expr_struct_kind(src, S, vp);
     if sk > 0 {
         kind = sk;
+    }
+    // `let mut b = figure_eight();` — a call whose declared answer is `[Body]`. The array's
+    // element kind is in the callee's signature and nowhere in the initializer's text, so a
+    // binding that drops it makes every later `b[i].field` unreadable (`12 § 8.43`).
+    let ck = expr_call_kind(src, S, vp);
+    if ck >= KIND_ARR_SD {
+        kind = ck;
     }
     if ak >= 0 {
         kind = ak;                  // the source said so; that is the answer
@@ -7398,14 +8252,151 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
                 let mlbl = mt_find(src, S, sd2, ma, mb, 1);
                 if mlbl >= 0 {
                     let mk = fn_ret_kind(S, mlbl);
-                    if mk >= KIND_STRUCT {
+                    if mk >= KIND_STRUCT && mk < KIND_ARR_SD {
                         return mk;
                     }
                 }
             }
         }
     }
+    // `let d = ps[j].sub(&ps[i]);` and `let d = bodies[j].p.sub(&bodies[i].p);` — the receiver is
+    // an element of an array, and what it is an element *of* comes from the array's element kind;
+    // every `.field` after the `]` is another hop through the field table until the `.method(` that
+    // ends the chain. physics is written in exactly these two shapes, four times per RK stage
+    // (`12 § 8.43`).
+    if slot >= 0 && byte_at(src, skipws(src, b)) == 91 {
+        let mut esd = sym_arr_sd(S, slot);
+        if esd > 0 {
+            let mut d2 = skipws(src, b) + 1;
+            let mut depth = 1;
+            loop invariant { depth >= 0 } {
+                let c = byte_at(src, d2);
+                if c == 0 {
+                    break;
+                }
+                if c == 91 {
+                    depth += 1;
+                }
+                if c == 93 {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                d2 += 1;
+            }
+            let mut hop = skipws(src, d2 + 1);
+            let mut lim = 16;           // a chain longer than this is not a program anyone wrote
+            while esd > 0 && lim > 0 && byte_at(src, hop) == 46 && byte_at(src, hop + 1) != 46
+                invariant { lim >= 0 }
+                decreases { lim }
+            {
+                lim -= 1;
+                let ha = skipws(src, hop + 1);
+                let hb = ident_end(src, ha);
+                if hb == ha {
+                    esd = 0;
+                } else if byte_at(src, skipws(src, hb)) == 40 {
+                    let mlbl2 = mt_find(src, S, esd, ha, hb, 1);
+                    if mlbl2 >= 0 {
+                        let mk2 = fn_ret_kind(S, mlbl2);
+                        if mk2 >= KIND_STRUCT && mk2 < KIND_ARR_SD {
+                            return mk2;
+                        }
+                    }
+                    esd = 0;
+                } else {
+                    let fj = fld_find(src, S, esd, ha, hb);
+                    if fj < 0 {
+                        esd = 0;
+                    } else {
+                        let fk2 = fld_kind(S, esd, fj);
+                        if fk2 >= KIND_STRUCT && fk2 < KIND_ARR_SD {
+                            esd = fk2 - KIND_STRUCT;
+                            hop = skipws(src, hb);
+                        } else {
+                            esd = 0;
+                        }
+                    }
+                }
+            }
+            // `let q = c[0].p;` — a chain that ends on a struct-valued field is that struct,
+            // not zero: the field table gave the element's last hop an id, and stopping here made
+            // the binding unusable (`q.x` was `check 63`). `12 § 8.43`.
+            if esd > 0 && byte_at(src, hop) != 46 {
+                return KIND_STRUCT + esd;
+            }
+        }
+    }
     0
+}
+
+/// The struct an array literal *builds its elements from*, if every element is written as one:
+/// `[Body { .. }, Body { .. }]`. The `[` says the shape and says nothing about what is in it, so a
+/// binding of a literal was `KIND_ARR` and `b[0].p` was `check 63` — "a `.` on a number" — while
+/// the same array built by a loop and returned from a function read correctly (`12 § 8.43`).
+fn arr_lit_sd(src: str, S: [i64], p: i64) -> i64 {
+    let q = skipws(src, p);
+    if byte_at(src, q) != 91 {
+        return 0;
+    }
+    let a = skipws(src, q + 1);
+    let b = ident_end(src, a);
+    if b == a {
+        return 0;
+    }
+    let g = skipws(src, b);
+    if byte_at(src, g) == 123 {
+        return sd_find(src, S, a, b);
+    }
+    // `[mk(1.0, 2.0), mk(3.0, 4.0)]` — the elements are calls whose declared answer names the
+    // struct, which is the same evidence a `let` uses for one call (`12 § 8.43`).
+    if byte_at(src, g) == 40 {
+        let fl = fn_find(src, S, a, b);
+        if fl < 0 {
+            return 0;
+        }
+        let fk = fn_ret_kind(S, fl);
+        if fk >= KIND_STRUCT && fk < KIND_ARR_SD {
+            return fk - KIND_STRUCT;
+        }
+        return 0;
+    }
+    if byte_at(src, g) == 58 && byte_at(src, g + 1) == 58 {
+        let sd = sd_find(src, S, a, b);
+        if sd <= 0 {
+            return 0;
+        }
+        let a2 = skipws(src, g + 2);
+        let b2 = ident_end(src, a2);
+        let ml = mt_find(src, S, sd, a2, b2, 0);
+        if ml < 0 {
+            return 0;
+        }
+        let mk2 = fn_ret_kind(S, ml);
+        if mk2 >= KIND_STRUCT && mk2 < KIND_ARR_SD {
+            return mk2 - KIND_STRUCT;
+        }
+        return 0;
+    }
+    0
+}
+/// The declared answer of the call an initializer is, as a kind word, or 0. `let mut b =
+/// figure_eight();` is the shape: the callee says `-> [Body]` and nothing in `b`'s own text does.
+fn expr_call_kind(src: str, S: [i64], p: i64) -> i64 {
+    let q = skipws(src, p);
+    let b = ident_end(src, q);
+    if b == q {
+        return 0;
+    }
+    if byte_at(src, skipws(src, b)) != 40 {
+        return 0;
+    }
+    let lbl = fn_find(src, S, q, b);
+    if lbl < 0 {
+        return 0;
+    }
+    fn_ret_kind(S, lbl)
 }
 
 /// Is the `.name` at `q` the start of a field store (`v.x = e`)? `==` is a comparison, and the
@@ -7938,9 +8929,7 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
                 return false;
             }
         } else if isf64 {
-            S[S_POS] = ap;
-            S[S_ERR] = 25;
-            return false;
+            call_l(S, C, LBL_F2SH);   // a double padded: its shortest decimal, then the spaces
         } else if isbool {
             call_l(S, C, LBL_B2S);
         } else {
@@ -7999,9 +8988,22 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
     } else if isbool {
         call_l(S, C, LBL_KBOOL); // a boolean: `true` or `false`, the word and not `1`
     } else if isf64 {
-        S[S_POS] = ap;           // point at the argument, not at the end of the statement
-        S[S_ERR] = 25;           // `{}` on a double: refused by name (`12 § 8.25`)
-        return false;
+        call_l(S, C, LBL_F2SH);  // `{}` on a double: the shortest decimal that reads back (`12 § 8.43`)
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 69);
+        tb(S, C, 240);           // mov [rbp-16], rax — hold the string across GetStdHandle
+        if mode >= 2 {
+            std_handle(S, C, 12);
+        } else {
+            std_handle(S, C, 11);
+        }
+        x_mov(S, C, R_DX, R_AX);
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 240);           // mov rcx, [rbp-16]
+        call_l(S, C, LBL_WSTR);
     } else {
         call_l(S, C, LBL_KPUT);  // a number: decimal, one `WriteFile`
     }
@@ -8018,6 +9020,21 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
         return false;
     }
     let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) == 41 {       // `println!()` / `eprintln!()` — just the newline
+        S[S_POS] = q + 1;
+        if !expect(src, S, ";") {
+            S[S_ERR] = 56;
+            return false;
+        }
+        if mode == 1 || mode == 3 {
+            if mode == 3 {
+                piece_err(src, S, C, -16777217);
+            } else {
+                put_piece(src, S, C, -16777217);
+            }
+        }
+        return true;
+    }
     if byte_at(src, q) != 34 {
         S[S_ERR] = 52;
         return false;
@@ -9864,11 +10881,16 @@ fn main() {
     emit_kfix(S, C);
     emit_i2s(S, C);
     emit_f2s(S, C);
+    emit_f2sh(S, C);
     emit_rep(S, C);
     emit_join(S, C);
     emit_pad(S, C);
     emit_b2s(S, C);
     emit_parse(S, C);
+    emit_trim(S, C);
+    emit_lower(S, C);
+    emit_swith(S, C);
+    emit_split(S, C);
     emit_astr(S, C);
     emit_anum(S, C);
     emit_bytes(S, C);

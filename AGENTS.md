@@ -1190,3 +1190,36 @@ the compiler built from that image, and from the C route (**626,463 B** of exe);
 **7/7** — to `karatc` as machine code at **250,880 B**, writing the same **338,673 B** of C as the
 C-route compiler. `examples/physics` still stops at `bodies[i].p`: an index followed by a field needs
 the element kind, which `[Body]` says in the source and the object does not carry yet.
+
+## Baseline, re-measured 2026-12-23, after an array learned what its elements are
+
+`examples/physics` reads a field of an array element and `examples/http-demo` reads a field of a
+`split` part; both were `check 63`, "that is not a struct", because an array carried no element id.
+`KIND_ARR_SD = 1000 + sd` carries it, from a declared parameter, a literal, a call whose return type
+is `[T]`, or an element expression, and both crates now compile with no C anywhere and print the
+interpreter's bytes: physics 19 lines over 100 RK4 steps, http-demo 32 lines of request table.
+`{}` on an `f64` was `check 25` and is `LBL_F2SH`, a shortest-round-trip printer that appends `.0`
+for an integral value below `1e15` because `fmt_float` in `interp.rs` does; two bugs under it were
+found by fixtures — `LBL_F2S`'s digit buffer sat at `[rsp + 168]` and sixteen digits overwrote N and
+the sign (`2.718281828459045` printed `.281828459045`), and `LBL_F2SH_DONE` took id 172, which
+`LBL_TRIM` already had.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff`/`shape`/`census` **65 files / 133,343 tokens / 976 items / 625 functions / 12,248 statements /
+0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures (6 crates inside
+`karatc`'s subset, 9 refused by name); `tests/native.ps1` 24/24 over 319,488 B of image;
+`tests/proofs.ps1 -Fuzz 30` 10 crates / 112 comparisons / 0 failures; `tests/bench.ps1` every kernel
+inside its ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **134,455 B** (`stage2.c == stage1.c`,
+FNV-1a `A88F0B7B05407547`) and 4/4; `bootstrap/ladder.ps1` 7/7 — stage 2 436,354 B, stages 3 and 4
+728,064 B, stage 5b 375,957 B.
+
+`bootstrap/karatn.ps1` **114/114** — stage 0 at **604,672 B** (Rust-direct), the fixpoint at
+**728,064 B** from the pipe, from an argument, from the compiler's own file write and from the C
+route (664,975 B), and the two new checks are a whole crate each: physics and http-demo, compared
+with `karat run` once wall-clock numbers are masked. `karatc` as machine code is 252,416 B and writes
+the same 134,455 B of C as the C-route compiler. `bootstrap/subset.ps1` 3/3 by `karatc`, 5/5 by
+`karat build`, 4 refused by name; `bootstrap/gui.ps1` 14/14. `karatc`'s function table was 1,280
+words at five words a function and `karatn` declares 259, so the table ran into the const table and
+`karatc` stopped at `index 6400 is out of bounds for length 6400`; the layout is `SYM 16 / SF 8208 /
+FD 8720 / FN 10768 / CN 16912 / FT 18960 / CLS 18976 / NS 20512` (`12 § 8.43`).
+

@@ -1,3 +1,40 @@
+## v0.61 — `bodies[i].p`, `{}` on a double, and the two crates it lets the direct backend compile
+
+`examples/physics` reads a field of an array element — `bodies[j].p.x`, `out.push(bodies[i].p)` —
+and `karatn` answered `check 63`, "that is not a struct", because an array carried no idea what its
+elements were. `examples/http-demo` needs the same read after `split`: `parts[0].trim().to_lower()`.
+Both crates compile with no C in the build now, and both print the interpreter's bytes.
+
+- `KIND_ARR_SD = 1000 + sd`: an array whose elements are struct `sd`. Four producers — a declared
+  parameter `[Body]`, a literal `[Body { … }]`, a call whose return type is `[Body]`
+  (`figure_eight()`), and an element that is a call or an associated form (`V::assoc(..)`).
+  `expr_prim0` hands the element id to `expr_member` when a `.` follows the `]`; `expr_member`'s
+  field branch peeks for the dot instead of recursing unconditionally, which is what turned
+  `bs[0].p` at a line end into `check 63`.
+- `{}` on an `f64` was `check 25`. `LBL_F2SH` (164–171) prints the shortest decimal that reads back
+  as the same eight bytes — a round trip, not a digit count — and appends `.0` when the value is
+  integral below `1e15`, because that is what `fmt_float` in `interp.rs` prints: `1.0`, not `1`.
+- Two bugs under it, both found by fixtures rather than by reading: `LBL_F2S`'s digit buffer was
+  `[rsp + 168]`, one word below the *bits* slot, so sixteen digits ran over slots 16 and 24 and
+  `2.718281828459045` printed `.281828459045` (`to_fixed(15)` had been wrong since it was written);
+  and `LBL_F2SH_DONE` took id 172, which `LBL_TRIM` already had, so the first `.0` crashed on `0.5`.
+- `bootstrap/karatn.ps1` compiles `examples/physics` (three files, 100 RK4 steps) and
+  `examples/http-demo` (two files) and compares them with `karat run`, wall-clock numbers aside:
+  **114/114**. `arrstruct.krt` pins `{}` on `1.0 / 0.0 / 100.0`.
+- `bootstrap/karatc`'s function table was 1,280 words at five words a function and `karatn` now
+  declares 259 functions, so the table ran into the const table: `karatc` stopped at
+  `index 6400 is out of bounds for length 6400`, the end of `S`. The layout is `SYM 16 / SF 8208 /
+  FD 8720 / FN 10768 / CN 16912 / FT 18960 / CLS 18976 / NS 20512` and `karatc` writes 375,957 B of
+  C for `karatn` again.
+- Numbers: stage 0 (Rust-direct) 604,672 B; the fixpoint 728,064 B; the C route 664,975 B; `karatc`
+  as machine code 252,416 B and the same 375,957 B of C out of it; the C fixpoint 134,455 B
+  (FNV-1a `A88F0B7B05407547`). `check` 20 crates / 22 files / 0 error 0 warning; diff 65 files /
+  133,343 tokens; shape 976 items; census 625 fn / 12,248 statements — 0 mismatch. `tests/native.ps1`
+  24/24, `tests/proofs.ps1 -Fuzz 30` 10 crates / 112 comparisons / 0 failures, `tests/agree.ps1` 19
+  checks / 0 failures (6 crates inside `karatc`'s subset), `bootstrap/ladder.ps1` 7/7,
+  `bootstrap/subset.ps1` 3/3 + 5/5 with 4 refused by name, `bootstrap/selfhost.ps1` 4/4, `tests/run.ps1`
+  6/6. Docs `12 § 8.43`, Pass 85.
+
 ## v0.60 — `push`, and the capacity word it needed
 
 `examples/physics` grows an array of struct addresses while the loop runs, and `.push` fell

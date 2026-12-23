@@ -25,14 +25,14 @@
 // ---- capacities, and where each table starts inside `S` --------------------------------
 
 const SYM: i64 = 16;          // symbol table: count at SYM, entries from SYM + 8
-const SF: i64 = 3088;         // struct table
-const FD: i64 = 3344;         // field table
-const FN: i64 = 4368;         // function table, five words each: name, return type, owner, file
-const CN: i64 = 5648;         // const table
-const FT: i64 = 6240;         // first line of each input file, one word per file
+const SF: i64 = 8208;         // struct table
+const FD: i64 = 8720;         // field table
+const FN: i64 = 10768;        // function table, five words each: name, return type, owner, file
+const CN: i64 = 16912;        // const table
+const FT: i64 = 18960;        // first line of each input file, one word per file
 const NFILES: i64 = 16;       // how many files one unit may hold
-const CLS: i64 = 6256;        // closure table, three words each: the `{` token, param, type
-const NS: i64 = 6400;         // words in S
+const CLS: i64 = 18976;       // closure table, three words each: the `{` token, param, type
+const NS: i64 = 20512;        // words in S
 const S_SPECW: i64 = 17;      // the width a format slot asked for (`12 § 8.18`)
 const S_SPECA: i64 = 18;      // its alignment
 const S_SPECP: i64 = 19;      // its precision, -1 for none

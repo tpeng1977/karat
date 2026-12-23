@@ -1880,3 +1880,36 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   struct id, which `[Body]` already says in the source and the object does not yet carry. `push`
   itself is complete for one-word elements — a number, the bits of a double, the address of a
   string, the address of a struct — and the array of `[str]` in the fixture is what pins the third.
+## Pass 85 — v0.61, the element kind, and a printer that was wrong below `rsp` (`12 § 8.43`)
+
+- **R85-01** The element struct id is carried, not guessed. Four producers feed `KIND_ARR_SD` — a
+  declared parameter, a literal, a call whose return type is an array of structs, and an element
+  that is itself a call or an associated form — and each has a fixture behind the gate: `physics`
+  takes the first two, `figure_eight()` the third, `mk(..)`/`V::assoc(..)` the fourth. A reader who
+  adds a fifth shape should add it at `arr_lit_sd` or `ty_kind`, which are the two places the id is
+  decided, and nowhere else.
+- **R85-02** The `.0` rule is the interpreter's rule, quoted: `fmt_float` in `interp.rs` prints
+  `{:.1}` when `f == f.trunc() && f.abs() < 1e15`, and `LBL_F2SH` appends the same two bytes below
+  the same line. It is not "Rust prints `1`", which is what the drift was: `karat run` prints `1.0`.
+  `arrstruct.krt` pins `1.0 0.0 100.0 3.0` beside `dt 0.001`, and both are taken from `karat run`.
+- **R85-03** The digit buffer under `rsp` is the finding worth keeping. It was `[rsp + 168]` — the
+  bits slot — and sixteen digits overwrote N and the sign, so `2.718281828459045` printed
+  `.281828459045`; `to_fixed(15)` had been wrong since it was written and no fixture had asked it
+  for more than four places. The buffer is `[rsp + 96]` now, inside the frame. The general lesson
+  is written beside it: Windows has no red zone, so a buffer below `rsp` is the allocator's.
+- **R85-04** A label id is a claim about the file, and the file is the check. `LBL_F2SH_DONE = 172`
+  collided with `LBL_TRIM` and the first `.0` crashed in the trim routine's frame; a grep of
+  `^const LBL_` for repeated ids is one command and found exactly one, this one. "172–199 are free"
+  was true when it was written and was not true when it was read.
+- **R85-05** `karatc`'s tables are sized from the largest file it has compiled, and that file grew:
+  `FN` held 1,280 words at five words a function and `karatn` declares 259, so the table ran into
+  the const table and stopped at `index 6400 is out of bounds for length 6400` — the end of `S`.
+  The layout is enlarged, not the file narrowed, and the check that would catch it next time is the
+  ladder: `karatc` writes 375,957 B of C for `karatn` and the compiler built from it writes the same
+  728,064 B image as the native one.
+- **R85-06** What is still outside `karatn`'s subset is named rather than narrowed: `accel`/`compute`
+  (`gpu_run`, `12 § 8.39`), `gui-demo`/`gui-app`/`raytracer` (`ui`, `12 § 8.25`), `gpu-kernel`
+  (contracts and `#[logic]`), `net-service` (lifetimes and `usize`), `hello-os` (trait impls and
+  `asm!`). Each refuses by name with the sentence in the gate that proves it, and none of them had a
+  contract deleted to fit.
+

@@ -1,0 +1,53 @@
+struct Vec {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Vec {
+    pub fn new(x: f64, y: f64) -> Vec {
+        Vec { x, y }
+    }
+
+    pub fn sum(&self) -> f64 {
+        self.x + self.y
+    }
+}
+
+struct Body {
+    pub p: Vec,
+    pub m: f64,
+}
+
+fn positions(bodies: [Body]) -> [Vec] {
+    let mut out = [];
+    let mut i = 0;
+    while i < len(bodies)
+        invariant { 0 <= i }
+        decreases { len(bodies) - i }
+    {
+        out.push(bodies[i].p);
+        i += 1;
+    }
+    out
+}
+
+fn main() {
+    let bs = [
+        Body { p: Vec::new(1.5, 2.25), m: 3.0, },
+        Body { p: Vec::new(0.0, -1.25), m: 1.0, },
+    ];
+    let ps = positions(bs);
+    let q = bs[0].p;
+    println!("{} {:.2} {:.2}", len(ps), ps[0].x, ps[1].y);
+    println!("{:.2} {:.2} {:.2}", q.x, q.sum(), bs[1].m);
+    let dt = 0.001;
+    let c = -1.25;
+    let eps = 1e-9;
+    println!("dt={} c={} small={}", dt, c, eps < 1.0);
+    let s = "v=" + dt.to_fixed(3);
+    println!("{}", s);
+    let one = 1.0;
+    let zero = 0.0;
+    println!("{} {} {} {}", one, zero, 100.0, bs[0].m);
+    println!();
+}

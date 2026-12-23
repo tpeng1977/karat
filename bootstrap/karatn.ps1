@@ -194,9 +194,11 @@ $expected = @{
     'fconst' = "1.00 2.00`n3.14`n4.14`n-2.50`n5.64`n"
     'arrtype' = "0`n"
     'push' = "100`n0`n2500`n9801`nka-rat`n2`n"
+    'arrstruct' = "2 1.50 -1.25`n1.50 3.75 1.00`ndt=0.001 c=-1.25 small=true`nv=0.001`n1.0 0.0 100.0 3.0`n`n"
+    'strmeth' = "content-type=Application/JSON`ntrue false true`nhdr=2 len=16`n3 [a,b,c]`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -752,6 +754,45 @@ $cCli0 = RunSay $cliExe @() (Join-Path $work 'cli-s0.err2') 'cli-s0'
 $gotCli = & $mask (Join-Path $work 'cli-s0.out')
 Say ($cCliI -eq 0 -and $cCli0 -eq 0 -and $gotCli -eq $wantCli) `
     ("examples/cli-demo compiled with no C prints the interpreter's 36 lines, every one of them (v0.54)")
+
+# 16. `examples/physics` — three files (`vendor/math`, `vendor/cli`, and the demo), an array of
+#     structs (`[Body]`), nested `Vec3`/`f64` field reads (`bodies[i].p`, `b[k].p.x`), growable
+#     `out.push(bodies[i].p)`, `1e-9`, `{}` on `f64`, and bare `println!()`. 100 steps through both
+#     engines must match byte for byte once wall-clock `N ms` is masked (v0.61).
+$physCrate = Join-Path $root 'examples\physics'
+$physUnit = @((Join-Path $root 'vendor\math\src\lib.krt'), (Join-Path $root 'vendor\cli\src\lib.krt'), (Join-Path $physCrate 'src\main.krt'))
+$ePhysI = Join-Path $work 'phys-i.err'
+$cPhysI = RunSay $karat @('run', ('"' + $physCrate + '"'), '--', '100') $ePhysI 'phys-i'
+$wantPhys = & $mask (Join-Path $work 'phys-i.out')
+$physExe = Join-Path $work 'phys.s0.exe'
+if (Test-Path $physExe) { Remove-Item $physExe }
+$ePhys = Join-Path $work 'phys-s0.err'
+$line = '"' + $stage0 + '" "' + $physUnit[0] + '" "' + $physUnit[1] + '" "' + $physUnit[2] + '" "' + $physExe + '" 2> "' + $ePhys + '"'
+$null = cmd /c $line
+if (-not (Test-Path $physExe)) { throw "physics: the compiler wrote no image: $((Get-Content $ePhys -Raw).Trim())" }
+$cPhys0 = RunSay $physExe @('100') (Join-Path $work 'phys-s0.err2') 'phys-s0'
+$gotPhys = & $mask (Join-Path $work 'phys-s0.out')
+Say ($cPhysI -eq 0 -and $cPhys0 -eq 0 -and $gotPhys -eq $wantPhys) `
+    ("examples/physics compiled with no C prints the interpreter's lines for 100 RK4 steps, byte for byte (v0.61)")
+
+# 17. `examples/http-demo` — HTTP/1.1 parse, route and serialise (`vendor/cli` + demo), using
+#     `split`, `starts_with`, `to_lower`, `trim`, chained methods on `[str]` indexing and struct
+#     fields, and `len(r.body).to_string()`. Output must match `karat run` byte for byte (v0.62).
+$httpCrate = Join-Path $root 'examples\http-demo'
+$httpUnit = @((Join-Path $root 'vendor\cli\src\lib.krt'), (Join-Path $httpCrate 'src\main.krt'))
+$eHttpI = Join-Path $work 'http-i.err'
+$cHttpI = RunSay $karat @('run', ('"' + $httpCrate + '"')) $eHttpI 'http-i'
+$wantHttp = ((Get-Content (Join-Path $work 'http-i.out') -Raw) -replace "`r`n","`n")
+$httpExe = Join-Path $work 'http.s0.exe'
+if (Test-Path $httpExe) { Remove-Item $httpExe }
+$eHttp = Join-Path $work 'http-s0.err'
+$line = '"' + $stage0 + '" "' + $httpUnit[0] + '" "' + $httpUnit[1] + '" "' + $httpExe + '" 2> "' + $eHttp + '"'
+$null = cmd /c $line
+if (-not (Test-Path $httpExe)) { throw "http-demo: the compiler wrote no image: $((Get-Content $eHttp -Raw).Trim())" }
+$cHttp0 = RunSay $httpExe @() (Join-Path $work 'http-s0.err2') 'http-s0'
+$gotHttp = ((Get-Content (Join-Path $work 'http-s0.out') -Raw) -replace "`r`n","`n")
+Say ($cHttpI -eq 0 -and $cHttp0 -eq 0 -and $gotHttp -eq $wantHttp) `
+    ("examples/http-demo compiled with no C prints the interpreter's output byte for byte (v0.62)")
 
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }

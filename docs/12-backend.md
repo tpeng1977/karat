@@ -2469,10 +2469,69 @@ prints: `100 / 0 / 2500 / 9801 / ka-rat / 2`. `bootstrap/karatn.ps1` reports **1
 fixpoint is **654,336 B**; `tests/native.ps1` 24/24; `tests/run.ps1` 6/6; `tests/agree.ps1` 19/0;
 `bootstrap/selfhost.ps1` the C fixpoint at 134,450 B and 4/4; `bootstrap/ladder.ps1` 7/7.
 
-What is still a wall, and it is the next row rather than a hole in this one: `bodies[i].p` — an index
-followed by a field — needs the *element* struct id, which an array does not carry yet. `push`
-itself is complete for elements of one word: a number, the bits of a double, the address of a string,
-the address of a struct.
+One row was still a wall when this landed — `bodies[i].p`, an index followed by a field, which
+needs the *element* struct id an array did not carry — and `12 § 8.43` is that row. `push` itself is
+complete for elements of one word: a number, the bits of a double, the address of a string, the
+address of a struct.
+
+### 8.43 `bodies[i].p`, `{}` on a double, and a digit buffer that lived under `rsp`
+
+`examples/physics` reads a field of an element — `bodies[j].p.x`, `out.push(bodies[i].p)` — and the
+direct backend had no answer for `bodies[i]`: `.p` on an index came back as `check 63`, "that is not
+a struct", because an array carried no idea what its elements were. It carries one now.
+
+- `KIND_ARR_SD = 1000 + sd` is "an array whose elements are struct `sd`"; `sym_arr` accepts every
+  kind `>= KIND_ARR` and `sym_arr_sd` answers the id or zero. Four paths produce it: a declared
+  parameter (`bodies: [Body]`, `ty_kind`'s `[` branch), a literal (`[Body { … }, …]`, `arr_lit_sd`),
+  a call whose declared return type is an array of structs (`figure_eight()`, `expr_call_kind` into
+  `fn_ret_kind`), and an element that is itself a call or an associated form (`mk(..)`, `V::assoc(..)`).
+- `expr_prim0` reads `name[` into `index_read`, asks `sym_arr_sd`, and when a `.` follows hands the
+  element id to `expr_member`. `expr_member`'s field branch used to recurse unconditionally, which
+  turned `bs[0].p` at a line end into `check 63`; it peeks for the dot first now and is guarded by
+  `fk < KIND_ARR_SD`, as are the two `fn_ret_kind` call sites it reaches.
+- `lit_count` counts a trailing comma correctly (`[a, b,]` is two elements), and `expr_call_kind` is
+  what lets `let mut b = figure_eight();` remember its element type: `let` takes the kind a function
+  declares as well as the kind a literal shows.
+
+The double printer is the other half. `{}` on an `f64` was refused by name (`check 25`) and the
+`{:.N}` path prints a fixed number of places, so a physics line said `dt 0.001000`. `LBL_F2SH`
+(164–171) prints the shortest decimal that reads back as the same eight bytes: for N = 0, 1, … it
+takes `mant = round(|v| · 10^N)`, divides it back by `10^N`, and stops at the first N whose division
+lands on `|v|`; trailing zeros of the fraction are then dropped, and N = 0 keeps every digit, which is
+why `1000` does not lose a zero. `LBL_F2S` (27) is the fixed-point printer underneath it.
+
+`karat run` prints an *integral* double as `1.0` and not `1` — `fmt_float` in `interp.rs` is `{:.1}`
+when `f == f.trunc() && f.abs() < 1e15` — so `LBL_F2SH` appends those two bytes at its `DONE` label
+(198) when N came back 0 and the mantissa is below `1e15`, and stops appending past that line, where
+the interpreter prints `{f}` and no point at all. `1.0 / 0.0 / 100.0` are the three cases
+`bootstrap/karatn/examples/arrstruct.krt` pins, beside `dt 0.001` and `-1.25`.
+
+Two bugs found on the way, both worth their line:
+
+- The digit buffer in `LBL_F2S` was `[rsp + 168]` — one word below `rbp - 8`, which is the slot the
+  *bits* live in. Sixteen digits ran down over slots 16 and 24 (N and the sign), so
+  `2.718281828459045` printed `.281828459045`: the leading digits were still written and had been
+  overwritten with a zeroed frame by the allocator call below them. The buffer moved inside the
+  frame, `[rsp + 96]` (`rbp - 80`), below every local. `to_fixed(15)` had been quietly wrong since
+  it was written, and no fixture had ever asked it for more than four places.
+- `LBL_F2SH_DONE` was given id 172, which the "172–199 are free" note said was free and which
+  `LBL_TRIM` had taken two deliveries earlier. The first run of `.0` crashed on `0.5`: the jump went
+  into the trim routine's prologue with this routine's `rbp`. `Select-String '^const LBL_'` for a
+  repeated id is one command and found exactly this one; the range is not a check until it is one.
+
+`bootstrap/karatn.ps1` also compiles two whole crates now and compares them with `karat run`,
+wall-clock numbers aside: `examples/physics` (three files, 100 RK4 steps) and `examples/http-demo`
+(two files, 33 lines of request table) — **114/114**. The physics image is 39,424 B and agrees with
+the interpreter's 6,326-step run line for line; http-demo's 32 lines are the interpreter's bytes.
+
+`bootstrap/karatc` had a table sized for the only file that had been fed to it, again: `FN` held
+1,280 words at five words a function and `karatn/src/main.krt` now declares 259 of them, so the
+function table ran into the const table and `karatc` stopped at `index 6400 is out of bounds for
+length 6400` — the end of `S` itself. The layout is `SYM 16 / SF 8208 / FD 8720 / FN 10768 /
+CN 16912 / FT 18960 / CLS 18976 / NS 20512` now, and `karatc` writes **375,957 B** of C for `karatn`
+where the C-route compiler writes the same bytes, which is what `tests/agree.ps1` and
+`bootstrap/ladder.ps1` check rather than assume.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
