@@ -1,0 +1,16 @@
+// `push` — an array is `[capacity][length][elements]`, and a push either fills the room it has or
+// doubles the buffer and copies. Expected output is what `karat run` prints for this file.
+fn main() {
+    let mut a: [i64] = [];
+    let mut i = 0;
+    while i < 100 { a.push(i * i); i += 1; }
+    println!("{}", len(a));
+    println!("{}", a[0]);
+    println!("{}", a[50]);
+    println!("{}", a[99]);
+    let mut s: [str] = [];
+    s.push("ka");
+    s.push("rat");
+    println!("{}", s.join("-"));
+    println!("{}", len(s));
+}

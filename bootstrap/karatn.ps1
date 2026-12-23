@@ -193,9 +193,10 @@ $expected = @{
     'parse' = "42 -7 1234`n35`n617`n901`n"
     'fconst' = "1.00 2.00`n3.14`n4.14`n-2.50`n5.64`n"
     'arrtype' = "0`n"
+    'push' = "100`n0`n2500`n9801`nka-rat`n2`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

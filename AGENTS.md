@@ -1164,3 +1164,29 @@ and struct `push` are the next row (`12 § 8.42`).
 statements**, 0 mismatches; `bootstrap/karatn.ps1` **103/103** with `examples/arrtype.krt` newest
 (`0` from both engines), Rust-direct stage 0 **535,040 B** (248 fn / 116 goals, 9,831 lines),
 C route **617,663 B**, fixpoint **641,024 B**.
+## Baseline, re-measured 2026-12-23, after a growable array learned its capacity word
+
+`examples/physics` grows an array of struct addresses, and `push` had never been lowered: `.push`
+fell through `rt_method_kind` as `check 63`. An array object is `[capacity][length][elements]` now
+and the pointer every reader holds is still the length word, so `len`, `a[i]`, `a[i] = v`, a `for`
+over the array and the E-0700 trap kept their encodings byte for byte; `zeros(n)` and `[...]` carry
+one word more. `LBL_PUSH` (160–163) writes in place while `length < capacity` and otherwise grows to
+`cap*2 + 4`, copies and appends; nothing is freed, because the arena is a bump allocator. `push` is
+the only method whose receiver changes identity, so `rt_method` stores the answered pointer back
+into the receiver's slot and leaves `0` in `rax` — unit, as in both full engines. The one bug is
+worth the line it takes: the copy loop loaded the element with modrm `0x44` (`mov rax, …`) while the
+next store wrote `rdx`, the fixture printed `0 1 2 3 104 105`, and `objdump -d -M intel` found the
+`mov [rbp-0x30],rdx` beside it — `0x44` → `0x54` and the six-way-correct source became correct code.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 560
+functions, 325 goals; `diff`/`shape`/`census` report **63 files / 125,176 tokens / 923 items (1
+skipped form) / 610 functions / 11,452 statements / 0 mismatches**; `tests/run.ps1` 6/6;
+`tests/native.ps1` **24/24** over 319,488 B of image (`push.krt` is the new fixture); `tests/agree.ps1`
+**19 checks / 0 failures** — 6 crates within `karatc`'s subset, 9 refused by name; `bootstrap/selfhost.ps1`
+the C fixpoint at **134,450 B** (`stage2.exe` 332,723 B) and 4/4; `bootstrap/karatn.ps1` **106/106**
+with stage 0 at **545,280 B** (native, 249 fn, 540,203 B of x86-64, 117 strings) and the fixpoint at
+**654,336 B**, identical from the pipe, from an argument, from the compiler's own `write_bytes`, from
+the compiler built from that image, and from the C route (**626,463 B** of exe); `bootstrap/ladder.ps1`
+**7/7** — to `karatc` as machine code at **250,880 B**, writing the same **338,673 B** of C as the
+C-route compiler. `examples/physics` still stops at `bodies[i].p`: an index followed by a field needs
+the element kind, which `[Body]` says in the source and the object does not carry yet.

@@ -2433,6 +2433,46 @@ and `len` of its result; both engines print `0`, and `bootstrap/karatn.ps1` repo
 the fixpoint byte for byte at **641,024 B**. The next wall is the value model, not the grammar:
 `out.push(bodies[i].p)` needs a growable array whose elements are addresses and an index followed
 by `.field`, recorded as the struct-array row (`12 § 8.42` next).
+
+### 8.42 `push`: a growable array with a capacity word
+
+`examples/physics` writes `out.push(bodies[i].p)` — an array of struct addresses that grows while
+the loop runs. There was no `push` at all: `.push` fell through `rt_method_kind` and came back as
+`check 63`, "that is not a struct". `.push`/`.pop`/`.clear` have been refused *by name* on the C
+side since `12 § 8.7`, and `13`'s alias stance says a growing array must be legal in both engines
+or in neither; `karat run` and the C backend already both accept `push`, so the direct backend was
+the one out of step.
+
+An array object is now `[capacity][length][elements]` and the pointer every reader holds is the
+**length** word, so `len`, `a[i]`, `a[i] = v` and a `for` over it kept their encodings exactly.
+`zeros`/`[...]` allocate one word more and write the capacity; `LBL_PUSH` (`rcx` = array, `rdx` =
+value, `rax` = the array to keep) writes in place when `length < capacity` and otherwise doubles the
+capacity (`cap*2 + 4`), allocates a fresh zeroed buffer, copies the old elements and appends. Growth
+is amortised: the copy happens on a doubling, not on every push. Nothing is ever freed — the arena
+is a bump allocator and the old buffer is left to it, which is the same stance `LBL_ALLOC` already
+takes for every string this compiler builds.
+
+The one new thing at the emit site is the **write-back**: `push` is the only method whose receiver
+changes identity. `rt_method` therefore handles `name.push(expr)` itself, stores the pointer
+`LBL_PUSH` answers back into the receiver's slot, and leaves `0` in `rax` — `push` answers unit, as
+it does in both full engines. Every other method still goes through `rt_method_kind` unchanged.
+
+A bug worth recording, because it is the shape of every hand-written encoding here: the copy loop
+loaded the old element with modrm `0x44` (`mov rax, …`) while the next instruction stored `rdx`. The
+fixture printed `0 1 2 3 104 105` — the *indices* — because the element slot received the loop
+counter. One byte, `0x44` → `0x54` (`mov rdx, …`), and `objdump` on the emitted image is what found
+it; the source reading was correct six ways and the machine code was not.
+
+`bootstrap/karatn/examples/push.krt` is the fixture: one hundred `i*i` pushes from an empty array
+(five doublings), then two string pushes and `.join("-")`. Expected output is what `karat run`
+prints: `100 / 0 / 2500 / 9801 / ka-rat / 2`. `bootstrap/karatn.ps1` reports **106/106** and the
+fixpoint is **654,336 B**; `tests/native.ps1` 24/24; `tests/run.ps1` 6/6; `tests/agree.ps1` 19/0;
+`bootstrap/selfhost.ps1` the C fixpoint at 134,450 B and 4/4; `bootstrap/ladder.ps1` 7/7.
+
+What is still a wall, and it is the next row rather than a hole in this one: `bodies[i].p` — an index
+followed by a field — needs the *element* struct id, which an array does not carry yet. `push`
+itself is complete for elements of one word: a number, the bits of a double, the address of a string,
+the address of a struct.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

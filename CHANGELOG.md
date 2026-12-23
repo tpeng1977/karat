@@ -1,3 +1,39 @@
+## v0.60 — `push`, and the capacity word it needed
+
+`examples/physics` grows an array of struct addresses while the loop runs, and `.push` fell
+through `rt_method_kind` as `check 63`, "that is not a struct". Both full engines already accept
+it — `karat run` and the `c` backend — so by the alias stance in `12 § 8.7` the direct backend
+was the one out of step, not the language.
+
+- An array object is `[capacity][length][elements]` now, and the pointer every reader holds is the
+  **length** word, so `len`, `a[i]`, `a[i] = v` and a `for` over the array kept their encodings
+  byte for byte. `zeros(n)` and `[...]` allocate one word more and write the capacity.
+- `LBL_PUSH` (160–163) takes the array in `rcx` and the value in `rdx`, writes in place when
+  `length < capacity`, and otherwise grows to `cap*2 + 4`, allocates a fresh zeroed buffer, copies
+  the old elements and appends. Nothing is freed: the arena is a bump allocator, the same stance
+  every string this compiler builds already takes.
+- `push` is the only method whose receiver changes identity, so `rt_method` handles it at the emit
+  site: it stores the pointer `LBL_PUSH` answers back into the receiver's slot and leaves `0` in
+  `rax`, because `push` answers unit in both full engines. Every other method still goes through
+  `rt_method_kind` unchanged.
+- One bug, and it is the shape of every hand-written encoding here: the copy loop loaded the old
+  element with modrm `0x44` (`mov rax, …`) while the next instruction stored `rdx`. The fixture
+  printed `0 1 2 3 104 105` — the *indices* — because the element slot received the loop counter.
+  `objdump -d -M intel` on the emitted image found the `mov [rbp-0x30],rdx` beside it; one byte,
+  `0x44` → `0x54`, and the source reading was right six ways while the machine code was not.
+- New `bootstrap/karatn/examples/push.krt`: one hundred `i*i` pushes from an empty array (five
+  doublings), `len`, three reads across the doublings, then two string pushes and `.join("-")`.
+  Expected output taken from `karat run` first: `100 / 0 / 2500 / 9801 / ka-rat / 2`.
+- `bootstrap/karatn.ps1` **106/106**, the fixpoint **654,336 B** byte for byte from the pipe, from
+  a filename argument, from the compiler's own `write_bytes`, from the compiler built from that
+  image, and from the C route (`karatn-c.exe` 626,463 B); Rust-direct stage 0 **545,280 B** (249 fn
+  / 116 goals, 9,979 lines); `bootstrap/ladder.ps1` 7/7 (`karatc` as machine code 250,880 B, and the
+  same 338,673 B of C out of it); `bootstrap/selfhost.ps1` the C fixpoint at 134,450 B and 4/4;
+  `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` 24/24 over 319,488 B; `tests/run.ps1`
+  6/6.
+- `check` 20 crates / 22 files / 560 fn / 325 goals; diff 63 files / 125,176 tokens; shape 923
+  items / 1 skipped form; census 610 fn / 11,452 statements — all 0 mismatch. Docs `12 § 8.42`,
+  Pass 84.
 ## v0.59 — array-of-struct annotations parse in signatures
 
 `physics` writes `fn positions(bodies: [Body]) -> [Vec3]`, and the return type was one identifier

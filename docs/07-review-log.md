@@ -1861,3 +1861,22 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   the interpreter remains the oracle. `http-demo` is the same `.`-past-a-call family as R80 but on a
   path not covered by v0.56's two continuation sites; the service and GPU crates still need
   lifetimes/generics/trait items/`asm!` and are not narrowed by this change.
+## Pass 84 — v0.60, the capacity word and the byte that read the counter (`12 § 8.42`)
+
+- **R84-01** The array object gained a word *in front of* the length, and no reader moved: `len`,
+  `a[i]`, `a[i] = v`, a `for` over the array and the E-0700 trap all still address the length word.
+  The evidence is the gate, not the diff — 24 native fixtures agree three ways over 319,488 B, where
+  the previous run was 23 over 309,760 B; the ten kilobytes are `push.krt`'s image, not a
+  re-encoding of the other twenty-three.
+- **R84-02** `push` was lowered against the alias stance instead of around it. `12 § 8.7` refuses
+  `.push`/`.pop`/`.clear` by name on the C side so that a growing array cannot be legal in one
+  engine and illegal in the other; `karat run` and the C backend had accepted `push` for forty
+  versions, so the row to close was the direct backend's, and no deviation was added.
+- **R84-03** The one bug is recorded with its measurement rather than its diagnosis: modrm `0x44`
+  loaded `rax` where the following store wanted `rdx`, the fixture printed `0 1 2 3 104 105`, and
+  `objdump -d -M intel` found the store beside the load. A reader who sees an index where an element
+  belongs should find this line before re-deriving it.
+- **R84-04** What is open for `physics` is named as the next row: `bodies[i].p` needs the element's
+  struct id, which `[Body]` already says in the source and the object does not yet carry. `push`
+  itself is complete for one-word elements — a number, the bits of a double, the address of a
+  string, the address of a struct — and the array of `[str]` in the fixture is what pins the third.

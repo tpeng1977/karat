@@ -228,6 +228,10 @@ const LBL_PARSE_SIGN = 156;
 const LBL_PARSE_LOOP = 157;
 const LBL_PARSE_DONE = 158;
 const LBL_PARSE_OUT = 159;
+const LBL_PUSH = 160;     // `a.push(v)`: one more element, in place or in a doubled buffer
+const LBL_PUSH_ROOM = 161;
+const LBL_PUSH_CP = 162;
+const LBL_PUSH_CPN = 163;
 const LBL_JOIN = 122;     // `[str].join(sep)`: every element with the separator between them
 const LBL_JOIN_LEN = 123;
 const LBL_JOIN_LNEXT = 124;
@@ -3920,7 +3924,7 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 131);
     tb(S, C, 192);
-    tb(S, C, 8);                     // add rax, 8 — the length word
+    tb(S, C, 16);                    // add rax, 16 — the capacity word and the length word
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 69);
@@ -3938,7 +3942,15 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     tb(S, C, 248);                   // mov rcx, [rbp-8]
     tb(S, C, 72);
     tb(S, C, 137);
-    tb(S, C, 8);                     // mov [rax], rcx — the length
+    tb(S, C, 72);
+    tb(S, C, 8);                     // mov [rax+8], rcx — the length
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — the capacity, one word below the answer
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 192);
+    tb(S, C, 8);                     // add rax, 8 — the object is its length word
     // Zero the data. A fresh page from the kernel is zero, but the arena is reused, so `zeros`
     // has to mean it rather than inherit it.
     x_store0(S, C, 24);              // i = 0
@@ -3961,6 +3973,114 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     x_store(S, C, 24, R_DX);
     x_jmp(S, C, LBL_ZERO_LOOP);
     mark(S, LBL_ZERO_DONE);
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
+}
+
+/// `(rcx = array, rdx = value)` → the same array with one more element, in `rax`: the buffer grew
+/// in place when its capacity word has room, and doubled otherwise. An array object is
+/// `[capacity][length][elements]`, and the pointer every other reader gets is the *length* word, so
+/// `len`, `a[i]` and a `for` over it kept their encodings when the capacity word arrived
+/// (`12 § 8.42`). Growing allocates a fresh zeroed buffer, copies the old elements and leaves the
+/// old one to the arena — an array here never shrinks and nothing is ever freed.
+fn emit_kpush(S: [i64], C: [i64]) {
+    mark(S, LBL_PUSH);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 236);
+    tb(S, C, 96);                    // sub rsp, 96
+    x_store(S, C, 8, R_CX);          // the array
+    x_store(S, C, 16, R_DX);         // the value
+    x_load(S, C, R_AX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 8);                     // mov rcx, [rax] — the length
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 80);
+    tb(S, C, 248);                   // mov rdx, [rax-8] — the capacity
+    x_cmp(S, C, R_CX, R_DX);
+    x_jcc(S, C, CC_B, LBL_PUSH_ROOM); // length < capacity: the buffer has room already
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 226);
+    tb(S, C, 1);                     // shl rdx, 1 — twice the capacity
+    x_add8(S, C, R_DX, 4);           // add rdx, 4 — and a little, so two pushes do not allocate
+    x_mov(S, C, R_CX, R_DX);
+    call_l(S, C, LBL_ZEROS);         // the new buffer, its capacity and length words written
+    x_store(S, C, 32, R_AX);
+    x_load(S, C, R_CX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov rcx, [rcx] — the old length
+    x_store(S, C, 24, R_CX);
+    x_store0(S, C, 40);              // i = 0
+    x_jmp(S, C, LBL_PUSH_CPN);
+    mark(S, LBL_PUSH_CP);
+    x_load(S, C, R_AX, 8);
+    x_load(S, C, R_DX, 40);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 84);
+    tb(S, C, 208);
+    tb(S, C, 8);                     // mov rdx, [rax + rdx*8 + 8] — the old element
+    x_store(S, C, 48, R_DX);
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_DX, 40);
+    x_load(S, C, R_CX, 48);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 76);
+    tb(S, C, 208);
+    tb(S, C, 8);                     // mov [rax + rdx*8 + 8], rcx — into the new buffer
+    x_add8(S, C, R_DX, 1);
+    x_store(S, C, 40, R_DX);
+    mark(S, LBL_PUSH_CPN);
+    x_load(S, C, R_DX, 40);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_DX, R_CX);
+    x_jcc(S, C, CC_L, LBL_PUSH_CP);
+    x_load(S, C, R_AX, 32);
+    x_load(S, C, R_DX, 24);
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 76);
+    tb(S, C, 208);
+    tb(S, C, 8);                     // mov [rax + rdx*8 + 8], rcx — the new value, past the copy
+    x_load(S, C, R_CX, 24);
+    x_add8(S, C, R_CX, 1);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — one longer
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
+    mark(S, LBL_PUSH_ROOM);
+    x_load(S, C, R_AX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 16);                    // mov rdx, [rax] — the length is the index to write
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 76);
+    tb(S, C, 208);
+    tb(S, C, 8);                     // mov [rax + rdx*8 + 8], rcx
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 8);                     // mov rcx, [rax] — the length
+    x_add8(S, C, R_CX, 1);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
     tb(S, C, 201);
     tb(S, C, 195);                   // leave; ret
 }
@@ -5783,6 +5903,33 @@ fn expr_call(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
 /// receiver is in `rax`, so any argument is parsed first and the receiver parked in the frame —
 /// the same order `substr` uses, for the same reason (`docs/12 § 8.33`).
 fn rt_method(src: str, S: [i64], C: [i64], slot: i64, q: i64) -> bool {
+    // `a.push(v)` is the one method whose receiver is written back: growing hands the slot a new
+    // buffer, and the array a caller holds is the slot's word, not the pointer it was born with
+    // (`12 § 8.42`). Every other method answers a value and leaves its receiver alone.
+    if sym_arr(S, slot) && byte_at(src, q) == 46 {
+        let a = skipws(src, q + 1);
+        let b = ident_end(src, a);
+        let g = skipws(src, b);
+        if name_is(src, a, b, "push") && byte_at(src, g) == 40 {
+            S[S_POS] = g + 1;
+            let d = S[S_DEPTH];
+            S[S_DEPTH] = d + 1;
+            if !expr(src, S, C) {
+                return false;
+            }
+            S[S_DEPTH] = d;
+            if !expect(src, S, ")") {
+                S[S_ERR] = 61;
+                return false;
+            }
+            x_mov(S, C, R_DX, R_AX);
+            mov_load_r(S, C, R_CX, slot_of(S, slot));
+            call_l(S, C, LBL_PUSH);
+            mov_store(S, C, slot_of(S, slot));
+            mov_imm(S, C, 0);            // `push` answers unit, as it does in both full engines
+            return true;
+        }
+    }
     return rt_method_kind(src, S, C, S[S_SFLAG + slot], q);
 }
 
@@ -9727,6 +9874,7 @@ fn main() {
     emit_bytes(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);
+    emit_kpush(S, C);
     emit_kreadin(S, C);
     emit_kwstr(S, C);
     emit_kreadfile(S, C);
