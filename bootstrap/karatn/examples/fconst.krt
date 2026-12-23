@@ -1,0 +1,14 @@
+// Named f64 constants: folded at every read through the same decimal sequence as a literal.
+const G: f64 = 1.0;
+const PI: f64 = 3.14;
+const K: f64 = -2.5;
+
+fn main() {
+    let twice = G * 2.0;
+    println!("{:.2} {:.2}", G, twice);
+    println!("{:.2}", PI);
+    println!("{:.2}", PI + G);
+    println!("{:.2}", K);
+    let d = PI - K;
+    println!("{:.2}", d);
+}

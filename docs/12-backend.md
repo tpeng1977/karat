@@ -2388,6 +2388,34 @@ division of the answer and `.to_string().parse()` — six numbers that `karat ru
 the gate reports **95/95**. What is left inside `examples/` is `physics` on `const G: f64 = 1.0;`
 (`12 § 8.26`), `http-demo` on a `.` past a call and the two service crates on their item shapes.
 
+### 8.40 Named float constants, and a negative immediate that was never negative
+
+`const G: f64 = 1.0;` used to stop at `check 93`: the integer scan ended on the `.`, the constant
+table held one word with no type beside it, and `;` was not where the parser had left the cursor.
+There is now a third constant region, `S_FCONST`, three words per row — the packed name, the decimal
+mantissa with the point removed, and the count of fractional digits — and `parse_const` fills it
+when the initializer is a digit run, a `.` and at least one fractional digit. A read emits the same
+sequence a float literal emits (`emit_f64_const`: `cvtsi2sd`, then divide by `10^p`), and the type
+scan asks `fconst_find` before it asks about a local slot, so `{:.2}` and float arithmetic lower the
+name through the double path. A decimal exponent (`1e-3`) is still refused as `check 93`: the row is
+a mantissa and a non-negative scale, and a signed exponent needs a second scale form rather than a
+number parsed half way.
+
+The optional sign is folded into the mantissa, and that exposed a second defect. `mov64` split a
+64-bit immediate with `/` and a subtraction; Karat division truncates toward zero, so for `-25` the
+high word came out `0` and the low word `0xFFFFFFE7`. The emitted `mov rax, imm64` then held
+`0x00000000FFFFFFE7`, and `-2.5` printed as `429496727.10`. `mov_imm` already extracted the two words
+with `& 0xFFFFFFFF` and an arithmetic `>> 32`; `mov64` uses the same extraction now. For every
+non-negative immediate the words are identical, so no previously correct encoding moved.
+
+`bootstrap/karatn/examples/fconst.krt` pins six lines — a constant in two format slots, addition, a
+bare two-decimal value, a negative constant and a subtraction that crosses zero — written down from
+`karat run` first. `bootstrap/karatn.ps1` reports **100/100**, and the self-host fixpoint is still
+byte for byte at **638,464 B**. `examples/physics` now gets past `G`; its next stop is the
+array-of-struct type in `fn positions(bodies: [Body]) -> [Vec3]`: the return-type skip reads an
+identifier and leaves the `[`, so the opening brace is missing (`check 83`), and after that
+`bodies[i].m` needs an array whose elements carry a struct stride. That is the struct-array row, not
+this one.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

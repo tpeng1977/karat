@@ -1129,3 +1129,25 @@ of C for `karatn`, `cc` builds it, that compiler writes the same 634,368-byte im
 one, and `karatc` as machine code (**250,880 B**) writes the same C out of it. What is left inside
 `examples/` is `physics` on `const G: f64 = 1.0;` (`12 § 8.26`), `http-demo` on a `.` past a call,
 and the two service crates on their item shapes — each named in `12 § 8.38`–`§ 8.39` and in Pass 81.
+
+## Baseline, re-measured 2026-12-23, after a named float constant and a negative immediate
+
+`const G: f64 = 1.0;` folds in `karatn` now. A third constant region `S_FCONST` keeps
+`(packed name, mantissa, fractional digits)`; `parse_const` fills it for a decimal initializer, a
+read emits `emit_f64_const`, and `is_f64_at` answers for the name. The negative fixture found
+`mov64` splitting an immediate with truncating division, so `-25` became `0x00000000FFFFFFE7` and
+`-2.5` printed `429496727.10`; it extracts with mask and arithmetic shift as `mov_imm` already did.
+Exponent notation stays a named `check 93`.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 557 fn /
+322 goals**; `diff` **61 files / 123,327 tokens / 0**, `shape` **912 items / 0**, `census`
+**61 files / 604 functions / 11,257 statements / 0**; `tests/run.ps1` 6/6; `tests/native.ps1`
+**24/24** (319,488 B); `tests/agree.ps1` **19 checks / 0 failures**; `bootstrap/selfhost.ps1` the C
+fixpoint and 4/4. `bootstrap/karatn.ps1` **100/100** — `examples/fconst.krt` is the newest fixture,
+six lines from `karat run` — with the Rust-direct stage 0 at **532,480 B** (246 fn / 113 goals,
+9,754 lines), the C-route `karatn-c.exe` at **617,054 B**, and the fixpoint at **638,464 B**,
+identical from the pipe, an argument, the compiler's own file write, the C route and
+`bootstrap/ladder.ps1` (**7/7**, `karatc` machine code **250,880 B**). `physics` gets past `G` and
+stops at `fn positions(bodies: [Body]) -> [Vec3]`: the `[` of an array-of-struct return type is not
+skipped (`check 83`), after which `bodies[i].m` and a struct-valued `push` need struct strides — the
+next delivery, named in `12 § 8.40` and Pass 82 (R82-06).

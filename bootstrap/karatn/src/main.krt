@@ -60,7 +60,8 @@ const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
 const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
 const S_SCONST = 143936; // 4 words per struct-valued constant: name start, name end, value start, value end
 const S_TCONST = 146432; // 4 words per string-valued constant: name start, name end, literal start, literal end
-const S_CAP = 147008;   // one past the last region: the state array must be at least this
+const S_FCONST = 147008; // 3 words per float constant: packed name, integer mantissa, fractional digits
+const S_CAP = 147392;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
@@ -76,6 +77,7 @@ const S_NLOOP = 15;    // loops entered, and not yet left
 const S_NCONST = 17;   // named numbers known at compile time
 const S_NSCONST = 25;  // named structs built once, before `main`'s first statement
 const S_NTCONST = 26;  // named strings, folded into an object wherever the name is read
+const S_NFCONST = 27;  // named float constants, folded through emit_f64_const at every read
 const S_NSD = 21;      // structs declared so far
 const S_NFLD = 22;     // fields declared so far, across every struct
 const S_NMT = 23;      // methods declared so far
@@ -827,10 +829,11 @@ fn name_is(src: str, a: i64, b: i64, w: str) -> bool {
 fn mov64(S: [i64], C: [i64], v: i64) {                    // movabs rax, v
     tb(S, C, 72);
     tb(S, C, 184);
-    let hi = v / 4294967296;
-    let lo = v - hi * 4294967296;
-    t32(S, C, lo);
-    t32(S, C, hi);
+    // Bit extraction, not a divide/remainder split: `/` truncates toward zero, so for a negative
+    // value the high word came out 0 and the low word zero-extended — `-25` became 4294967271
+    // (`12 § 8.40`). `>>` is arithmetic and the mask makes each emitted word unsigned.
+    t32(S, C, v & 4294967295);
+    t32(S, C, (v >> 32) & 4294967295);
 }
 
 fn x_movq_x(S: [i64], C: [i64], x: i64, r: i64) {        // movq xmm<x>, r64
@@ -4708,6 +4711,11 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
             return f64_scan(src, S, g + 1, 0);   // a double if any argument is one
         }
     }
+    // A named float constant answers a double wherever its name is a whole operand, so
+    // `{:.2}` and float arithmetic lower it through the f64 path (`12 § 8.40`).
+    if fconst_find(src, S, q, e) >= 0 {
+        return true;
+    }
     let slot = sym_find(src, S, q, e);
     if slot >= 0 {
         if byte_at(src, g) == 46 {
@@ -6548,6 +6556,12 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let cv = const_find(src, S, p, e);
     if cv >= 0 {
         mov_imm(S, C, cv);
+        return true;
+    }
+    let fk = fconst_find(src, S, p, e);
+    if fk >= 0 {
+        // The float fold leaves the constant's bits in `rax`, exactly as a literal would.
+        emit_f64_const(S, C, S[S_FCONST + fk * 3 + 1], S[S_FCONST + fk * 3 + 2]);
         return true;
     }
     let tk = tconst_find(src, S, p, e);
@@ -9285,6 +9299,61 @@ fn parse_const(src: str, S: [i64]) -> bool {
         return false;
     }
     let q = skipws(src, S[S_POS]);
+    // `const G: f64 = 1.0;` — a decimal initializer keeps its whole-digit mantissa and the count
+    // of fractional digits in the float table, and every read folds it through the same
+    // `emit_f64_const` sequence a float literal uses. An optional sign folds into the mantissa.
+    let mut fj = q;
+    let mut fneg = false;
+    if byte_at(src, fj) == 45 || byte_at(src, fj) == 43 {
+        fneg = byte_at(src, fj) == 45;
+        fj += 1;
+    }
+    let mut fdig = 0;
+    let mut fmant = 0;
+    loop invariant { fj >= q } {
+        let d = byte_at(src, fj);
+        if d < 48 || d > 57 {
+            break;
+        }
+        fmant = fmant * 10 + (d - 48);
+        fdig += 1;
+        fj += 1;
+    }
+    let mut ffrac = 0;
+    if fdig > 0 && byte_at(src, fj) == 46 && byte_at(src, fj + 1) >= 48 && byte_at(src, fj + 1) <= 57 {
+        fj += 1;
+        loop invariant { fj >= q } {
+            let d = byte_at(src, fj);
+            if d < 48 || d > 57 {
+                break;
+            }
+            fmant = fmant * 10 + (d - 48);
+            ffrac += 1;
+            fj += 1;
+        }
+    }
+    if ffrac > 0 {
+        let ec = byte_at(src, fj);
+        if ec == 101 || ec == 69 {
+            // An exponent is not folded into the (mantissa, scale) row yet; refuse at this item
+            // with `check 93` rather than at a `;` several bytes later (`12 § 8.40`).
+            S[S_ERR] = 93;
+            S[S_POS] = fj;
+            return false;
+        }
+        if fneg {
+            fmant = 0 - fmant;
+        }
+        if fconst_find(src, S, a, b) < 0 {
+            let n = S[S_NFCONST];
+            S[S_FCONST + n * 3] = pack(a, b);
+            S[S_FCONST + n * 3 + 1] = fmant;
+            S[S_FCONST + n * 3 + 2] = ffrac;
+            S[S_NFCONST] = n + 1;
+        }
+        S[S_POS] = fj;
+        return expect(src, S, ";");
+    }
     let mut v = 0;
     let mut i = q;
     loop invariant { i >= q } {
@@ -9349,11 +9418,9 @@ fn parse_const(src: str, S: [i64]) -> bool {
         S[S_CONST + n * 2 + 1] = v;
         S[S_NCONST] = n + 1;
     }
-    // `const G: f64 = 1.0;` starts with a digit and is not an integer: the digit loop stops at the
-    // `.`, and `;` is not there. It used to come out as `cannot parse near byte N (check 0)` —
-    // an error with no reason in it at all. A float constant is refused by name instead, because
-    // the table holds one word and no type beside it, so folding `1.0` would print `1` through one
-    // reader and be the right double through another (`12 § 8.26`).
+    // A digit run that is not a decimal constant — `1.` with no fractional digit, or an exponent
+    // the float branch above refused — leaves the next token where `;` must be. `check 93` names
+    // the item instead of reporting a generic parse failure (`12 § 8.26`, `12 § 8.40`).
     let semi = skipws(src, S[S_POS]);
     if byte_at(src, semi) != 59 {
         S[S_ERR] = 93;
@@ -9431,6 +9498,21 @@ fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     while k < n invariant { k >= 0 } decreases { n - k } {
         if seq(src, a, b, S[S_CONST + k * 2]) {
             return S[S_CONST + k * 2 + 1];
+        }
+        k += 1;
+    }
+    -1
+}
+
+/// The float constant `a..b` names, as its row index, or `-1`. The row keeps the decimal
+/// mantissa and the count of fractional digits rather than precomputed IEEE bits, because the
+/// fold at a read is the same `emit_f64_const` sequence a float literal emits (`12 § 8.40`).
+fn fconst_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NFCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if seq(src, a, b, S[S_FCONST + k * 3]) {
+            return k;
         }
         k += 1;
     }

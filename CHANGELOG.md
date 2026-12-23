@@ -1,3 +1,21 @@
+## v0.58 — named `f64` constants, and a negative immediate decoded as unsigned
+
+`examples/physics` opens with `const G: f64 = 1.0;`, and a float constant was the one const shape
+the table could not hold. It has its own region now, and the negative case in the fixture found a
+codegen bug no positive constant could.
+
+- `S_FCONST` is three words a row — packed name, decimal mantissa, fractional digits — with
+  `S_NFCONST = 27` and `S_CAP` moved from 147008 to 147392. `parse_const` reads an optional sign,
+  the integer run and the fractional run; a read emits `emit_f64_const`, and `is_f64_at` answers
+  for the name so `{:.2}` and float arithmetic take the double path. Exponent notation stays a named
+  `check 93` (`12 § 8.40`).
+- `mov64` split its immediate with `/`, which truncates toward zero: `-25` became high word `0`,
+  low word `0xFFFFFFE7`, and zero-extended to `4294967271`. It extracts with `& 0xFFFFFFFF` and an
+  arithmetic `>> 32` now, as `mov_imm` already did. Non-negative encodings are unchanged.
+- `bootstrap/karatn/examples/fconst.krt` pins six lines taken from `karat run`; `karatn.ps1` reports
+  **100/100**, the fixpoint is byte for byte at **638,464 B**, and `karat check bootstrap/karatn
+  --deny-warnings` reports 246 functions / 113 goals. `physics` advances to its next wall: the
+  `[Body]` / `[Vec3]` array-of-struct type in a signature (`check 83`) and `bodies[i].m`.
 ## v0.57 — `str.parse()`, and the printer that called a number a string
 
 `examples/accel` and `examples/compute` take their sizes from the command line, so the first thing

@@ -1803,3 +1803,37 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   a `.` after a call that answers a struct from a *method* chain; and the two service crates whose
   item shapes (`net`/`os` declarations) are outside the item grammar this file accepts. Each is named
   here so that the next pass starts from a list rather than from a probe.
+
+## Pass 82 — v0.58, a named double and the sign bit that was not there (`12 § 8.40`)
+
+- **R82-01** R81-05 said a float constant needs "a third word in a two-word table". It does not: the
+  integer row is `(packed name, value)` and a float is `(packed name, mantissa, scale)`, a different
+  width and a different reader, so it got its own region (`S_FCONST`, three words) and its own count
+  (`S_NFCONST = 27`) rather than a tag bit in a table whose stride every scan assumes. `S_CAP` moved
+  from 147008 to 147392 with it; the state allocation is `S_CAP + 64`, so no second size constant had
+  to change.
+- **R82-02** The first negative expectation was the valuable one. `1.0`, `3.14` and `PI + G` all
+  matched `karat run`; `-2.5` printed `429496727.10`. The decimal fold was right and the *immediate
+  load* was wrong: `mov64` divided by `2^32`, Karat division truncates toward zero, and a negative
+  high word must be `-1`, not `0`. `mov_imm` already did the shift-and-mask extraction correctly; the
+  two `mov rax, imm64` encoders now agree. The bug was unreachable while every `mov64` argument was a
+  positive mantissa or a runtime address, which is why the self-host fixpoint had not found it.
+- **R82-03** A fold that emits code at parse time would have been wrong in the first pass. The first
+  pass (`scan_fns`) registers items and emits no function body, so `parse_const` stores data only; the
+  `emit_f64_const` sequence is produced at the read in `expr_prim0`, during the second pass, exactly as
+  a float literal is. The first pass's second visit finds the row and does not insert a duplicate.
+- **R82-04** Type inference is a second reader and had to learn the same name. Printing `G` with
+  `{:.2}` asks `is_f64_at`; without the `fconst_find` line the value is correct in `rax` and the slot
+  is still formatted as an integer. A constant has no symbol row, so `sym_find` cannot answer for it;
+  the question is asked before the local-slot lookup rather than bolted onto its failure path.
+- **R82-05** The exponent form is refused, not approximated. `1e-3` has a signed scale and the row
+  stores a non-negative fractional count; accepting the mantissa and stopping at `e` would leave the
+  parser at the exponent byte and fail later at `;` with a worse diagnostic. It sets `check 93` at the
+  item. Recorded as a named gap in `12 § 8.40` and `docs/00-task.md` rather than parsed half way.
+- **R82-06** `physics` moved and the next wall is not the one predicted. Past `G`, the compiler stops
+  at `fn positions(bodies: [Body]) -> [Vec3]` with `check 83`: the return-type skip consumes one
+  identifier and leaves the `[`, so the `{` expectation fails. After the type is skipped, the deeper
+  work remains — an array whose element is a struct needs a stride, `bodies[i].m` needs the field
+  offset through that stride, and `out.push(Body { … })` needs a struct-valued push. That is one
+  delivery (struct-element arrays, task #31), not three hot fixes, and it starts from the type grammar
+  rather than from codegen.
