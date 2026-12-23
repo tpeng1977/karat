@@ -1,3 +1,36 @@
+## v0.65 — the compiler reaches `raytracer`, and an image learns to spell a brace
+
+Gate 13 is **6/6**: `examples/raytracer` — `vendor/math` plus a 240 × 135 picture — is now compiled by
+`bootstrap/karatc`, linked once by `cc`, and writes the same 379,621 B of P3 to stdout that
+`karat run` writes, byte for byte. Two crates are still built only by the Rust `c` backend (`compute`,
+`accel`, both waiting on `par_run`/`gpu_run`) and four are still refused by name.
+
+The crate needed a closure and an array. `let mut img = [];` is typed `[i64]` because a literal with
+no elements needs some type, so `let v = img[k]; v.x` emitted `(v).x` and gcc refused it: `learn()`
+refines the nearest binding in place when the first `push` says what the element is. And
+`|canvas: &mut Canvas| { … }` reading `img`, `w`, `canvas_h` from the frame it is written in was three
+undeclared names inside `krt_draw_1`, because C has no closures and `krt_app_on_draw` takes a function
+pointer with no context. A file-scope `union krt_cap_u` names every type a capture can have, one
+`static krt_cap_u krt_cap_<closure>_<k>` per possible capture follows it, the call site becomes a
+comma expression that fills the slots, and the body opens with one local copy per slot. A capture the
+body *writes* writes the copy and not the slot, and a captured reference is refused by name — both
+written down rather than discovered (`12 § 8.45`).
+
+Gate 11 then found the second bug in the same delivery, which is what a self-hosting gate is for:
+`karatc`'s own source writes `print!(" }} krt_cap_u;")`, the C route turned the pair into `}` and the
+direct route into `}}`, so `gui-demo`'s C came out 12,593 B from one build of the compiler and
+12,592 B from the other. The escape belongs to `karat run` (`{{` and `}}` are one brace each) and the
+image never learned it: its reader met `{{`, noted "text, not a slot", skipped both bytes and copied
+the pair. The piece for an escaped brace is the first byte of the pair now, one branch for both
+doublings, and `bootstrap/karatn/examples/braces.krt` is the fixture that prints `a{b}c`, `{7}`,
+`{}`, `x } y {lit}` and `{{7}}` identically from stage 0, stage 1, stage 2 and the interpreter
+(`12 § 8.46`).
+
+`karatc` writes 20,678 B of C for `raytracer` and 146,998 B for itself; `karatn`'s fixpoint is
+729,088 B, byte for byte from the pipe, from an argument, from the compiler's own file write and from
+the C route; `bootstrap/ladder.ps1` is 7/7, `bootstrap/gui.ps1` 14/14, `tests/agree.ps1` 19 checks /
+0 failures, `tests/native.ps1` 24 fixtures, `tests/bench.ps1` inside every ceiling.
+
 ## v0.64 — the C backend reaches `physics` and `http-demo`
 
 Gate 13 stops saying 3/3. `examples/physics` (three files, 6,326 RK4 steps) and `examples/http-demo`

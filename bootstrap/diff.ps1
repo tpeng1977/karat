@@ -22,6 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw "karat build failed for bootstrap/lexer" }
 
 $files = Get-ChildItem -Recurse -Filter *.krt -Path (Join-Path $root "examples"),
     (Join-Path $root "vendor"), (Join-Path $root "bootstrap") |
+    Where-Object { $_.FullName -notmatch '\\target\\' } |
     Select-Object -ExpandProperty FullName | Sort-Object
 
 $bad = 0

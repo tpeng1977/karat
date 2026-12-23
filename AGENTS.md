@@ -1268,3 +1268,38 @@ diff 65 files / 134,018 tokens, shape 977 items, census 626 fn / 12,312 statemen
 `tests/run.ps1` 6/6; `tests/proofs.ps1 -Fuzz 30` 0 failures; `tests/native.ps1` 24/24; `ladder.ps1`
 7/7; `bootstrap/gui.ps1` 14/14 (3/3 frames identical, 1,170,653 B); `tests/bench.ps1` inside every
 ceiling. `12 § 8.44`, Pass 88.
+
+## Baseline, re-measured 2026-12-23, v0.65: `raytracer` in the subset, and a brace in an image
+
+Gate 13 is **6/6** — `examples/raytracer` joins `index`, `cli-demo`, `gui-demo`, `physics` and
+`http-demo` — with 2/2 still built by the `c` backend alone (`compute`, `accel`) and 4 refused by
+name. `karatc` writes 20,678 B of C for `raytracer`; the binary writes 379,621 B of P3 to stdout and
+the same 100 lines `karat run` writes, the pixel data compared byte for byte.
+
+What bought it: `learn()` refines an empty array literal's element type from the first `push` (an
+empty literal is `[i64]` because it must have a type, and `let v = img[k]; v.x` emitted `(v).x` until
+it stopped being one); and `on_draw` closures capture by slot — a file-scope `union krt_cap_u` over
+every type a capture can have, one `static krt_cap_u krt_cap_<closure>_<k>` per possible capture (the
+body's identifier count, an upper bound), a comma expression at the call site, and one local copy at
+the top of the body. A written capture does not write back; a captured reference is refused by name
+(`12 § 8.45`).
+
+Then gate 11 found the second defect of the delivery: `karatc`'s own source writes
+`print!(" }} krt_cap_u;")`, the C route halved the pair and the direct route did not, so `gui-demo`'s
+C came out 12,593 B from one build of the compiler and 12,592 B from the other. `{{` and `}}` are one
+brace each in `karat run` and were two in an image; the piece for an escaped brace is the first byte
+of the pair now, one branch for both doublings, and `bootstrap/karatn/examples/braces.krt` prints
+`a{b}c`, `{7}`, `{}`, `x } y {lit}`, `{{7}}` the same from stage 0, stage 1, stage 2 and the
+interpreter (`12 § 8.46`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files, 579 functions,
+348 goals**; `diff`/`shape`/`census` **58 files / 135,613 tokens / 976 items / 624 functions / 12,465
+statements / 0 mismatches** — 58, not 65: all three now filter `\target\`, so a probe's leavings no
+longer join the count (R89-06); `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures;
+`tests/native.ps1` 24/24 over 319,488 B; `tests/proofs.ps1` 10 crates / 122 comparisons / 0 failures;
+`bootstrap/selfhost.ps1` the C fixpoint at **146,998 B** (`stage2.c == stage1.c`, FNV-1a
+`E15D6729239FE852`), stage 2 342,222 B, 4/4; `bootstrap/karatn.ps1` **119/119** with stage 0 at
+**605,184 B** and the fixpoint at **729,088 B**, identical from the pipe, an argument, the compiler's
+own file write and the C route (665,487 B of exe); `bootstrap/ladder.ps1` 7/7; `bootstrap/gui.ps1`
+14/14; `tests/bench.ps1` inside every ceiling. `karatc` is 4,208 lines / 126 fn / 73 goals; `karatn` is
+11,018 lines / 259 fn / 128 goals.

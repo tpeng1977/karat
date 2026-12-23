@@ -1972,3 +1972,36 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   share a vocabulary, so a refusal now agrees when both exit 65 and both say why, with the two
   sentences printed; one engine accepting what the other refuses is still red. The change is written
   down here because a gate rule that loosens without a line in this log is a gate rule that rots.
+
+## Pass 89 — v0.65, the compiler reaches `raytracer`, and an image learns a brace (`12 § 8.45`, `§ 8.46`)
+
+- **R89-01** A closure is the one place where a C emitter cannot be a translator: the language has a
+  value that names the frame it was written in, and the target has a function pointer and no frame.
+  The shape chosen here — a union of every capture type, one static slot per possible capture, a comma
+  expression at the call site, a local copy at the top of the body — costs nothing at run time and
+  names its own limits in the document instead of in a bug report: a written capture does not write
+  back, and a captured reference is refused.
+- **R89-02** `let mut img = [];` is typed `[i64]` because an empty literal must have a type, and the
+  first `push` is what says otherwise. That is a *sorting* problem, not an inference one: the type is
+  already written down, and `learn()` refines the nearest binding in place. A second inference pass
+  would have been the wrong answer to a five-line bug.
+- **R89-03** Gate 13 was handing the evaluator a `$cases` row's arguments as its own options:
+  `raytracer` ran on its defaults (168 × 96) while the binary it was compared against rendered
+  240 × 135. A comparison gate that can be satisfied by rendering the wrong picture is worse than no
+  gate; `sep = $true` puts `--` in the right place.
+- **R89-04** The escape `{{` / `}}` was in `karat run` from the beginning and in an image never. The
+  reader met `{{`, noted "text, not a slot", skipped both bytes and copied the pair — the comment was
+  true of the slot scanner and false of the piece. The fix is that an escaped brace is the *first
+  byte of the pair*, which needs no decoder. This is the third defect in this series that was a
+  scanner stopping one byte early or late (R60-02, R62-01), and the lesson is the same each time: the
+  state a loop carries (`start`) has to move with the cursor.
+- **R89-05** A gate found it, not a reader: `karatc` grew a `}}` in its own source and `gui-demo`'s C
+  came out one byte different from the two builds of one compiler. `tests/agree.ps1` exists for
+  exactly this, and the run that caught it is the run that would have hidden it if the crate had been
+  on the `$built` list instead.
+
+- **R89-06** The three census gates scanned `examples`, `vendor` and `bootstrap` with `Get-ChildItem
+  -Recurse`, so every `.krt` a probe or a gate ever wrote into a `target/` directory joined the count:
+  65 files was 57 files plus eight leavings, and the token count moved without a source file moving.
+  All three filter `\target\` now and report 58 files / 135,613 tokens / 976 items / 624 functions /
+  12,465 statements — the count of the repository, which is what a canonical number is supposed to be.

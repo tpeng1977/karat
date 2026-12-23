@@ -40,46 +40,46 @@ Every count in this repository comes from this table. If a document disagrees wi
 document is wrong; if a measurement disagrees with it, this table is wrong and the
 measurement wins.
 
-| Quantity | Value | Where it is defined |
-|---|---|---|
-| targets | 9 (x86-64 ×3, aarch64 ×3, riscv64 ×1, SPIR-V, PTX) | `03 § 1` |
-| code generators | 3 (`llvm`, `karatver`, `cranelift`) + 2 GPU emitters, plus the shipped `c` backend that emits C for the system compiler | `02 § 4`, `12 § 1` |
-| obligation classes | 11 | `02 § 2` |
-| crate kinds for `new` | 8 (`bin lib os kernel service net gui gpu`) | `04 § 8` |
-| modes | 2 (`safety`, `proved`) | `01 § 10` |
-| dialects | 3 (`safety`, `proved`, `bridge`) | `01 § 10` |
-| C++ parity rows | 32: 25 native, 3 bridge, 4 refuse (3 of the native rows are `(M8)`) | `03 § 6` |
-| diagnostic codes | 35 error codes (10 implemented) + 6 warnings (2 implemented); bands in `04 § 6`, semantics in `08 § 4` | `04 § 6` |
-| `tools/karat` size | 15,215 lines, 11 files, 0 dependencies (`cgen.rs` 5,552 of them: the `c` backend with interval, trip-count, index-read/write, thread/device and window codegen — the GDI host, the canvas methods, the closure-to-function-pointer rule and the PNG writer are C text in that file; `native.rs` 3,311: the direct backend — x86-64 encoder, code generator, PE32+ writer and a runtime made of instructions; the rest is the front end, the evaluator, the window host and the PNG writer) | measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 8.9`, `12 § 8.23`, `12 § 9` |
-| fixture crates | 6, one per implemented error class; each checked in both renderings | `tests/README.md` |
-| accelerator paths | 1 measured, 0 claimed: `gpu_run(lo, hi, chunks, work)` → one OpenCL 1.2 program per launch, the loader taking a GPU, then a `CL_DEVICE_TYPE_ACCELERATOR`, then falling back to `par_run`; plus `cores()` and `par_run` on the CPU. No NPU path, no TPU path, and no accelerator tier exposed by this box | measured: `12 § 9`; `03 § 5`; `00 § AI compute` |
-| example crates | 12, all check-clean; 8 of them (`cli-demo`, `index`, `accel`, `compute`, `physics`, `http-demo`, `gui-demo`, `raytracer`) also build and run natively | measured: `karat check examples`; `12 § 4`, `12 § 8.23` |
-| crates `karatc` compiles | 5 of 12: `index`, `cli-demo`, `gui-demo`, `physics` and `http-demo`, each read as a unit, emitted as C, built by `cc`, run, and compared with `karat run` (the drawing crate's three PNGs are compared byte for byte in gate 14); of the other 7, the `c` backend builds 3 — `compute`, `raytracer` and `accel` — and each prints, from its binary, exactly what `karat run` prints once wall-clock numbers are masked, and 4 (`hello-os`, `net-service`, `gpu-kernel`, `gui-app`) are refused by name with the compiler's own sentence beside the reason | measured: `pwsh bootstrap/subset.ps1` (5/5 by `karatc`, 3/3 by `karat build`, 4 refused); `12 § 8.13`, `12 § 8.23`, `12 § 8.24`, `12 § 8.44` |
-| vendored crates | 5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 20 crates checked in total, 571 functions, 337 goals | measured: `karat check examples vendor bootstrap --deny-warnings`; `09 § 10` |
-| gates | 14: `karat check`, `tests/run.ps1`, `tests/agree.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `bootstrap/selfhost.ps1`, `tests/native.ps1`, `tests/proofs.ps1`, `bootstrap/karatn.ps1`, `tests/bench.ps1`, `bootstrap/ladder.ps1`, `bootstrap/subset.ps1`, `bootstrap/gui.ps1` | `AGENTS.md`; `12 § 8.6`, `12 § 8.9`, `12 § 8.11`, `12 § 8.13`, `12 § 8.23`, `12 § 10` |
-| elided checks audited | 137 comparisons / 0 failures over 5 crates (four real ones plus `examples/index`), 60 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv`; 112 comparisons / 0 failures at `-Fuzz 30` over 10 crates — the two drawing crates among them, which is why section A now renders offscreen (`--shot`, never `--frames` alone) | measured: `pwsh tests/proofs.ps1 -Fuzz 60` |
-| direct backend | 24 fixtures in `tests/native`; 319,488 B for all twenty-four, 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; runtime routines and imports added on first use; no `cc`, no assembler, no linker, 3–8 kernel32 imports; `str` as a length-prefixed object, `[i64]` and `bytes` on a `VirtualAlloc` heap, `read_file`, `write_file`, `write_bytes`, `read_bytes`; interpreter == machine code == expectation on all 24 | measured: `pwsh tests/native.ps1`; `12 § 8.9` |
-| performance, a ratio against `gcc -O3 -march=native` on four kernels | `arith` 3.6×, `sieve` 2.0×, `matmul` 1.3×, `calls` 1.3× (minimum of five runs each); the same `arith` loop was 1,831 ms before this work and is 458 ms after it; ceilings `1.5× / 1.1× / 1.1× / 1.1×`, and the requirements those ceilings are stated against, in `12 § 10` | measured: `pwsh tests/bench.ps1`; recorded in `bench/baseline.txt`; `12 § 10` |
-| self-hosting fixpoint | `karatc` compiled by the Rust backend emits `stage1.c` (137,796 bytes, FNV-1a `C0B4A916B62FEB76`, `12 § 8.11`), `cc` builds stage 2 (337,442 bytes), stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected` | measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3` |
-| direct fixpoint | `karat native bootstrap/karatn` emits 604,672 B; that compiler writes a 728,064-byte PE32+ from its own 11,001-line source, and running stage 1 on the same source writes the same 728,064 bytes, byte for byte — from the pipe, from a filename argument, or into a path it opens itself with `write_bytes`; the 24 listed output fixtures compile to the same image from stages 0, 1 and 2 (the newest is `push`, `12 § 8.42`: one hundred `push`es from an empty array across five doublings, three reads across them, and an array of `str` joined with `-`; `arrtype`, `12 § 8.41` — an identity fn over `[Body]` and `len` of its result — and `fconst`, `12 § 8.40` — named `f64` constants and the `mov64` sign fix — before it) and print what was written down (a `[str]` among them: its elements, `.join`, and `[a, bc, ]` for the array itself; a number array next: `[0, 0, 0]`, `[1, -2, 300]`, and `[N bytes]` for a `bytes`; a whole struct value refused at `check 100`); `examples/index`, `examples/cli-demo`, `examples/physics` and `examples/http-demo` compile with no C anywhere and print the interpreter's lines (four, thirty-six, 100 RK4 steps and the 32-line request table); an index off the end prints `error[E-0700]` and exits 70 in all three engines, for a read and for a store; `karat build` (C + `cc`) builds `karatn-c.exe` (664,975 B) and it writes the same 728,064 bytes, so the fixpoint does not depend on one backend; a source that imports `ui` is refused by module name with exit 65 rather than by byte offset | measured: `pwsh bootstrap/karatn.ps1` (116/116); `12 § 8.9`, `12 § 8.11`, `12 § 8.25`–`12 § 8.41` |
-| the real compiler, built without C | the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter — into a **252,416 B** PE32+; the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B), on its own source (137,796 B) and on `karatn` (375,957 B), and `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built. `examples/gui-demo` itself is compiled by `karatc`, not by `karatn`: the layers `karatn` is still missing are enumerated in `12 § 8.25` | measured: `pwsh bootstrap/karatn.ps1` (116/116), `pwsh bootstrap/ladder.ps1` (7/7); `12 § 8.11`, `12 § 8.24` |
-| documents | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12` | measured: `docs/` is 13 files, 6,200 lines (`Get-Content docs/*.md | Measure-Object -Line`) |
-| Karat-written compiler code | 16,558 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 493 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 284 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 3,928 lines, 118 fn, 62 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 11,001 lines, 259 fn, 128 goals | measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11`, `12 § 8.24`, `12 § 8.25` |
-| Karat-written front end, token census | matches `karat tokens` on all 65 `.krt` files, 134,018 tokens, 0 mismatches | measured: `pwsh bootstrap/diff.ps1`; `12 § 7` |
-| Karat-written front end, item census | matches `karat shape` on 65 `.krt` files, 977 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it | measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1` |
-| Karat-written front end, statement census | matches `karat census` on 65 `.krt` files, 626 functions, 12,312 statements, class by class, 0 mismatches | measured: `pwsh bootstrap/census.ps1`; `12 § 7.2` |
+  Quantity   Value   Where it is defined  
+ --- --- --- 
+  targets   9 (x86-64 ×3, aarch64 ×3, riscv64 ×1, SPIR-V, PTX)   `03 § 1`  
+  code generators   3 (`llvm`, `karatver`, `cranelift`) + 2 GPU emitters, plus the shipped `c` backend that emits C for the system compiler   `02 § 4`, `12 § 1`  
+  obligation classes   11   `02 § 2`  
+  crate kinds for `new`   8 (`bin lib os kernel service net gui gpu`)   `04 § 8`  
+  modes   2 (`safety`, `proved`)   `01 § 10`  
+  dialects   3 (`safety`, `proved`, `bridge`)   `01 § 10`  
+  C++ parity rows   32: 25 native, 3 bridge, 4 refuse (3 of the native rows are `(M8)`)   `03 § 6`  
+  diagnostic codes   35 error codes (10 implemented) + 6 warnings (2 implemented); bands in `04 § 6`, semantics in `08 § 4`   `04 § 6`  
+  `tools/karat` size   15,215 lines, 11 files, 0 dependencies (`cgen.rs` 5,552 of them: the `c` backend with interval, trip-count, index-read/write, thread/device and window codegen — the GDI host, the canvas methods, the closure-to-function-pointer rule and the PNG writer are C text in that file; `native.rs` 3,311: the direct backend — x86-64 encoder, code generator, PE32+ writer and a runtime made of instructions; the rest is the front end, the evaluator, the window host and the PNG writer)   measured: `Get-ChildItem src/*.rs`; `11 § 1`, `12 § 5`, `12 § 7`, `12 § 8.9`, `12 § 8.23`, `12 § 9`  
+  fixture crates   6, one per implemented error class; each checked in both renderings   `tests/README.md`  
+  accelerator paths   1 measured, 0 claimed: `gpu_run(lo, hi, chunks, work)` → one OpenCL 1.2 program per launch, the loader taking a GPU, then a `CL_DEVICE_TYPE_ACCELERATOR`, then falling back to `par_run`; plus `cores()` and `par_run` on the CPU. No NPU path, no TPU path, and no accelerator tier exposed by this box   measured: `12 § 9`; `03 § 5`; `00 § AI compute`  
+  example crates   12, all check-clean; 8 of them (`cli-demo`, `index`, `accel`, `compute`, `physics`, `http-demo`, `gui-demo`, `raytracer`) also build and run natively   measured: `karat check examples`; `12 § 4`, `12 § 8.23`  
+  crates `karatc` compiles   5 of 12: `index`, `cli-demo`, `gui-demo`, `physics` and `http-demo`, each read as a unit, emitted as C, built by `cc`, run, and compared with `karat run` (the drawing crate's three PNGs are compared byte for byte in gate 14); of the other 7, the `c` backend builds 3 — `compute`, `raytracer` and `accel` — and each prints, from its binary, exactly what `karat run` prints once wall-clock numbers are masked, and 4 (`hello-os`, `net-service`, `gpu-kernel`, `gui-app`) are refused by name with the compiler's own sentence beside the reason   measured: `pwsh bootstrap/subset.ps1` (5/5 by `karatc`, 3/3 by `karat build`, 4 refused); `12 § 8.13`, `12 § 8.23`, `12 § 8.24`, `12 § 8.44`  
+  vendored crates   5: 2 libraries (`math` 29 fn, `cli` 12 fn) and 3 declarations (`core`, `net`, `ui`); 20 crates checked in total, 579 functions, 348 goals   measured: `karat check examples vendor bootstrap --deny-warnings`; `09 § 10`  
+  gates   14: `karat check`, `tests/run.ps1`, `tests/agree.ps1`, `bootstrap/diff.ps1`, `bootstrap/shape.ps1`, `bootstrap/census.ps1`, `bootstrap/selfhost.ps1`, `tests/native.ps1`, `tests/proofs.ps1`, `bootstrap/karatn.ps1`, `tests/bench.ps1`, `bootstrap/ladder.ps1`, `bootstrap/subset.ps1`, `bootstrap/gui.ps1`   `AGENTS.md`; `12 § 8.6`, `12 § 8.9`, `12 § 8.11`, `12 § 8.13`, `12 § 8.23`, `12 § 10`  
+  elided checks audited   122 comparisons / 0 failures over 6 crates (five real ones plus `examples/index`), 30 generated programs, six accelerator shapes, four index reads and three index writes, each also rebuilt with `gcc -ftrapv` — the two drawing crates among them, which is why section A now renders offscreen (`--shot`, never `--frames` alone)   measured: `pwsh tests/proofs.ps1 -Fuzz 60`  
+  direct backend   24 fixtures in `tests/native`; 319,488 B for all twenty-four, 0.1–0.3 ms to encode and write, 0.2–0.6 ms to parse; runtime routines and imports added on first use; no `cc`, no assembler, no linker, 3–8 kernel32 imports; `str` as a length-prefixed object, `[i64]` and `bytes` on a `VirtualAlloc` heap, `read_file`, `write_file`, `write_bytes`, `read_bytes`; interpreter == machine code == expectation on all 24   measured: `pwsh tests/native.ps1`; `12 § 8.9`  
+  performance, a ratio against `gcc -O3 -march=native` on four kernels   `arith` 3.6×, `sieve` 2.0×, `matmul` 1.3×, `calls` 1.3× (minimum of five runs each); the same `arith` loop was 1,831 ms before this work and is 458 ms after it; ceilings `1.5× / 1.1× / 1.1× / 1.1×`, and the requirements those ceilings are stated against, in `12 § 10`   measured: `pwsh tests/bench.ps1`; recorded in `bench/baseline.txt`; `12 § 10`  
+  self-hosting fixpoint   `karatc` compiled by the Rust backend emits `stage1.c` (146,998 bytes, FNV-1a `E15D6729239FE852`, `12 § 8.11`), `cc` builds stage 2 (342,222 bytes), stage 2 emits `stage2.c`, and the two are byte-identical; 4/4 test programs match their `.expected`   measured: `pwsh bootstrap/selfhost.ps1`; `12 § 7.3`  
+  direct fixpoint   `karat native bootstrap/karatn` emits 605,184 B; that compiler writes a 729,088-byte PE32+ from its own 11,001-line source, and running stage 1 on the same source writes the same 729,088 bytes, byte for byte — from the pipe, from a filename argument, or into a path it opens itself with `write_bytes`; the 24 listed output fixtures compile to the same image from stages 0, 1 and 2 (the newest is `push`, `12 § 8.42`: one hundred `push`es from an empty array across five doublings, three reads across them, and an array of `str` joined with `-`; `arrtype`, `12 § 8.41` — an identity fn over `[Body]` and `len` of its result — and `fconst`, `12 § 8.40` — named `f64` constants and the `mov64` sign fix — before it) and print what was written down (a `[str]` among them: its elements, `.join`, and `[a, bc, ]` for the array itself; a number array next: `[0, 0, 0]`, `[1, -2, 300]`, and `[N bytes]` for a `bytes`; a whole struct value refused at `check 100`); `examples/index`, `examples/cli-demo`, `examples/physics` and `examples/http-demo` compile with no C anywhere and print the interpreter's lines (four, thirty-six, 100 RK4 steps and the 32-line request table); an index off the end prints `error[E-0700]` and exits 70 in all three engines, for a read and for a store; `karat build` (C + `cc`) builds `karatn-c.exe` (665,487 B) and it writes the same 729,088 bytes, so the fixpoint does not depend on one backend; a source that imports `ui` is refused by module name with exit 65 rather than by byte offset   measured: `pwsh bootstrap/karatn.ps1` (119/119); `12 § 8.9`, `12 § 8.11`, `12 § 8.25`–`12 § 8.41`  
+  the real compiler, built without C   the same `karatn` compiles `bootstrap/karatc` — the lexer, three passes, Pratt expressions, a type pass and the C emitter — into a **273,920 B** PE32+; the C that compiler writes is byte-identical to the C the `karat build`-built `karatc` writes, on a fixture (2,044 B), on its own source (146,998 B) and on `karatn` (376,588 B), and `cc` on the second reproduces it byte for byte, so the C fixpoint closes through a compiler no C compiler ever built. `examples/gui-demo` itself is compiled by `karatc`, not by `karatn`: the layers `karatn` is still missing are enumerated in `12 § 8.25`   measured: `pwsh bootstrap/karatn.ps1` (119/119), `pwsh bootstrap/ladder.ps1` (7/7); `12 § 8.11`, `12 § 8.24`  
+  documents   `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/00`–`docs/12`   measured: `docs/` is 13 files, 6,200 lines (`Get-Content docs/*.md   Measure-Object -Line`)  
+  Karat-written compiler code   16,731 lines in three crates. `bootstrap/lexer`, three census stages: `main.krt` 385 lines (lexer, 17 fn), `shape.krt` 493 (item grammar, 18 fn), `census.krt` 751 (statement grammar, 23 fn) — 58 fn, 45 goals, a 284 KB exe. `bootstrap/karatc`, a compiler that emits C: `main.krt` 4,208 lines, 126 fn, 73 goals. `bootstrap/karatn`, a compiler that emits x86-64 and PE32+ with no C anywhere: `main.krt` 11,018 lines, 259 fn, 128 goals   measured: `karat check bootstrap/lexer bootstrap/karatc bootstrap/karatn`; `12 § 7`, `12 § 7.3`, `12 § 8.11`, `12 § 8.24`, `12 § 8.25`  
+  Karat-written front end, token census   matches `karat tokens` on all 58 `.krt` files, 135,613 tokens, 0 mismatches   measured: `pwsh bootstrap/diff.ps1`; `12 § 7`  
+  Karat-written front end, item census   matches `karat shape` on 58 `.krt` files, 976 items in the same order, 0 mismatches; 1 `enum`/`trait`/`extern`/`macro_rules!` form outside the census because neither side lowers it   measured: `pwsh bootstrap/shape.ps1`; `12 § 7.1`  
+  Karat-written front end, statement census   matches `karat census` on 58 `.krt` files, 624 functions, 12,465 statements, class by class, 0 mismatches   measured: `pwsh bootstrap/census.ps1`; `12 § 7.2`  
 
 ## Why a fourth language
 
 The three we are borrowing from each win one axis and lose the others:
 
-| | Rust | Rattle | C++ |
-|---|---|---|---|
-| Memory safety by default | yes | yes (+ linear) | no |
-| Functional correctness provable | no | yes, to the binary | no |
-| Reaches every platform, ABI, GPU | mostly | x86-64 Linux only | yes |
-| Costs of adopting it | borrowck friction | 4–6 h bootstrap, proofs in a proof assistant | UB, tooling sprawl |
-| Runtime | none | none | none |
+    Rust   Rattle   C++  
+ --- --- --- --- 
+  Memory safety by default   yes   yes (+ linear)   no  
+  Functional correctness provable   no   yes, to the binary   no  
+  Reaches every platform, ABI, GPU   mostly   x86-64 Linux only   yes  
+  Costs of adopting it   borrowck friction   4–6 h bootstrap, proofs in a proof assistant   UB, tooling sprawl  
+  Runtime   none   none   none  
 
 No single one is usable as *the* language for a system that spans a kernel, a service, a
 window and a shader. Karat's bet: ownership and contracts are the same mechanism at
@@ -96,22 +96,22 @@ Python-plus-framework stack spends.** "Overwhelming advantage" is not an adjecti
 contact with a benchmark on its own, so it is defined here as five claims, each of which a
 gate can measure or refute.
 
-| # | The claim | What it buys | Where it stands today |
-|---|---|---|---|
-| A1 | One language, one AST, host and device code in the same crate | no second build system, no duplicated kernels, no "the shader disagrees with the CPU path" class of bug | **partly real.** `gpu_run(lo, hi, chunks, work)` hands one `i64 → i64` chunk function to the same C emitter in device mode; `examples/compute` renders a 96×48 fixed-point Mandelbrot on one core, on all cores and on the device, and the three grids must agree. `#[kernel]`, `Device<T>`, streams and SPIR-V/PTX emission are design (`03 § 5`) |
-| A2 | No interpreted layer between the program and the silicon | no Python interpreter, no framework dispatcher, no graph IR to trace and re-trace; the kernel is a function, compiled, and the code that runs is the code that was checked | **partly real.** There is no runtime of any kind: `karat build` emits C and `karat native` emits x86-64 and a PE32+ with no C compiler, no assembler and no linker (`12 § 8.9`); `karatn` compiles itself to a byte-identical fixpoint (`12 § 8.11`). The OpenCL path still crosses one runtime boundary — the driver's, which is unavoidable — and says so (`12 § 9`) |
-| A3 | The launch contract is a proof obligation, not a comment | the sizes, the coverage of the grid, and the bounds inside the kernel are obligations in the same eleven-class system everything else uses (`02 § 2`), so a kernel that reads past its buffer is refused, not "undefined" | **partly real.** Index reads and writes are checked in both engines, and an index off the end prints `error[E-0700]` and exits 70 rather than corrupting memory; range analysis deletes the check only when it proves `0 ≤ i < len`, and `tests/proofs.ps1` re-checks the deletions against `gcc -ftrapv`. Device numerics are *not* proved and every receipt says `unproved` |
-| A4 | Memory spaces are types | a host pointer cannot appear in a device kernel, so "it worked on the integrated GPU" is not a scheduling accident | **design only.** The type-level rule is `03 § 5`; what is real is the runtime boundary: one buffer per chunk set, upload and download explicit, `gpu_run` falls back to `par_run` when no device is usable |
-| A5 | Every processor the host has, by default | the toolchain is not allowed to leave a core or an accelerator idle because a constant said so | **real for the CPU.** `cores()` and `par_run` split a range across the host's threads, and `§ Budget` forbids writing the dev box's four threads into the product. GPU: one path, when a driver exposes one |
+  #   The claim   What it buys   Where it stands today  
+ --- --- --- --- 
+  A1   One language, one AST, host and device code in the same crate   no second build system, no duplicated kernels, no "the shader disagrees with the CPU path" class of bug   **partly real.** `gpu_run(lo, hi, chunks, work)` hands one `i64 → i64` chunk function to the same C emitter in device mode; `examples/compute` renders a 96×48 fixed-point Mandelbrot on one core, on all cores and on the device, and the three grids must agree. `#[kernel]`, `Device<T>`, streams and SPIR-V/PTX emission are design (`03 § 5`)  
+  A2   No interpreted layer between the program and the silicon   no Python interpreter, no framework dispatcher, no graph IR to trace and re-trace; the kernel is a function, compiled, and the code that runs is the code that was checked   **partly real.** There is no runtime of any kind: `karat build` emits C and `karat native` emits x86-64 and a PE32+ with no C compiler, no assembler and no linker (`12 § 8.9`); `karatn` compiles itself to a byte-identical fixpoint (`12 § 8.11`). The OpenCL path still crosses one runtime boundary — the driver's, which is unavoidable — and says so (`12 § 9`)  
+  A3   The launch contract is a proof obligation, not a comment   the sizes, the coverage of the grid, and the bounds inside the kernel are obligations in the same eleven-class system everything else uses (`02 § 2`), so a kernel that reads past its buffer is refused, not "undefined"   **partly real.** Index reads and writes are checked in both engines, and an index off the end prints `error[E-0700]` and exits 70 rather than corrupting memory; range analysis deletes the check only when it proves `0 ≤ i < len`, and `tests/proofs.ps1` re-checks the deletions against `gcc -ftrapv`. Device numerics are *not* proved and every receipt says `unproved`  
+  A4   Memory spaces are types   a host pointer cannot appear in a device kernel, so "it worked on the integrated GPU" is not a scheduling accident   **design only.** The type-level rule is `03 § 5`; what is real is the runtime boundary: one buffer per chunk set, upload and download explicit, `gpu_run` falls back to `par_run` when no device is usable  
+  A5   Every processor the host has, by default   the toolchain is not allowed to leave a core or an accelerator idle because a constant said so   **real for the CPU.** `cores()` and `par_run` split a range across the host's threads, and `§ Budget` forbids writing the dev box's four threads into the product. GPU: one path, when a driver exposes one  
 
 **By device class, stated without euphemism.**
 
-| class | today | missing |
-|---|---|---|
-| CPU | `par_run`, `cores()`, `now_ms()`; `examples/accel` and `examples/compute` build and run; the accelerator shapes are fuzzed in `tests/proofs.ps1` | SIMD width the compiler knows about, cache-blocked matmul, a work-stealing pool rather than fixed fan-out, atomics, NUMA placement |
-| GPU | one measured path: `gpu_run` → one OpenCL 1.2 program with one `__kernel`, loaded from `OpenCL.dll` at run time, falling back to `par_run` on any failure (`12 § 9`) | SPIR-V 1.6 and PTX emission, `#[kernel]`, `block_id()`/`thread_id()`, `Device<T>`, streams and events, `f16`/`bf16`/`i8` types |
-| NPU | nothing, and no pretence: the loader's second tier takes an OpenCL device of type `CL_DEVICE_TYPE_ACCELERATOR` and runs the same kernel path on it. On the development box that tier is empty (`03 § 5`) | a vendor runtime behind the same call, an operator set rather than a scalar kernel, quantised execution |
-| TPU | nothing. A TPU is not an OpenCL device with fewer features; it is a compiler target with a systolic array behind it, reached through a vendor graph compiler | a bridge to that compiler's C API, an operator-level lowering, and a device to measure it on — without which this repository will not claim the rung at all |
+  class   today   missing  
+ --- --- --- 
+  CPU   `par_run`, `cores()`, `now_ms()`; `examples/accel` and `examples/compute` build and run; the accelerator shapes are fuzzed in `tests/proofs.ps1`   SIMD width the compiler knows about, cache-blocked matmul, a work-stealing pool rather than fixed fan-out, atomics, NUMA placement  
+  GPU   one measured path: `gpu_run` → one OpenCL 1.2 program with one `__kernel`, loaded from `OpenCL.dll` at run time, falling back to `par_run` on any failure (`12 § 9`)   SPIR-V 1.6 and PTX emission, `#[kernel]`, `block_id()`/`thread_id()`, `Device<T>`, streams and events, `f16`/`bf16`/`i8` types  
+  NPU   nothing, and no pretence: the loader's second tier takes an OpenCL device of type `CL_DEVICE_TYPE_ACCELERATOR` and runs the same kernel path on it. On the development box that tier is empty (`03 § 5`)   a vendor runtime behind the same call, an operator set rather than a scalar kernel, quantised execution  
+  TPU   nothing. A TPU is not an OpenCL device with fewer features; it is a compiler target with a systolic array behind it, reached through a vendor graph compiler   a bridge to that compiler's C API, an operator-level lowering, and a device to measure it on — without which this repository will not claim the rung at all  
 
 The rule that governs the last two rows is the same rule that governs every number in this
 file: **a device class is claimed only when a gate measures it on hardware that exists here.**
@@ -186,11 +186,11 @@ C++: it is a library you link (LLVM ORC, Cranelift), not a language feature.
 Two different things get called "the budget" in this repository. They must never be
 confused, and a document that states one as the other is a bug.
 
-| | Development quota | Product ceiling |
-|---|---|---|
-| What it is | The machine this repo is developed and gated on: 4 threads, 8 GB RAM, 128 GB disk | Whatever the user's machine has |
-| What it constrains | What CI must be able to finish in 60 s; `-j4`; one build per worktree | Nothing |
-| Where it appears | `AGENTS.md`, timing numbers in `docs/05` | Nowhere — there is no such column |
+    Development quota   Product ceiling  
+ --- --- --- 
+  What it is   The machine this repo is developed and gated on: 4 threads, 8 GB RAM, 128 GB disk   Whatever the user's machine has  
+  What it constrains   What CI must be able to finish in 60 s; `-j4`; one build per worktree   Nothing  
+  Where it appears   `AGENTS.md`, timing numbers in `docs/05`   Nowhere — there is no such column  
 
 Rules that follow, and that `AGENTS.md` rule 10 makes binding:
 
@@ -212,16 +212,16 @@ clean checkout. The timing half of "done" is measured on the development box (4 
 8 GB, `§ Budget`); the row must be *true* on any machine, and it must not be *false* on a
 bigger one.
 
-| ID | Deliverable | Acceptance criterion | How to check it |
-|---|---|---|---|
-| D1 | `karat` CLI v0.1 | `cargo build -j4` from `tools/karat` succeeds with zero dependencies; `new/check/prove/trust/target` work; `check` exits 0 on all of `examples/` | `cd tools/karat && cargo build --release -j4` then `cargo run --release -- check ../../examples ../../vendor --deny-warnings; echo $?` → 0 |
-| D2 | Language spec | `01` resolves every construct used in `examples/`; no example uses an unlisted form | `01 § 14` construct index, read against `examples/**/*.krt` |
-| D3 | Obligation inventory | `prove` lists every `req`/`ens`/`invariant` as a stable goal ID with a status, never as prose | `cargo run --release -- prove ../../examples --json` — every entry has `id` and `status` |
-| D4 | Trust report | `trust` emits model, backend, axioms, unsafe reasons; a crate with an unreasoned `unsafe` fails `check` | `cargo run --release -- trust ../../examples/hello-os` and `pwsh tests/run.ps1` (fixture `unreasoned-unsafe`) |
-| D5 | Four domain crates | `hello-os`, `net-service`, `gui-app`, `gpu-kernel` all check and report a verdict | `cargo run --release -- check ../../examples --json` → 4 crates, 0 errors |
-| D6 | C++ parity matrix | Every row of the 32-row matrix has a mechanism and a decision (native / bridge / refuse), and every refusal names its replacement | `03 § 6`, counted against `00 § Canonical numbers` |
-| D7 | Reproducibility | Two builds of the same crate on the same target produce byte-identical artifacts; the report records the hash | `karat build --check-repro` (M3) — until then this row is *specified*, not met |
-| D8 | Diagnostic interface | The machine form of a diagnostic carries the fields of `08 § 1`, in the documented order, and agrees with the terminal form on every fixture | `pwsh tests/run.ps1` — each fixture is compared in both renderings; `karat check tests/fixtures/bad-manifest --json` parses with a standard JSON reader |
+  ID   Deliverable   Acceptance criterion   How to check it  
+ --- --- --- --- 
+  D1   `karat` CLI v0.1   `cargo build -j4` from `tools/karat` succeeds with zero dependencies; `new/check/prove/trust/target` work; `check` exits 0 on all of `examples/`   `cd tools/karat && cargo build --release -j4` then `cargo run --release -- check ../../examples ../../vendor --deny-warnings; echo $?` → 0  
+  D2   Language spec   `01` resolves every construct used in `examples/`; no example uses an unlisted form   `01 § 14` construct index, read against `examples/**/*.krt`  
+  D3   Obligation inventory   `prove` lists every `req`/`ens`/`invariant` as a stable goal ID with a status, never as prose   `cargo run --release -- prove ../../examples --json` — every entry has `id` and `status`  
+  D4   Trust report   `trust` emits model, backend, axioms, unsafe reasons; a crate with an unreasoned `unsafe` fails `check`   `cargo run --release -- trust ../../examples/hello-os` and `pwsh tests/run.ps1` (fixture `unreasoned-unsafe`)  
+  D5   Four domain crates   `hello-os`, `net-service`, `gui-app`, `gpu-kernel` all check and report a verdict   `cargo run --release -- check ../../examples --json` → 4 crates, 0 errors  
+  D6   C++ parity matrix   Every row of the 32-row matrix has a mechanism and a decision (native / bridge / refuse), and every refusal names its replacement   `03 § 6`, counted against `00 § Canonical numbers`  
+  D7   Reproducibility   Two builds of the same crate on the same target produce byte-identical artifacts; the report records the hash   `karat build --check-repro` (M3) — until then this row is *specified*, not met  
+  D8   Diagnostic interface   The machine form of a diagnostic carries the fields of `08 § 1`, in the documented order, and agrees with the terminal form on every fixture   `pwsh tests/run.ps1` — each fixture is compared in both renderings; `karat check tests/fixtures/bad-manifest --json` parses with a standard JSON reader  
 
 D1–D5 and D8 ship in this repository today, with the check in the right-hand column runnable on
 a clean checkout. D6 is a table with decisions. D7 is specified and unbuilt; it is the one row
@@ -249,19 +249,19 @@ real verdicts; until then no document in this repo may describe an artifact as v
 
 ## Milestones
 
-| M | Goal | Exit criterion | Budget |
-|---|---|---|---|
-| M0 | Front end + repo | D1, D2, D5 green; diagnostics have codes | done |
-| M1 | Types and ownership | `karat check --types` rejects use-after-move, double-drop, unproven bounds; diagnostics cite the loan path | 6 wk × 4 thr |
-| M2 | COR + obligations | Contracts lowered to COR goals; `prove` reports `proved`/`open` with solver-free goals closed by simplification only | 10 wk |
-| M3 | LLVM backend | `karat build` produces ELF/PE/COFF/`no_std` objects; D7 byte-identical; the three lists in the next paragraph exist and are complete. **Today a `c` backend (`12`) produces a native PE on x86-64 Windows; nothing in this row's exit criterion is met by it** | 12 wk |
-| M4 | Solver | SMT (bitvectors + arrays + linear arith) closes ≥90% of goals in `examples/` unaided; induction for loops | 14 wk |
-| M5 | `karatver` backend | A verified subset backend with a per-pass certificate, cross-checked by `karat diff` on 10⁶ inputs | 20 wk |
-| M6 | GPU | `kernel fn` → SPIR-V and PTX; host/device memory separation enforced; launch contract checked | 8 wk |
-| M7 | GUI + our OS | An event loop and one window on Linux and Windows; a boots-to-shell image on `aarch64-none-elf` | 12 wk |
-| M8 | Versatility closure | `#[coroutine]` + one executor works on `llvm` and `karatver`; `lib::open` loads a plugin through a checked vtable; `#[reflect]` metadata readable in `comptime`. The three `(M8)` rows of `03 § 6` become native or are rewritten as bridge/refuse in public | 10 wk |
-| M9 | Developer tooling | `karat fmt --check` is clean on `examples/`; `karat test` runs the three test kinds of `10 § 2` and fails when an assertion fails; `karat doc --open` renders and refuses a broken link (`E-0901`); `karat lsp` answers hover and go-to-definition on `net-service` | 8 wk |
-| M10 | AI compute: CPU, GPU, NPU, TPU | The five exit criteria of `§ AI compute` hold in one gate on one machine: one source → CPU binary and device program, identical results; `#[kernel]` → SPIR-V 1.6 that `spirv-val` accepts, with `grid` coverage and host/device memory separation as obligations; one `accel_run` call that picks the fastest available rung, prints which and why, and reports every skipped rung; self-reported throughput; a trust receipt that says `proved launch contract, unproved numerics` per kernel. Every rung is measured or reported absent; no rung is claimed on hardware this box does not have | 16 wk |
+  M   Goal   Exit criterion   Budget  
+ --- --- --- --- 
+  M0   Front end + repo   D1, D2, D5 green; diagnostics have codes   done  
+  M1   Types and ownership   `karat check --types` rejects use-after-move, double-drop, unproven bounds; diagnostics cite the loan path   6 wk × 4 thr  
+  M2   COR + obligations   Contracts lowered to COR goals; `prove` reports `proved`/`open` with solver-free goals closed by simplification only   10 wk  
+  M3   LLVM backend   `karat build` produces ELF/PE/COFF/`no_std` objects; D7 byte-identical; the three lists in the next paragraph exist and are complete. **Today a `c` backend (`12`) produces a native PE on x86-64 Windows; nothing in this row's exit criterion is met by it**   12 wk  
+  M4   Solver   SMT (bitvectors + arrays + linear arith) closes ≥90% of goals in `examples/` unaided; induction for loops   14 wk  
+  M5   `karatver` backend   A verified subset backend with a per-pass certificate, cross-checked by `karat diff` on 10⁶ inputs   20 wk  
+  M6   GPU   `kernel fn` → SPIR-V and PTX; host/device memory separation enforced; launch contract checked   8 wk  
+  M7   GUI + our OS   An event loop and one window on Linux and Windows; a boots-to-shell image on `aarch64-none-elf`   12 wk  
+  M8   Versatility closure   `#[coroutine]` + one executor works on `llvm` and `karatver`; `lib::open` loads a plugin through a checked vtable; `#[reflect]` metadata readable in `comptime`. The three `(M8)` rows of `03 § 6` become native or are rewritten as bridge/refuse in public   10 wk  
+  M9   Developer tooling   `karat fmt --check` is clean on `examples/`; `karat test` runs the three test kinds of `10 § 2` and fails when an assertion fails; `karat doc --open` renders and refuses a broken link (`E-0901`); `karat lsp` answers hover and go-to-definition on `net-service`   8 wk  
+  M10   AI compute: CPU, GPU, NPU, TPU   The five exit criteria of `§ AI compute` hold in one gate on one machine: one source → CPU binary and device program, identical results; `#[kernel]` → SPIR-V 1.6 that `spirv-val` accepts, with `grid` coverage and host/device memory separation as obligations; one `accel_run` call that picks the fastest available rung, prints which and why, and reports every skipped rung; self-reported throughput; a trust receipt that says `proved launch contract, unproved numerics` per kernel. Every rung is measured or reported absent; no rung is claimed on hardware this box does not have   16 wk  
 
 Sums to 116 weeks of serial work, which is about two and a half years at 4 threads if the threads
 parallelize perfectly and longer in practice — the honest figure is "two years, one small
@@ -289,34 +289,34 @@ An optimization that is in none of the three lists is a bug in the list, not a f
 The ten objections this design gets, with the answer that survives contact with the
 repository. Anything here that is not yet true says which milestone makes it true.
 
-| Objection | Answer |
-|---|---|
-| "This is vaporware with a glossary." | Six of eight acceptance criteria are runnable today (`00 § Deliverables`, the right-hand column); `cargo build` is 3 s, `check` is 283 ms wall time (`docs/05`), and `docs/05` is a real transcript. What does not exist is a typechecker, a solver and a backend — named as M1–M3, with `build` exiting 3 instead of pretending. |
-| "Why not Rust plus Kani/Prusti/Verus?" | Those bolt verification onto Rust's *surface* and inherit its target story: no `no_std` kernel with proved contracts, no GPU, no C++ ABI. Karat's bet is that contracts belong in the IR, so one proof survives every backend — which is what makes nine targets affordable. If that bet is wrong, this project is a slower Rust, and `02 § 7` is where it would show. |
-| "Then why not F\*/Lean/Verus for the verified part?" | Because the 95% that is plumbing would have to be written somewhere else. Karat's contribution is the *same language* at two strengths, with a receipt that says which strength you used on which line. |
-| "Rattle already proved a compiler. This is re-invention." | Rattle proves one target (x86-64 Linux, no libc) and costs 32 GiB and 4–6 hours to bootstrap. Karat borrows the structure (contracts on an IR, trusted frontend, receipts) and spends it on reach and adoption cost. Both can be right. |
-| "Linear by default is unusable." | `#[derive(Drop)]` is one line, `#[derive(Copy)]` is another, and `safety` mode requires no contracts at all. Linearity is the default because kernels leak; it is not the only option because tools leak too. |
-| "Nobody will learn CL." | CL is small on purpose: no recursion without a measure, no `assert!`, SMT-shaped arithmetic, and `by proof` when it is not enough. A contract you cannot read is a comment with better marketing. |
-| "M5 and M7 will never land." | Probably not on this budget, which is why every milestone leaves a usable tool and M0 shipped first. A project that is useful at 20% is a different risk from one that is useful at 100%. |
-| "Your receipt can be forged." | Yes, in the sense that any report can: the CLI is in the receipt's TCB (`02 § 1`). The mitigations are that `trust` regenerates from source every run, `--check-repro` compares reports, and signing is a named M3 addition rather than a claim today. |
-| "Nine targets × three backends is eight documents and one parser." | True, and it is the honest ratio: the docs are the specification, the parser is what can be verified today. The alternative ratio is a parser with no spec, which is how projects get a sixth target that quietly disagrees with the other five. |
-| "The 10⁶-input differential test proves nothing." | Correct — it finds bugs, it does not prove equivalence, and `02 § 4` says so in the same sentence that describes it. It is a cheap net under a prover, not a substitute for one. |
-| "GPU support is a marketing bullet." | The launch contract is checkable and the numerics are explicitly unproved (`03 § 5`). If the claim were "GPU code is verified", it would be marketing; it is "the boundary is checked and the rest is labelled". |
+  Objection   Answer  
+ --- --- 
+  "This is vaporware with a glossary."   Six of eight acceptance criteria are runnable today (`00 § Deliverables`, the right-hand column); `cargo build` is 3 s, `check` is 283 ms wall time (`docs/05`), and `docs/05` is a real transcript. What does not exist is a typechecker, a solver and a backend — named as M1–M3, with `build` exiting 3 instead of pretending.  
+  "Why not Rust plus Kani/Prusti/Verus?"   Those bolt verification onto Rust's *surface* and inherit its target story: no `no_std` kernel with proved contracts, no GPU, no C++ ABI. Karat's bet is that contracts belong in the IR, so one proof survives every backend — which is what makes nine targets affordable. If that bet is wrong, this project is a slower Rust, and `02 § 7` is where it would show.  
+  "Then why not F\*/Lean/Verus for the verified part?"   Because the 95% that is plumbing would have to be written somewhere else. Karat's contribution is the *same language* at two strengths, with a receipt that says which strength you used on which line.  
+  "Rattle already proved a compiler. This is re-invention."   Rattle proves one target (x86-64 Linux, no libc) and costs 32 GiB and 4–6 hours to bootstrap. Karat borrows the structure (contracts on an IR, trusted frontend, receipts) and spends it on reach and adoption cost. Both can be right.  
+  "Linear by default is unusable."   `#[derive(Drop)]` is one line, `#[derive(Copy)]` is another, and `safety` mode requires no contracts at all. Linearity is the default because kernels leak; it is not the only option because tools leak too.  
+  "Nobody will learn CL."   CL is small on purpose: no recursion without a measure, no `assert!`, SMT-shaped arithmetic, and `by proof` when it is not enough. A contract you cannot read is a comment with better marketing.  
+  "M5 and M7 will never land."   Probably not on this budget, which is why every milestone leaves a usable tool and M0 shipped first. A project that is useful at 20% is a different risk from one that is useful at 100%.  
+  "Your receipt can be forged."   Yes, in the sense that any report can: the CLI is in the receipt's TCB (`02 § 1`). The mitigations are that `trust` regenerates from source every run, `--check-repro` compares reports, and signing is a named M3 addition rather than a claim today.  
+  "Nine targets × three backends is eight documents and one parser."   True, and it is the honest ratio: the docs are the specification, the parser is what can be verified today. The alternative ratio is a parser with no spec, which is how projects get a sixth target that quietly disagrees with the other five.  
+  "The 10⁶-input differential test proves nothing."   Correct — it finds bugs, it does not prove equivalence, and `02 § 4` says so in the same sentence that describes it. It is a cheap net under a prover, not a substitute for one.  
+  "GPU support is a marketing bullet."   The launch contract is checkable and the numerics are explicitly unproved (`03 § 5`). If the claim were "GPU code is verified", it would be marketing; it is "the boundary is checked and the rest is labelled".  
 
 ## Risks
 
 Each risk has a trigger — the observation that means it is happening — because a risk without
 a trigger is a worry.
 
-| Risk | Trigger | Consequence | Mitigation |
-|---|---|---|---|
-| Contracts make the language unusable for plumbing | a crate in `safety` mode needs a contract to compile | Nobody adopts it; the verified 5% never gets written because the 95% got abandoned | `safety` mode is the default: Rust parity, zero contracts, same syntax. Contracts are opt-in per crate. |
-| Solver brittleness | more than 30 s crate-wide, or a goal open after tier 2 + tier 3 | Proof work becomes a second job | Every goal is visible with its facts; `by { }` is always available; the tool prints the two facts that would close it. |
-| Verified backend too small to matter | a domain crate cannot be lowered to `karatver` | Theorems about a language nobody ships | Two backends + `karat diff`; certificates optional per pass; the receipt says exactly what the theorem covers. |
-| Platform models rot | a model whose trace corpus is older than the last kernel release | Proofs describe a machine that no longer exists | Model per target with version + hash in every receipt; `karat model crosscheck` (M4) diffs model against recorded traces. |
-| C++ parity is a tar pit | a matrix row that has been "native (in progress)" for two milestones | Years spent re-implementing an ABI | Parity is the 32-row matrix, row by row, with an explicit "bridge" or "refuse" for each; a row that cannot land gets demoted to bridge. |
-| 4 threads / 8 GB | `check` on `examples/` over 60 s, or a build that needs a swap file | Builds thrash, progress is invisible in CI | Per-function fingerprints; one target dir; `-j` capped at 4; the budget is 60 s and the measurement is 283 ms wall time for the whole suite (241 ms of which is process start on a scanning machine), so there is room for the typechecker to be slow later — and the 4-thread cap is still untested, since nothing yet parallelises. |
-| Documentation outruns the tool | a doc claims a flag, code or path that `tools/karat` does not have | The receipt becomes the marketing it was built to avoid | `00 § Canonical numbers`, the review log, and rule 6 ("docs are code") — plus a review pass per milestone. |
+  Risk   Trigger   Consequence   Mitigation  
+ --- --- --- --- 
+  Contracts make the language unusable for plumbing   a crate in `safety` mode needs a contract to compile   Nobody adopts it; the verified 5% never gets written because the 95% got abandoned   `safety` mode is the default: Rust parity, zero contracts, same syntax. Contracts are opt-in per crate.  
+  Solver brittleness   more than 30 s crate-wide, or a goal open after tier 2 + tier 3   Proof work becomes a second job   Every goal is visible with its facts; `by { }` is always available; the tool prints the two facts that would close it.  
+  Verified backend too small to matter   a domain crate cannot be lowered to `karatver`   Theorems about a language nobody ships   Two backends + `karat diff`; certificates optional per pass; the receipt says exactly what the theorem covers.  
+  Platform models rot   a model whose trace corpus is older than the last kernel release   Proofs describe a machine that no longer exists   Model per target with version + hash in every receipt; `karat model crosscheck` (M4) diffs model against recorded traces.  
+  C++ parity is a tar pit   a matrix row that has been "native (in progress)" for two milestones   Years spent re-implementing an ABI   Parity is the 32-row matrix, row by row, with an explicit "bridge" or "refuse" for each; a row that cannot land gets demoted to bridge.  
+  4 threads / 8 GB   `check` on `examples/` over 60 s, or a build that needs a swap file   Builds thrash, progress is invisible in CI   Per-function fingerprints; one target dir; `-j` capped at 4; the budget is 60 s and the measurement is 283 ms wall time for the whole suite (241 ms of which is process start on a scanning machine), so there is room for the typechecker to be slow later — and the 4-thread cap is still untested, since nothing yet parallelises.  
+  Documentation outruns the tool   a doc claims a flag, code or path that `tools/karat` does not have   The receipt becomes the marketing it was built to avoid   `00 § Canonical numbers`, the review log, and rule 6 ("docs are code") — plus a review pass per milestone.  
 
 ## Open
 
@@ -492,7 +492,7 @@ table sized from the only file that had ever been fed to it — plus one hole in
     diagnostic.
   * `const CC_B = 130;` — no `: type` — did not parse, because `karatc` required an annotation it
     never wrote itself. The literal decides the type now.
-  * `& | ^ << >>` were not operators. They are, at Rust's precedence, levels doubled so a level
+  * `&   ^ << >>` were not operators. They are, at Rust's precedence, levels doubled so a level
     can be inserted without renumbering.
   * `bytes` had no type code and no lowering; `TY_BYTES` and the three builtins came with it, and
     the general form of that bug — any runtime builtin emitted as `fn_<name>`, which `cc` reports

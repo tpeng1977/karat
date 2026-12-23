@@ -9059,8 +9059,25 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
             break;
         }
         let cj0 = byte_at(src, i);
-        if cj0 == 123 && byte_at(src, i + 1) == 123 {
-            i += 2;                 // `{{` is text, not a slot: leave the pair in the piece
+        if (cj0 == 123 || cj0 == 125) && byte_at(src, i + 1) == cj0 {
+            // `{{` and `}}` are one brace each, and one brace is the *first* byte of the pair:
+            // the piece is the range `[i, i+1)`, so the escape needs no decoder of its own. Before
+            // this, both bytes reached the stream, and `print!("a{{b}}c")` wrote `a{{b}}c` where
+            // `karat run` wrote `a{b}c` (`12 § 8.46`).
+            if i > start {
+                if mode >= 2 {
+                    piece_err(src, S, C, pack(start, i));
+                } else {
+                    put_piece(src, S, C, pack(start, i));
+                }
+            }
+            if mode >= 2 {
+                piece_err(src, S, C, pack(i, i + 1));
+            } else {
+                put_piece(src, S, C, pack(i, i + 1));
+            }
+            i += 2;
+            start = i;
             continue;
         }
         if cj0 == 123 {

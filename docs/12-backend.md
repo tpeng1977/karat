@@ -2590,6 +2590,73 @@ They are different front ends (`12 § 8.13`), so a refusal now agrees when both 
 why — the sentences are printed side by side, and a crate that one engine accepts and the other
 refuses is still a failure. `karat build` itself is untouched: `gui-demo` still draws, `compute` and
 `accel` still call the device, `raytracer` still traces.
+
+### 8.45 `karatc` reaches `raytracer`: a capture is a slot, and an empty literal learns its element
+
+Gate 13 is **6/6** now — `raytracer` is the sixth row — with 2/2 still built by the `c` backend alone
+and four crates still refused by name. The crate needed two things, and only the second is a
+feature of the language rather than of this compiler:
+
+- **an empty array literal's element type.** `let mut img = [];` is typed `[i64]`, because a literal
+  with no elements has to have some type; the first `img.push(v)` says otherwise. Until it did,
+  `let v = img[k]; v.x` emitted `(v).x` and `gcc` answered "request for member 'x' in something not a
+  structure". `learn(src, T, S, tok, ty)` refines the nearest binding of that name *in place*, and
+  only when its type is `TY_UNK` or an `[i64]` array; `push` calls it when the receiver is a path and
+  the pushed value is not an `int64_t` (`12 § 4.3`).
+- **captures.** C has no closures and `krt_app_on_draw` takes a function pointer with no context, so
+  `|canvas: &mut Canvas| { … }` reading `img`, `w` and `canvas_h` from the frame it is written in
+  was three undeclared names inside `krt_draw_1`. A file-scope
+  `union krt_cap_u { int64_t i; double d; krt_str s; krt_bytes b; krt_arr a; krt_color c;
+  krt_rect r; struct S_f0_Vec3 st0; … }` names every type a capture can have, and it has to live
+  there: only the emission point after the structs and before the first body knows them all, and both
+  the function that fills a slot (`fn_main`) and the one that reads it (the last function in the
+  file) must see one declaration. One `static krt_cap_u krt_cap_<closure>_<k>;` per *possible*
+  capture follows, where the count is the body's identifier count — an upper bound, so a unit pays
+  for the names it writes and not for the ones it captures. The call site becomes a comma
+  expression, `(krt_cap_1_0.a = img, krt_cap_1_1.i = w, krt_app_on_draw(app, krt_draw_1))`, and the
+  body opens with one `krt_arr img = krt_cap_1_0.a;` per capture, declared into the symbol table so
+  that every read below it is typed the way any other read is.
+
+  Two things this deliberately does not do, both named rather than discovered later: a captured name
+  that the body **writes** writes to the local copy and not back to the slot, and a captured
+  **reference** is refused by name (`on_draw` cannot capture a reference) — a pointer to a slot plus
+  a dereference at every read buys nothing for the crates in this repository, and `raytracer`
+  captures an array, an `i64` and an `i64`.
+
+`karatc` writes 20,678 B of C for `raytracer`, and its binary writes 379,621 B of P3 to stdout: the
+same 100 lines `karat run` writes, the pixel data compared byte for byte, because for this crate the
+picture *is* the answer.
+
+One gate rule gained a field. Gate 13 ran the evaluator without `--`, so the arguments of a `$cases`
+row were read as the evaluator's own options: `raytracer` was handed nothing, rendered its default
+168 × 96, and the gate reported a mismatch on a binary that was correct. `sep = $true` on the row
+puts `--` between the crate and its arguments, and the gate now catches exactly the difference it was
+written to catch.
+
+### 8.46 `{{` and `}}` in a format string are one brace — including in an image
+
+`karatc` writes a union of every type a capture can have, so its own source says
+`print!(" }} krt_cap_u;")`. The C route turned that into `}` and the direct route into `}}`, and
+gate 11 (`tests/agree.ps1`) caught it the only way a self-hosting gate can: `gui-demo` came out
+12,593 B from one build of `karatc` and 12,592 B from the other, on the same source, with the same
+exit status and the same stderr.
+
+The bug was in `karatn`'s reader, not in the escape. `karat run` has always decoded `{{` and `}}` to
+one brace each — a format string that cannot spell a brace cannot print a table, a rule, or a
+generated program, which is what this compiler does for a living. An image wrote both bytes, for a
+reason that reads as an accident in hindsight: the reader met `{{`, noted "`{{` is text, not a slot",
+skipped two bytes and left the pair inside the piece it was about to copy.
+
+The fix is that the piece for an escaped brace is the **first byte of the pair**: flush what came
+before, copy the range `[i, i+1)`, and skip two. One brace is one byte of source, already decoded by
+`dbyte`, so the escape needs no decoder of its own — and `}}` is handled by the same branch, which
+had never been written at all (`12 § 8.11`).
+
+`bootstrap/karatn/examples/braces.krt` is the fixture and `braces` is its row in gate 9: six lines
+of `a{b}c`, `{7}`, `{}`, `x } y {lit}` and `{{7}}` — the last one showing that a doubled pair stays
+doubled only when the source doubles it, not when the printer forgets to halve it. Stage 0, stage 1,
+stage 2 and the interpreter print the same six lines.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

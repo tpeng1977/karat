@@ -196,9 +196,10 @@ $expected = @{
     'push' = "100`n0`n2500`n9801`nka-rat`n2`n"
     'arrstruct' = "2 1.50 -1.25`n1.50 3.75 1.00`ndt=0.001 c=-1.25 small=true`nv=0.001`n1.0 0.0 100.0 3.0`n`n"
     'strmeth' = "content-type=Application/JSON`ntrue false true`nhdr=2 len=16`n3 [a,b,c]`n"
+    'braces' = "a{b}c`n{7}`n{}`nx } y {lit}`n{{7}}`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

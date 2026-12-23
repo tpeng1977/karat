@@ -31,8 +31,10 @@ const FN: i64 = 10768;        // function table, five words each: name, return t
 const CN: i64 = 16912;        // const table
 const FT: i64 = 18960;        // first line of each input file, one word per file
 const NFILES: i64 = 16;       // how many files one unit may hold
-const CLS: i64 = 18976;       // closure table, three words each: the `{` token, param, type
-const NS: i64 = 20512;        // words in S
+const CLS: i64 = 18976;       // closure table, four words each: the `{` token, param, type, slots
+const CAP: i64 = 20512;       // capture table, three words each: closure, name token, type
+const NS: i64 = 26656;        // words in S
+const S_NCAP: i64 = 21;       // how many captures the call sites have recorded
 const S_SPECW: i64 = 17;      // the width a format slot asked for (`12 § 8.18`)
 const S_SPECA: i64 = 18;      // its alignment
 const S_SPECP: i64 = 19;      // its precision, -1 for none
@@ -796,6 +798,30 @@ fn lookup(src: str, S: [i64], name: str) -> i64 {
     TY_UNK
 }
 
+/// Refine the newest binding of a name, in place. `let mut img = [];` is `[i64]` only for as
+/// long as nothing has been pushed into it: an empty array literal has no element type of its
+/// own, so the first `push` is the only evidence there is. The array is a `krt_arr` in C either
+/// way, so this changes the type the next *read* sees (`img[k]` is then a `Vec3`), not the
+/// storage (`12 § 8.45`).
+fn learn(src: str, T: [i64], S: [i64], tok: i64, ty: i64) {
+    let n = S[SYM];
+    let mut k = n - 1;
+    while k >= 0
+        invariant { -1 <= k && k < n }
+        decreases { k + 1 }
+    {
+        let base = SYM + 8 + k * 3;
+        if eq_range(src, S[base], S[base + 1], tk_text(src, T, tok)) {
+            let cur = S[base + 2];
+            if cur == TY_UNK || (cur >= TY_ARR && elem_of(cur) == TY_I64) {
+                S[base + 2] = ty;
+            }
+            return;
+        }
+        k -= 1;
+    }
+}
+
 fn fn_index(src: str, S: [i64], name: str) -> i64 {
     let n = S[S_NFN];
     let mut k = 0;
@@ -1239,16 +1265,63 @@ fn scan_closures(src: str, T: [i64], S: [i64]) {
             if j < n && eq_range(src, tk_s(T, j), tk_e(T, j), "{") {
                 let ci = S[S_NCLS];
                 S[S_NCLS] = ci + 1;
-                S[CLS + ci * 3] = j;
-                S[CLS + ci * 3 + 1] = i + 1;
+                S[CLS + ci * 4] = j;
+                S[CLS + ci * 4 + 1] = i + 1;
                 // The one closure this language writes is the frame callback, and its parameter
                 // is the canvas: `on_draw` is the only call that takes one (`09 § 10`).
-                S[CLS + ci * 3 + 2] = TY_CANVAS;
+                S[CLS + ci * 4 + 2] = TY_CANVAS;
+                // Every identifier in the body is a *possible* capture, and the slots have to be
+                // declared before the function that fills them: this is the only count available
+                // this early, and it is an upper bound, not an estimate (`12 § 8.45`).
+                S[CLS + ci * 4 + 3] = ident_count(src, T, S, j);
                 i = j;
             }
         }
         i += 1;
     }
+}
+
+/// The `}` that closes the `{` at `at`, by depth. A string literal is one token, so a brace in
+/// one cannot be counted — the lexer settled that.
+fn body_end(src: str, T: [i64], S: [i64], at: i64) -> i64 {
+    let n = S[S_NTOK];
+    let mut i = at;
+    let mut d = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        decreases { n - i }
+    {
+        if tk_k(T, i) == K_P {
+            if eq_range(src, tk_s(T, i), tk_e(T, i), "{") {
+                d += 1;
+            }
+            if eq_range(src, tk_s(T, i), tk_e(T, i), "}") {
+                d -= 1;
+                if d == 0 {
+                    return i;
+                }
+            }
+        }
+        i += 1;
+    }
+    n - 1
+}
+
+/// How many identifier tokens a body holds — the upper bound on how many names it can capture.
+fn ident_count(src: str, T: [i64], S: [i64], at: i64) -> i64 {
+    let end = body_end(src, T, S, at);
+    let mut i = at + 1;
+    let mut c = 0;
+    while i < end
+        invariant { 0 <= i && i <= end }
+        decreases { end - i }
+    {
+        if tk_k(T, i) == K_ID {
+            c += 1;
+        }
+        i += 1;
+    }
+    c
 }
 
 /// Which closure the `{` at `at` starts, as a `CLS` index, or -1.
@@ -1259,12 +1332,54 @@ fn cls_find(S: [i64], at: i64) -> i64 {
         invariant { 0 <= k && k <= n }
         decreases { n - k }
     {
-        if S[CLS + k * 3] == at {
+        if S[CLS + k * 4] == at {
             return k;
         }
         k += 1;
     }
     -1
+}
+
+/// Has this closure already a slot for this name? A name read twice is one capture, not two.
+fn cap_seen(src: str, T: [i64], S: [i64], ci: i64, tok: i64) -> bool {
+    let n = S[S_NCAP];
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        if S[CAP + k * 3] == ci
+            && eq_range(src, tk_s(T, S[CAP + k * 3 + 1]), tk_e(T, S[CAP + k * 3 + 1]), tk_text(src, T, tok))
+        {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// The union member a captured value of this type is stored in. One `krt_cap_u` holds every
+/// type this compiler can capture, because the slot's declaration has to be written before the
+/// function that knows what goes in it (`12 § 8.45`).
+fn cap_member(src: str, T: [i64], S: [i64], ty: i64) {
+    if ty == TY_F64 {
+         print!(".d");
+    } else if ty == TY_STR {
+         print!(".s");
+    } else if ty == TY_BYTES {
+         print!(".b");
+    } else if ty == TY_COLOR {
+         print!(".c");
+    } else if ty == TY_RECT {
+         print!(".r");
+    } else if ty >= TY_ARR {
+         print!(".a");
+    } else if ty >= TY_STRUCT {
+         print!(".st");
+         print!("{}", ty - TY_STRUCT);
+    } else {
+         print!(".i");
+    }
 }
 
 /// Does this unit name a value the window host owns? `#define KRT_UI 1` goes in front of the
@@ -1366,7 +1481,7 @@ fn pass_protos(src: str, T: [i64], S: [i64]) {
          print!("static void krt_draw_");
          print!("{}", ci + 1);
          print!("(krt_canvas* ");
-         print!("{}", tk_text(src, T, S[CLS + ci * 3 + 1]));
+         print!("{}", tk_text(src, T, S[CLS + ci * 4 + 1]));
          print!(");");
         ci += 1;
     }
@@ -2772,6 +2887,12 @@ fn emit_native_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], recv: i6
 
 /// `app.on_draw(|canvas: &mut Canvas| { .. })`. The closure became a `static void krt_draw_N`
 /// in the pass that scanned for it, so the call site is one function pointer (`12 § 8.24`).
+///
+/// What the body reads from this frame is copied into slots first: C has no closures, and the
+/// runtime's `on_draw` takes a function pointer with no context. Every identifier the body holds
+/// that names a value *here* is one capture, in source order, and the copies are the comma
+/// expression in front of the call — `(krt_cap_1_0.a = img, krt_app_on_draw(app, krt_draw_1))`
+/// (`12 § 8.45`).
 fn emit_on_draw(N: [i64], src: str, T: [i64], S: [i64], A: [i64], recv: i64, args: i64) {
     let mut a0 = 0;
     if args != 0 {
@@ -2782,11 +2903,50 @@ fn emit_on_draw(N: [i64], src: str, T: [i64], S: [i64], A: [i64], recv: i64, arg
          print!("0");
         return;
     }
+    let ci = nd_c(N, a0) - 1;
+    let brace = S[CLS + ci * 4];
+    let end = body_end(src, T, S, brace);
+     print!("(");
+    let mut i = brace + 1;
+    let mut k = 0;
+    while i < end
+        invariant { brace < i && i <= end }
+        decreases { end - i }
+    {
+        if tk_k(T, i) == K_ID {
+            let nm = tk_text(src, T, i);
+            let ty = lookup(src, S, nm);
+            if ty != TY_UNK && !cap_seen(src, T, S, ci, i) {
+                if ty >= TY_REF {
+                    // A captured reference would have to be a pointer to a slot and every read
+                    // through it a dereference: no crate in this repository writes one, and the
+                    // one that did would get a pointer to nothing. Refused by name (`12 § 8.45`).
+                    fail(src, T, S, "`on_draw` cannot capture a reference");
+                } else {
+                    let n = S[S_NCAP];
+                    S[CAP + n * 3] = ci;
+                    S[CAP + n * 3 + 1] = i;
+                    S[CAP + n * 3 + 2] = ty;
+                    S[S_NCAP] = n + 1;
+                     print!("krt_cap_");
+                     print!("{}", ci + 1);
+                     print!("_");
+                     print!("{}", k);
+                    cap_member(src, T, S, ty);
+                     print!(" = ");
+                     print!("{}", nm);
+                     print!(", ");
+                    k += 1;
+                }
+            }
+        }
+        i += 1;
+    }
      print!("krt_app_on_draw(");
     emit(N, src, T, S, A, recv);
      print!(", krt_draw_");
      print!("{}", nd_c(N, a0));
-     print!(")");
+     print!("))");
 }
 
 fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
@@ -2812,6 +2972,10 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         // The width comes from the *pushed value*, not from the array: `let mut out = [];`
         // has no element type of its own until something is pushed into it.
         let et = ty_of(N, src, T, S, nd_a(N, args));
+        if nd_k(N, recv) == ND_PATH && et != TY_I64 {
+            // An empty literal is typed `[i64]` by default; the first push says otherwise.
+            learn(src, T, S, nd_a(N, recv), TY_ARR + et);
+        }
          print!("krt_arr_push(&(");
         emit(N, src, T, S, A, recv);
          print!("), (const void*)&((");
@@ -3804,6 +3968,75 @@ fn pass_bodies(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
     }
 }
 
+/// The slot index a capture of closure `ci` at table entry `at` was written to: the captures of
+/// one closure are numbered in the order the call site found them, which is table order.
+fn cap_slot(S: [i64], ci: i64, at: i64) -> i64 {
+    let n = S[S_NCAP];
+    let mut k = 0;
+    let mut c = 0;
+    while k < n
+        invariant { 0 <= k && k <= n }
+        decreases { n - k }
+    {
+        if S[CAP + k * 3] == ci {
+            if k == at {
+                return c;
+            }
+            c += 1;
+        }
+        k += 1;
+    }
+    c
+}
+
+/// A block whose first statements are the captures: a closure body reads the slots the call site
+/// filled. Every capture is a *local copy* of its slot — the draw callback writes none of them in
+/// this repository's crates, and a copy is the one shape that needs no dereference at every read
+/// (`12 § 8.45`).
+fn block_caps(N: [i64], src: str, T: [i64], S: [i64], A: [i64], ci: i64) {
+    let saved = S[SYM];
+    nl(S);
+     print_char(123);
+    S[S_IND] += 1;
+    let nc = S[S_NCAP];
+    let k = 0;
+    while k < nc
+        invariant { 0 <= k && k <= nc }
+        decreases { nc - k }
+    {
+        if S[CAP + k * 3] == ci {
+            let ty = S[CAP + k * 3 + 2];
+            let tok = S[CAP + k * 3 + 1];
+            nl(S);
+            ty_c(src, S, ty);
+             print!(" ");
+             print!("{}", tk_text(src, T, tok));
+             print!(" = krt_cap_");
+             print!("{}", ci + 1);
+             print!("_");
+             print!("{}", cap_slot(S, ci, k));
+            cap_member(src, T, S, ty);
+             print!(";");
+            declare(src, T, S, tok, ty);
+        }
+        k += 1;
+    }
+    if is_pat(src, T, S, "{") {
+        adv(S);
+        while !is_pat(src, T, S, "}") && peek_k(T, S) != K_EOF
+            invariant { 0 <= S[S_TOK] }
+            decreases { 262144 - S[S_TOK] }
+        {
+            stmt(N, src, T, S, A);
+        }
+        expect_p(src, T, S, "}");
+    }
+    S[S_IND] -= 1;
+    nl(S);
+     print_char(125);
+    S[SYM] = saved;
+}
+
 /// The closure bodies, after every function of the unit: a `static void krt_draw_N` per
 /// `|canvas: &mut Canvas| { .. }`, emitted from the token the pre-scan recorded (`12 § 8.24`).
 fn emit_closures(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
@@ -3817,15 +4050,61 @@ fn emit_closures(N: [i64], src: str, T: [i64], S: [i64], A: [i64]) {
          print!("static void krt_draw_");
          print!("{}", i + 1);
          print!("(krt_canvas* ");
-         print!("{}", tk_text(src, T, S[CLS + i * 3 + 1]));
+         print!("{}", tk_text(src, T, S[CLS + i * 4 + 1]));
          print!(")");
         S[SYM] = 0;
-        declare(src, T, S, S[CLS + i * 3 + 1], S[CLS + i * 3 + 2]);
-        S[S_TOK] = S[CLS + i * 3];
+        declare(src, T, S, S[CLS + i * 4 + 1], S[CLS + i * 4 + 2]);
+        S[S_TOK] = S[CLS + i * 4];
         S[S_RET] = TY_UNIT;
         S[S_IMPL] = -1;
-        block(N, src, T, S, A);
+        block_caps(N, src, T, S, A, i);
         i += 1;
+    }
+}
+
+/// The slots a draw closure's captures live in, and the union that can hold any of them. They
+/// are declared here — after the structs, before the first body — because the function that
+/// *fills* one is `fn_main` and the one that *reads* it is at the end of the file: only a file
+/// scope declaration is visible to both, and only this point in the emission knows every C type
+/// the union has to name. The slot count per closure is an upper bound (the body's identifier
+/// count), so a unit pays for the names it writes, not for the ones it captures (`12 § 8.45`).
+fn emit_cap_slots(src: str, T: [i64], S: [i64]) {
+    let n = S[S_NCLS];
+    if n == 0 {
+        return;
+    }
+    nl(S);
+    print!("typedef union "); print_char(123);
+    print!(" int64_t i; double d; krt_str s; krt_bytes b; krt_arr a; krt_color c; krt_rect r;");
+    let ns = S[S_NSTRUCT];
+    let k = 0;
+    while k < ns
+        invariant { 0 <= k && k <= ns }
+        decreases { ns - k }
+    {
+         print!(" struct S_");
+        print_pfx(S, S[SF + k * 4 + 3]);
+         print!("{}", substr(src, S[SF + k * 4], S[SF + k * 4 + 1]));
+         print!(" st{};", k);
+        k += 1;
+    }
+    print!(" }} krt_cap_u;");
+    let ci = 0;
+    while ci < n
+        invariant { 0 <= ci && ci <= n }
+        decreases { n - ci }
+    {
+        let m = S[CLS + ci * 4 + 3];
+        let j = 0;
+        while j < m
+            invariant { 0 <= j && j <= m }
+            decreases { m - j }
+        {
+            nl(S);
+             print!("static krt_cap_u krt_cap_{}_{};", ci + 1, j);
+            j += 1;
+        }
+        ci += 1;
     }
 }
 
@@ -3841,6 +4120,7 @@ fn compile(src: str, T: [i64], S: [i64], N: [i64], A: [i64]) {
      print!("\n#include \"krt_runtime.h\"\n");
     pass_decls(src, T, S);
     scan_closures(src, T, S);
+    emit_cap_slots(src, T, S);
     S[S_TOK] = 0;
     pass_protos(src, T, S);
     S[S_TOK] = 0;

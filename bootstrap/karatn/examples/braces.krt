@@ -1,0 +1,13 @@
+// `{{` and `}}` are one brace each. Both engines decode the pair in a format string — `karat run`
+// always did, and an image wrote both bytes until the reader learned to take the first of the pair
+// (`12 § 8.46`). A format string that cannot spell a brace cannot print a table, a rule or a
+// generated program, which is what this compiler does for a living.
+fn main() {
+    println!("a{{b}}c");
+    let n = 7;
+    println!("{{{}}}", n);
+    println!("{{}}");
+    print!("x }} y");
+    println!(" {{lit}}");
+    println!("{{{{{}}}}}", n);
+}

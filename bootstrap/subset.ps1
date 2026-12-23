@@ -52,6 +52,7 @@ $cases = @(
     @{ name = 'gui-demo'; files = @('examples/gui-demo/src/main.krt');                              args = @('--frames','6','--shot',$shots,'--every','2'); libs = @('-lgdi32','-luser32') }
     @{ name = 'physics';  files = @('vendor/math/src/lib.krt','vendor/cli/src/lib.krt','examples/physics/src/main.krt'); args = @() }
     @{ name = 'http-demo'; files = @('vendor/cli/src/lib.krt','examples/http-demo/src/main.krt');   args = @() }
+    @{ name = 'raytracer'; files = @('vendor/math/src/lib.krt','examples/raytracer/src/main.krt');   args = @('240','135','3','ppm'); sep = $true; libs = @('-lgdi32','-luser32') }
 )
 
 # Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
@@ -63,7 +64,6 @@ $cases = @(
 # allowed to disagree about, and every such entry names why it is allowed.
 $built = @(
     @{ name = 'compute';   args = @();                  mask = $null;                          why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
-    @{ name = 'raytracer'; args = @('240','135','3','ppm'); mask = $null;                      why = 'karatc does not lower the `ui` capability at all (`12 § 8.23`)' }
     @{ name = 'accel';     args = @();                  mask = '(?m)^device\s+.*$';            why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
 )
 
@@ -105,7 +105,12 @@ foreach ($case in $cases) {
         -RedirectStandardError (Join-Path $work "$name.mine.err") -NoNewWindow -PassThru
     $p.WaitForExit()
     $codeMine = $p.ExitCode
-    $p = Start-Process -FilePath $karat -ArgumentList (@('run', (Join-Path $root "examples/$name")) + $case.args) `
+    # `sep` puts `--` between the crate and its arguments: without it the trailing words are the
+    # evaluator's own options and the program runs on its defaults — which is exactly the kind of
+    # difference this gate exists to catch (`raytracer` renders 168x96 instead of 240x135).
+    $runArgs = @('run', (Join-Path $root "examples/$name"))
+    if ($case.sep) { $runArgs += '--' }
+    $p = Start-Process -FilePath $karat -ArgumentList ($runArgs + $case.args) `
         -RedirectStandardOutput $ranOut -RedirectStandardError (Join-Path $work "$name.run.err") -NoNewWindow -PassThru
     $p.WaitForExit()
     $codeRun = $p.ExitCode
