@@ -1057,3 +1057,41 @@ from position zero, so the digits overwrote the `[`; and `__i2s` reads its argum
 `__bshow` left the count in `rax`, so the number that printed was a buffer address in decimal. The
 third was a label number — 151 was already `LBL_BYTES`, the `bytes(n)` constructor — which is why the
 label space is a list with names on it.
+
+## Baseline, re-measured 2026-12-23, after `vendor/math` entered the direct backend
+
+The library every example imports is inside `karatn`'s subset: `karatn vendor/math/src/lib.krt
+examples/index/src/main.krt out.exe` compiles a two-file unit and prints `index`'s four lines, and
+`examples/accel`'s first refusal moved out of `vendor/math` into its own `.parse()`. Four
+suppressions, three of them in the parser. `#![no_std]` is a bracket, not a block — the first
+attempt called `skip_block`, which skips the `struct Vec3` behind it. `scan_method` now skips
+`-> T` and then each `req`/`ens` clause before `skip_block`, without which every method written
+after `Vec3::scale` was missing from the method table and the failure surfaced one method later as
+`check 64` on `length`'s `self.dot(self)`. A call that answers a struct may be followed by `.`:
+`dist(a, b)` is `a.sub(b).length()` on one line and was `check 63`. And five float builtins —
+`sqrt` (`sqrtsd`), `abs` (two shifts on a double, `sar`/`xor`/`sub` on an integer), `min`/`max`
+(`minsd`/`maxsd`, or `cmp` + `cmov` when both are integers), `pow` (x87 `fyl2x`, `frndint`,
+`f2xm1`, `fscale`) — with `is_f64_at` taught the same five names, because the *printer* asks it and
+`sqrt(16.0)` used to print `92233720368547758.08`. `pow` is the one named deviation: the x87 unit
+and libm's `powf` can differ in the last bit (`12 § 8.38`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 554
+functions, 318 goals; `diff`/`shape`/`census` **59 files / 121,309 tokens / 896 items / 599
+functions / 11,060 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks /
+0 failures; `tests/native.ps1` **24/24** over 319,488 B of image; `tests/proofs.ps1 -Fuzz 30` 112
+comparisons / 0 failures; `tests/bench.ps1` inside every ceiling; `bootstrap/selfhost.ps1` the C
+fixpoint (`AC0C91F7E158B3EB`) and 4/4; `bootstrap/subset.ps1` 3/3 by `karatc`, 5/5 by
+`karat build`, 4 refused by name; `bootstrap/gui.ps1` 14/14.
+
+`bootstrap/karatn.ps1` **94/94** — `examples/math-shapes.krt` is the newest fixture: an inner
+attribute, a clause-bearing method, one method calling another on `self`, `dist(a, b)` and all five
+builtins, six lines from stages 0, 1 and 2 — with stage 0 at **517,120 B** (243 fn) and the fixpoint
+at **620,544 B**, identical from the pipe, from an argument, from the compiler's own file write and
+from the C route, and the `karatn`-built `karatc` writing the C the C-built one writes (2,044 B for
+a fixture, 134,450 B for its own source).
+
+`bootstrap/ladder.ps1` **7/7** — 396,487 B `karatc` → **322,739 B** of C for `karatn` → one
+`cc -O2` → 413,287 B → a 620,544 B image → the same 620,544 B from the compiler that image is →
+**250,368 B** `karatc` as machine code → the same 322,739 B of C out of it. `karatn` is 9,236 lines
+and 243 functions. The two refusals left inside `examples/` are one construct each:
+`accel`/`compute` stop on `str.parse()` and `physics` on `const G: f64 = 1.0;` (`12 § 8.26`).

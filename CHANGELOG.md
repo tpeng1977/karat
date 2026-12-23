@@ -1,3 +1,32 @@
+## v0.56 — `vendor/math` compiles: an attribute, a contract, a chained call, five float builtins
+
+The library every example imports — `Vec3`, `Ray`, `Rng`, `clamp`, `gamma` — is inside the direct
+backend's subset. `karatn vendor/math/src/lib.krt examples/index/src/main.krt out.exe` compiles a
+two-file unit and prints `index`'s four lines, and `examples/accel`'s first refusal moved out of
+`vendor/math` and into its own `.parse()`.
+
+- `#![no_std]` is skipped by `skip_attr`, which counts the bracket. The first attempt used
+  `skip_block`, which looks for the first `{` and therefore skipped the `struct Vec3` behind the
+  attribute — a one-line bug that cost a build to see (`12 § 8.38`).
+- `scan_method` now skips `-> T` and then each `req`/`ens` clause before `skip_block`. Without it a
+  contract-bearing method ended the `impl` at the clause's closing brace, so **every method written
+  after `Vec3::scale` was missing from the method table** and the failure surfaced one method later
+  as `check 64`, "no such method", on `length`'s `self.dot(self)`.
+- A call that answers a struct may be followed by `.`: `a.sub(b).length()` — the postfix loop only
+  knew how to continue a name, which is why `vendor/math`'s one-line `dist` was `check 63`.
+- Five float builtins, each lowered to what the machine has: `sqrt` (`sqrtsd`), `abs` (`shl`/`shr`
+  on the sign bit for a double, `sar`/`xor`/`sub` for an integer), `min`/`max` (`minsd`/`maxsd`,
+  `cmp`+`cmov` on integers), and `pow` — x87 `fyl2x`, `frndint`, `f2xm1`, `fscale` in the sixteen
+  bytes an expression borrows below `rsp`. `pow` is the one named deviation: the x87 unit and libm's
+  `powf` can differ in the last bit, so a double printed to seventeen places may disagree between
+  the engine and an image.
+- `is_f64_at` learned the same five names, because the *printer* asks it: `sqrt(16.0)` used to print
+  `92233720368547758.08` — the bits of `4.0` read as an integer.
+- `bootstrap/karatn/examples/math-shapes.krt` pins all of it in one file; the gate reports **94/94**
+  (91 before), `tests/native.ps1` 24/24, `tests/proofs.ps1 -Fuzz 30` 112 comparisons, `tests/agree`
+  19 checks, `bootstrap/ladder.ps1` 7/7, and `karat check examples vendor bootstrap --deny-warnings`
+  exits 0 over 20 crates.
+
 ## v0.55 — a number array prints, and a `bytes` says how many
 
 `{}` on a number array was the last refusal in this compiler's own list, and v0.54 made the other

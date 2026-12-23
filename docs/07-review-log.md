@@ -1730,3 +1730,50 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   composition "does not exist" and the assertion said `check 99`. Both changed with the code, which
   is the ordering `AGENTS.md` asks for — a fixture that keeps asserting a refusal after the answer
   exists is a test that pins yesterday.
+
+## Pass 80 — v0.56, the library every example imports (`12 § 8.38`)
+
+- **R80-01** `vendor/math` is imported by every example crate in this repository and `karatn` could
+  not read its seventh byte: `#![no_std]` is an item-shaped thing that is not an item, and the item
+  loop fell through to `parse_fn` and answered `check 80`. The fix is not the interesting part; the
+  first *attempt* is. It called `skip_block`, which searches forward for the first `{` — and the
+  first `{` after `#![no_std]` is the body of `struct Vec3`, so the struct was skipped whole and the
+  error moved from byte 7 to a later one. An attribute is a bracket, not a brace; `skip_attr` counts
+  it.
+- **R80-02** The worst bug in this delivery was a first-pass scan, not codegen. `scan_method` went
+  from a method's parameter list straight to `skip_block`, and a method carrying `req { … }` or
+  `ens { … }` has a brace of its own before its body's. The scan stopped after the clause, the next
+  `}` it met was read as the end of the `impl`, and **every method written after `Vec3::scale` was
+  missing from the method table**. The symptom appeared one method later and one layer away: `length`
+  calling `self.dot(self)` was `check 64`, "no such method", for a method written twenty lines above
+  it. A pre-pass that skips a brace it did not mean to skip does not fail where it is wrong; it fails
+  where the *consequence* lands, which is why the offsets in this section moved twice.
+- **R80-03** `dist(a, b)` is one line — `a.sub(b).length()` — and it was `check 63`, "that is not a
+  struct". The postfix loop could continue a *name* and nothing else, so a struct returned by a call
+  was a value with no fields. `ret_kind` already records `KIND_STRUCT + sd` for a return type; the
+  loop now reads that word back and enters `expr_member` with it, for a plain call, a method call and
+  an associated function alike.
+- **R80-04** Five builtins, and only one of them needed an argument: `sqrt` is `sqrtsd`, `abs` is
+  two shifts (the sign bit is the only bit that moves, on a double and, with `sar`/`xor`/`sub`, on an
+  integer), `min`/`max` are `minsd`/`maxsd` or a compare and a `cmov`, and `pow` is x87 — `fyl2x`,
+  `frndint`, `f2xm1`, `fscale`, then the stack the expression borrowed below `rsp` is given back
+  before anything can call. `pow` is also the one named deviation in the table: the x87 unit and
+  libm's `powf` may differ in the last bit, so a `gamma` printed to seventeen places can differ
+  between the two engines and one printed with `{:.2}` cannot. Say that out loud or the deviation
+  becomes a lie by omission.
+- **R80-05** A builtin is in two places or it is in neither. `sqrt(16.0)` printed
+  `92233720368547758.08` — the bits of `4.0` read as an integer — because the *printer* asks
+  `is_f64_at` what a slot holds and `is_f64_at` knew no `fn sqrt`. `pow` and `sqrt` answer a double
+  always; `abs`, `min` and `max` answer one if any argument is one, which is the same question
+  `f64_scan` already answers for a bracketed group.
+- **R80-06** The new fixture is `bootstrap/karatn/examples/math-shapes.krt`: one file carrying an
+  inner attribute, a method with `req` and `ens`, one method calling another on `self`, `dist(a, b)`
+  and all five builtins, six lines of output compared byte for byte from stages 0, 1 and 2. The gate
+  is **94/94**; the other fourteen gates are green, and `karat check examples vendor bootstrap
+  --deny-warnings` still exits 0 over 20 crates.
+- **R80-07** What this pass did *not* do is worth writing down beside what it did. `examples/accel`
+  now stops in its own source — `.parse()` on a `str` — rather than inside `vendor/math`, and
+  `examples/physics` stops on `const G: f64 = 1.0;`, a float constant the constant table cannot hold
+  yet (`check 93`, `12 § 8.26`). Both are one construct each, and both are named refusals rather than
+  wrong answers, which is the only property this backend has ever promised: the same program prints
+  the same bytes, or one engine says in one line why it will not run.

@@ -1,0 +1,56 @@
+//! The shapes `vendor/math` is written in, in one file so a gate can compile it: an inner
+//! attribute, a contract clause between a signature and its body, one method calling another on
+//! `self`, a chain after a struct-returning call, and the five float builtins.
+
+#![no_std]
+
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl Vec3 {
+    pub fn new(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3 { x, y, z }
+    }
+
+    pub fn sub(&self, o: &Vec3) -> Vec3 {
+        Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+    }
+
+    pub fn scale(&self, k: f64) -> Vec3
+        req { k == k }
+        ens { result.x == self.x * k }
+    {
+        Vec3 { x: self.x * k, y: self.y * k, z: self.z * k }
+    }
+
+    pub fn dot(&self, o: &Vec3) -> f64 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+
+    pub fn length(&self) -> f64 {
+        sqrt(self.dot(self))
+    }
+
+    pub fn max_component(&self) -> f64 {
+        max(max(self.x, self.y), self.z)
+    }
+}
+
+pub fn dist(a: &Vec3, b: &Vec3) -> f64 {
+    a.sub(b).length()
+}
+
+fn main() {
+    let a = Vec3::new(3.0, 0.0, 4.0);
+    let b = Vec3::new(0.0, 0.0, 0.0);
+    println!("{:.2}", a.length());
+    println!("{:.2}", dist(&a, &b));
+    println!("{:.2} {:.2}", a.max_component(), abs(-2.5));
+    println!("{:.2} {:.2}", min(1.5, 0.5), sqrt(81.0));
+    println!("{:.3}", pow(2.0, 0.5));
+    let c = a.scale(2.0);
+    println!("{:.2} {:.2}", c.x, c.z);
+}

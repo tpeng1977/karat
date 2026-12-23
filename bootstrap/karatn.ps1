@@ -189,9 +189,10 @@ $expected = @{
     'slots'   = "inc 6`nzero unit odd`n---- 3`n[ 1 2 3]`nlexer -> parser -> evaluator`nfalse true`n[    42] [ab    ]`nn       7`n44 4464 5`n"
     'arrays-str' = "[a, bc, ]`na`nbc`n[]`na-bc-`na, bc, `n0. a`n1. bc`n2. `n"
     'arrays-num' = "[0, 0, 0]`n[1, -2, 300]`n[7, 8]`n[]`nbytes [4 bytes]`na=[0, 0, 0] l=[1, -2, 300]`n"
+    'math-shapes' = "5.00`n5.00`n4.00 2.50`n0.50 9.00`n1.414`n6.00 8.00`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

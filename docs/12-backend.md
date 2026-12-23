@@ -2302,6 +2302,61 @@ is a byte-for-byte row now, six lines through `zeros(3)`, a literal with a negat
 `[7, 8]` written straight into the slot, `zeros(0)`, `bytes(4)` and two arrays in one line. The
 refusal row is `examples/struct-print.krt`.
 
+### 8.38 `vendor/math` compiles: an attribute, a contract, a chained call and five float builtins
+
+`vendor/math` is the one library every example imports — `Vec3`, `Ray`, `Rng`, `clamp`, `gamma` —
+and until v0.56 `karatn` could not read its seventh byte. Four separate suppressions did the damage,
+and the first three were in the parser, not the emitter.
+
+**An inner attribute.** `#![no_std]` is an item-shaped thing that is not an item. The item loop
+reached `parse_fn` and answered `check 80`, "expected fn", at byte 7. The first attempt at a fix
+called `skip_block`, which looks for the *first* `{` it can see and therefore skipped the `struct
+Vec3` behind the attribute. `skip_attr` counts the bracket instead: `#`, an optional `!`, then a
+balanced `[ … ]`, which is one word of state and no search.
+
+**A contract between a signature and its body.** `scan_method` — the first pass that puts a method
+in the table before any body is parsed — went from the parameter list straight to `skip_block`. A
+method carrying `req { … }` or `ens { … }` has a brace of its own before the body's brace, so the
+scan stopped after the clause and the next `}` it met was read as the end of the whole `impl`. Every
+method written after `Vec3::scale` was therefore missing from the method table, and the failure came
+out one method later, in the wrong place: `length`'s `self.dot(self)` was `check 64`, "no such
+method". The scan now skips `-> T` and then each clause, in that order, exactly as `parse_fn_at`
+already did; three probes — no clause, `req` and `ens`, `ens` alone — went from two failures to
+none.
+
+**A call that answers a struct.** `a.sub(b).length()` is `vendor/math`'s `dist` on one line. The
+postfix loop only knew how to continue a *name*: a `.` after a call found no struct id and answered
+`check 63`, "that is not a struct". A call whose return kind is `KIND_STRUCT + sd` — the word
+`ret_kind` already records — now continues into `expr_member` with that id, and the same holds for a
+method call (`self.origin.add(&self.dir.scale(t))` needed it too) and for an associated function.
+
+**Five float builtins.** `sqrt`, `abs`, `min`, `max` and `pow`, each lowered to what the machine
+actually has:
+
+| call | lowering |
+|---|---|
+| `sqrt(x)` | `sqrtsd` |
+| `abs(x)` | `shl rax, 1` / `shr rax, 1` on a double — the sign bit is the only bit that moves; `sar`/`xor`/`sub` on an integer |
+| `min(a, b)`, `max(a, b)` | `minsd`/`maxsd` when either side is a double, `cmp` + `cmovl`/`cmovg` when both are integers |
+| `pow(x, y)` | x87: `fyl2x` gives `y·log2 x`, `frndint` splits it, `f2xm1` and `fscale` put it back together |
+
+`pow` is the only one that is not one instruction, and it is the only one with a named deviation:
+the x87 unit and libm's `powf` disagree in the last bit on some inputs, so a double printed to
+seventeen places may differ between `karat run` and an image, while `gamma` printed with `{:.2}` —
+the way the ray tracer uses it — agrees to the last place it prints. That is a difference of
+implementation, not of value, and it is written here rather than glossed over.
+
+`is_f64_at` had to learn the same five names, because the *printer* asks it what a slot holds:
+`println!("{:.2}", sqrt(16.0))` printed `92233720368547758.08` — the bits of `4.0` read as an
+integer, because no `fn sqrt` existed to ask about the return type.
+
+The result is that the library is inside the subset: `karatn vendor/math/src/lib.krt
+examples/index/src/main.krt out.exe` compiles a two-file unit and prints `index`'s four lines, and
+`examples/accel`'s failure moved from `vendor/math` byte 2960 to its own `.parse()` at byte 2970.
+`bootstrap/karatn/examples/math-shapes.krt` pins every shape in this section in one file — the
+attribute, the clause, `self.dot(self)`, `dist(a, b)`, all five builtins — and the gate reports
+**94/94**.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -4590,6 +4590,17 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
     if name_is(src, q, e, "f64") {
         return true;                   // the tail of a cast: `x as f64`
     }
+    // The five float builtins answer a double, and `sqrt` always does: `sqrt(16.0)` printed
+    // 92233720368547758.08 until this line existed, because the printer asked what the *slot* held,
+    // found no `fn sqrt`, and printed the bits as an integer (`12 § 8.38`).
+    if byte_at(src, g) == 40 {
+        if name_is(src, q, e, "sqrt") || name_is(src, q, e, "pow") {
+            return true;
+        }
+        if name_is(src, q, e, "abs") || name_is(src, q, e, "min") || name_is(src, q, e, "max") {
+            return f64_scan(src, S, g + 1, 0);   // a double if any argument is one
+        }
+    }
     let slot = sym_find(src, S, q, e);
     if slot >= 0 {
         if byte_at(src, g) == 46 {
@@ -5835,6 +5846,17 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         S[S_POS] = p;
         return expr_match(src, S, C);
     }
+    if c == 38 {                     // '&' — a reference, which for a struct is the value itself
+        // `self.origin.add(&self.dir.scale(t))` is how `vendor/math` is written: a struct is an
+        // address here, so `&e` and `e` are the same eight bytes and the operator costs nothing but
+        // the parse. `&mut e` likewise (`12 § 8.38`).
+        S[S_POS] = p + 1;
+        let m = skipws(src, S[S_POS]);
+        if m + 3 <= len(src) && name_is(src, m, m + 3, "mut") && byte_at(src, m + 3) <= 32 {
+            S[S_POS] = m + 3;
+        }
+        return expr_prim(src, S, C);
+    }
     if c == 91 {                     // '[' — an array literal
         S[S_POS] = p;
         return array_lit(src, S, C);
@@ -6050,6 +6072,199 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 0);                 // mov rax, [rax] — the length word
         return true;
     }
+    // `sqrt(x)` and `abs(x)`: one instruction each on a double. `vendor/math` computes a length
+    // with `sqrt(self.dot(self))` and a colour distance with `abs(..)`, so a library the whole
+    // repository imports was `check 21` — "a name is expected" — at the first of them (`12 § 8.38`).
+    // `abs` on an integer is the two-shift trick; on a double it is the same two shifts on the
+    // exponent's sign bit, because the bit pattern *is* the number.
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "sqrt") || name_is(src, p, e, "abs")) {
+        let sq = name_is(src, p, e, "sqrt");
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let isf = operand_is_f64(src, S, S[S_POS]);
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        if sq {
+            if isf {
+                x_movq_x(S, C, 0, R_AX);
+            } else {
+                x_cvt_i2d(S, C, 0, R_AX);
+            }
+            x_dop(S, C, 0, 0, 81);       // sqrtsd xmm0, xmm0
+            x_movq_r(S, C, R_AX, 0);
+        } else if isf {
+            tb(S, C, 72);
+            tb(S, C, 193);
+            tb(S, C, 224);
+            tb(S, C, 1);                 // shl rax, 1
+            tb(S, C, 72);
+            tb(S, C, 193);
+            tb(S, C, 232);
+            tb(S, C, 1);                 // shr rax, 1 — the sign bit is the only bit that moved
+        } else {
+            x_mov(S, C, R_CX, R_AX);
+            tb(S, C, 72);
+            tb(S, C, 193);
+            tb(S, C, 249);
+            tb(S, C, 63);                // sar rcx, 63 — every bit becomes the sign
+            tb(S, C, 72);
+            tb(S, C, 49);
+            tb(S, C, 200);               // xor rax, rcx
+            tb(S, C, 72);
+            tb(S, C, 41);
+            tb(S, C, 200);               // sub rax, rcx
+        }
+        return true;
+    }
+    // `pow(x, y)`: the only builtin here whose answer is not one instruction. x87 computes it —
+    // `y·log2 x`, its fractional part through `f2xm1`, the integer part through `fscale` — in the
+    // twelve bytes of stack the expression borrows below `rsp` and gives back before it returns.
+    // `12 § 8.38` names the one place it can differ from the interpreter: libm's `powf` and the x87
+    // unit disagree in the last bit on some inputs, so a printed `gamma` is a decimal both engines
+    // agree on at two places and may not at seventeen.
+    if byte_at(src, g) == 40 && name_is(src, p, e, "pow") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let lf = operand_is_f64(src, S, S[S_POS]);
+        let d = S[S_DEPTH];
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        let rf = operand_is_f64(src, S, S[S_POS]);
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        if rf {
+            x_movq_x(S, C, 1, R_AX);
+        } else {
+            x_cvt_i2d(S, C, 1, R_AX);
+        }
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        if lf {
+            x_movq_x(S, C, 0, R_AX);
+        } else {
+            x_cvt_i2d(S, C, 0, R_AX);
+        }
+        tb(S, C, 72);
+        tb(S, C, 131);
+        tb(S, C, 236);
+        tb(S, C, 16);                // sub rsp, 16
+        tb(S, C, 242);
+        tb(S, C, 15);
+        tb(S, C, 17);
+        tb(S, C, 12);
+        tb(S, C, 36);                // movsd [rsp], xmm1 — the exponent goes in first
+        tb(S, C, 221);
+        tb(S, C, 4);
+        tb(S, C, 36);                // fld qword [rsp]
+        tb(S, C, 242);
+        tb(S, C, 15);
+        tb(S, C, 17);
+        tb(S, C, 4);
+        tb(S, C, 36);                // movsd [rsp], xmm0 — the base is st0, so yl2x sees it
+        tb(S, C, 221);
+        tb(S, C, 4);
+        tb(S, C, 36);                // fld qword [rsp]
+        tb(S, C, 217);
+        tb(S, C, 241);               // fyl2x
+        tb(S, C, 217);
+        tb(S, C, 192);               // fld st0
+        tb(S, C, 217);
+        tb(S, C, 252);               // frndint
+        tb(S, C, 217);
+        tb(S, C, 201);               // fxch
+        tb(S, C, 216);
+        tb(S, C, 225);               // fsub st0, st1
+        tb(S, C, 217);
+        tb(S, C, 240);               // f2xm1
+        tb(S, C, 217);
+        tb(S, C, 232);               // fld1
+        tb(S, C, 222);
+        tb(S, C, 193);               // faddp st1, st0
+        tb(S, C, 217);
+        tb(S, C, 253);               // fscale
+        tb(S, C, 221);
+        tb(S, C, 217);               // fstp st1
+        tb(S, C, 221);
+        tb(S, C, 28);
+        tb(S, C, 36);                // fstp qword [rsp]
+        tb(S, C, 242);
+        tb(S, C, 15);
+        tb(S, C, 16);
+        tb(S, C, 4);
+        tb(S, C, 36);                // movsd xmm0, [rsp]
+        tb(S, C, 72);
+        tb(S, C, 131);
+        tb(S, C, 196);
+        tb(S, C, 16);                // add rsp, 16
+        x_movq_r(S, C, R_AX, 0);
+        return true;
+    }
+    // `min(a, b)` and `max(a, b)`: `minsd`/`maxsd` when either side is a double, a compare and a
+    // `cmov` when both are integers — `vendor/math` bounds a colour with `min(min(a, b), c)` and
+    // clamps with `max(self.x, self.y)` (`12 § 8.38`).
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "min") || name_is(src, p, e, "max")) {
+        let mx = name_is(src, p, e, "max");
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let lf = operand_is_f64(src, S, S[S_POS]);
+        let d = S[S_DEPTH];
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        let rf = operand_is_f64(src, S, S[S_POS]);
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        S[S_DEPTH] = d;
+        x_mov(S, C, R_CX, R_AX);
+        mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+        if lf || rf {
+            x_mov(S, C, R_DX, R_CX);
+            if mx {
+                f64_bin(S, C, 95, lf, rf);   // maxsd
+            } else {
+                f64_bin(S, C, 93, lf, rf);   // minsd
+            }
+        } else {
+            tb(S, C, 72);
+            tb(S, C, 57);
+            tb(S, C, 208);               // cmp rax, rcx
+            tb(S, C, 72);
+            tb(S, C, 15);
+            if mx {
+                tb(S, C, 76);            // cmovl rax, rcx
+            } else {
+                tb(S, C, 79);            // cmovg rax, rcx
+            }
+            tb(S, C, 193);
+        }
+        return true;
+    }
     // `now_ms()`: the machine's own counter, in milliseconds. `GetTickCount64` takes no argument
     // and needs no buffer, so it is one import and one call, and the two engines' numbers are
     // deliberately different: the gates mask every wall-clock column (`12 § 8.8`).
@@ -6253,7 +6468,19 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     }
     let lbl = fn_find(src, S, p, e);
     if lbl >= 0 {
-        return expr_call(src, S, C, lbl);
+        if !expr_call(src, S, C, lbl) {
+            return false;
+        }
+        // The same continuation for a plain call: `dist(a, b).x` and `Vec3::zero().scale(2.0)`
+        // reach a field or a method of the answer, not of the name (`12 § 8.38`).
+        let rk = fn_ret_kind(S, lbl);
+        if rk >= KIND_STRUCT {
+            let q3 = skipws(src, S[S_POS]);
+            if byte_at(src, q3) == 46 {
+                return expr_member(src, S, C, rk - KIND_STRUCT);
+            }
+        }
+        return true;
     }
     S[S_ERR] = 21;
     false
@@ -6284,7 +6511,21 @@ fn expr_member(src: str, S: [i64], C: [i64], sd: i64) -> bool {
             S[S_ERR] = 64;
             return false;
         }
-        return expr_method(src, S, C, lbl);
+        if !expr_method(src, S, C, lbl) {
+            return false;
+        }
+        // `a.sub(b).length()`: a call that answers a struct is still a struct, so a `.` after it is
+        // a field or a method of the thing it just built. Until v0.56 the postfix loop only knew how
+        // to continue a *name*, and `vendor/math`'s `dist` — one line, `a.sub(b).length()` — was
+        // `check 63`, "that is not a struct" (`12 § 8.38`).
+        let rk = fn_ret_kind(S, lbl);
+        if rk >= KIND_STRUCT {
+            let q3 = skipws(src, S[S_POS]);
+            if byte_at(src, q3) == 46 {
+                return expr_member(src, S, C, rk - KIND_STRUCT);
+            }
+        }
+        return true;
     }
     let j = fld_find(src, S, sd, a, b);
     if j < 0 {
@@ -6744,6 +6985,27 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
         let k = fn_ret_kind(S, lbl);
         if k >= KIND_STRUCT {
             return k;
+        }
+    }
+    // A method call whose receiver is a name: `let w = v.scale(k);`. The answer is what `scale`
+    // declares, and the receiver's slot is what says which struct's `scale` to ask. Without this,
+    // `w` was a number and `w.x` was `check 63` on a program `karat run` prints (`12 § 8.38`).
+    let slot = sym_find(src, S, q, b);
+    if slot >= 0 {
+        let sd2 = sym_sd(S, slot);
+        let dot = skipws(src, b);
+        if sd2 != 0 && byte_at(src, dot) == 46 && byte_at(src, dot + 1) != 46 {
+            let ma = skipws(src, dot + 1);
+            let mb = ident_end(src, ma);
+            if mb > ma && byte_at(src, skipws(src, mb)) == 40 {
+                let mlbl = mt_find(src, S, sd2, ma, mb, 1);
+                if mlbl >= 0 {
+                    let mk = fn_ret_kind(S, mlbl);
+                    if mk >= KIND_STRUCT {
+                        return mk;
+                    }
+                }
+            }
         }
     }
     0
@@ -8599,6 +8861,45 @@ fn skip_block(src: str, S: [i64]) -> bool {
     false
 }
 
+/// Skip `#[…]` and `#![…]`. The bracket is counted rather than searched for: an attribute sits in
+/// front of an item whose own `{` may come later, so `skip_block` here would skip the struct behind
+/// it — which is exactly the bug the first version of this had, one line long (`12 § 8.38`).
+fn skip_attr(src: str, S: [i64]) -> bool {
+    let mut i = S[S_POS];
+    if byte_at(src, i) != 35 {
+        return false;
+    }
+    i += 1;
+    if byte_at(src, i) == 33 {
+        i += 1;
+    }
+    i = skipws(src, i);
+    if byte_at(src, i) != 91 {
+        S[S_ERR] = 60;
+        return false;
+    }
+    let mut depth = 0;
+    loop invariant { i >= S[S_POS] } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            S[S_ERR] = 60;
+            return false;
+        }
+        if c == 91 {
+            depth += 1;
+        }
+        if c == 93 {
+            depth -= 1;
+            if depth == 0 {
+                S[S_POS] = i + 1;
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Past a `;`. `const` and `use` both end there.
 fn skip_semi(src: str, S: [i64]) -> bool {
     let mut i = S[S_POS];
@@ -8679,6 +8980,28 @@ fn scan_method(src: str, S: [i64], sd: i64) -> bool {
     let rs = ret_kind(src, S, S[S_POS]);
     let lbl = fn_new(S, np, rs);
     mt_add(S, sd, q, b, lbl, hs);
+    // `-> T` first, then `req { … }` and `ens { … }`: each of those two has a brace of its own, and
+    // `skip_block` looks for the *first* `{` it can see. Until v0.56 this scan went straight from
+    // the parameter list to `skip_block`, so on a method with a contract it skipped the clause's
+    // brace and the next `}` it met was read as the end of the whole `impl` — every method written
+    // after `Vec3::scale` was missing from the table, and `self.dot(self)` in `length` was
+    // `check 64`, "no such method" (`12 § 8.38`).
+    let q2 = skipws(src, S[S_POS]);
+    if byte_at(src, q2) == 45 && byte_at(src, q2 + 1) == 62 {  // '->'
+        S[S_POS] = q2 + 2;
+        let r2 = skipws(src, S[S_POS]);
+        S[S_POS] = ident_end(src, r2);
+    }
+    loop invariant { S[S_POS] >= 0 } {
+        if kw(src, S, "req") || kw(src, S, "ens") {
+            if !skip_brace(src, S) {
+                S[S_ERR] = 83;
+                return false;
+            }
+            continue;
+        }
+        break;
+    }
     if !skip_block(src, S) {
         return false;
     }
@@ -9136,6 +9459,15 @@ fn main() {
             // `pub` is a visibility word and a unit has one visibility. Skipping the word is the
             // whole lowering; the item behind it is parsed by the next turn of the loop.
             continue;
+        } else if byte_at(src, p) == 35 {
+            // `#![no_std]` and `#[trusted]`: an attribute is a claim the checkers read, and codegen
+            // has nothing to do with any of them. `vendor/math` opens with `#![no_std]`, so before
+            // this line the whole library was `check 80` — "expected fn" — at its seventh byte
+            // (`12 § 8.38`).
+            if !skip_attr(src, S) {
+                fail(S);
+                return;
+            }
         } else if kw(src, S, "struct") {
             if !skip_block(src, S) {
                 fail(S);
