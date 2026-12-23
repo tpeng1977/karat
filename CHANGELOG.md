@@ -1,3 +1,35 @@
+## v0.66 — `karatc` reaches `compute` and `accel`: the table of crates only the `c` backend builds is empty
+
+Gate 13 is **8/8 with nothing left over**: the two accelerator crates were the last rows of its
+`$built` table, both refused for one reason — `karatc` lowered neither `par_run` nor `gpu_run` — and
+both are now compiled by `bootstrap/karatc`, linked once by `gcc -std=c11 -O2`, and run beside
+`karat run`. `compute` prints the same eight lines from both engines **with no mask at all**; `accel`
+prints the same nine, with `device` masked on the row and its reason written there. Four crates stay
+refused by name (`12 § 8.47`).
+
+Three calls and one type did it. `cores()` → `krt_cores()`, `par_run(lo, hi, n, work)` →
+`krt_par_run(lo, hi, n, fx_<file>work)`, `gpu_run(lo, hi, n, work)` → `krt_gpu_run(lo, hi, n, "",
+fx_<file>work)`, `gpu_device()` → `krt_gpu_device()`, and `ty_of` gained `par_run | gpu_run ->
+TY_I64` so the sum prints as the integer it is. The fourth argument of a call is the chain's head
+(`emit_list` prints `nd_b` first and the head last), so `nth_arg(N, head, i)` walks down to element
+`i`, and `emit_fn_ref` writes the callee name the way a direct call does.
+
+**The kernel is the one named deviation.** `gpu_run` hands the runtime an empty program:
+`krt_gpu_run` tries `krt_ocl_start("")`, finds nothing, and falls back to `krt_par_run` — the
+behaviour `12 § 9` already documents for a machine with no device, and the reason `KARAT_OCL_LOG=1`
+exists. The answer is the same number over every core, which is what `accel`'s last line has always
+demanded (`agree    one answer, three engines`). Translating a Karat kernel to OpenCL at token level
+is what `karatc` does not do, and the refusal is deliberate: without a type for a `let` it would
+emit a comparison that compiles and returns a different number — the one failure this project cannot
+recover from. The device path stays in `karat build`.
+
+Gate 13's summary line learned the same lesson: with `$built` empty, `0/0 built by the c backend`
+reads like a check that did not run, so the clause is printed only while the table has a row in it.
+
+Measured: `karatc` writes 13,661 B of C for `compute` (`vendor/math` + main) and 10,319 B for
+`accel`; `check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates / 22 files / 582
+functions / 350 goals; `karatc` is 4,293 lines / 129 functions / 75 goals; `karatc.exe` 411,118 B on
+the C route.
 ## v0.65 — the compiler reaches `raytracer`, and an image learns to spell a brace
 
 Gate 13 is **6/6**: `examples/raytracer` — `vendor/math` plus a 240 × 135 picture — is now compiled by

@@ -53,6 +53,12 @@ $cases = @(
     @{ name = 'physics';  files = @('vendor/math/src/lib.krt','vendor/cli/src/lib.krt','examples/physics/src/main.krt'); args = @() }
     @{ name = 'http-demo'; files = @('vendor/cli/src/lib.krt','examples/http-demo/src/main.krt');   args = @() }
     @{ name = 'raytracer'; files = @('vendor/math/src/lib.krt','examples/raytracer/src/main.krt');   args = @('240','135','3','ppm'); sep = $true; libs = @('-lgdi32','-luser32') }
+    # `compute` and `accel` are the accelerator pair. `par_run` and `cores()` are lowered; `gpu_run`
+    # hands the runtime an empty program, so the runtime's own fallback runs the chunks on every
+    # core — the same answer, and the device line is the one thing the two engines cannot share,
+    # because the evaluator has no device and says so (`12 § 8.47`, `12 § 9`).
+    @{ name = 'compute';  files = @('vendor/math/src/lib.krt','examples/compute/src/main.krt');     args = @() }
+    @{ name = 'accel';    files = @('vendor/math/src/lib.krt','examples/accel/src/main.krt');       args = @(); mask = '(?m)^device\s+.*$' }
 )
 
 # Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
@@ -62,10 +68,17 @@ $cases = @(
 #
 # `args` is what the demo needs to run; `mask` is a pattern for the lines the two engines are
 # allowed to disagree about, and every such entry names why it is allowed.
-$built = @(
-    @{ name = 'compute';   args = @();                  mask = $null;                          why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
-    @{ name = 'accel';     args = @();                  mask = '(?m)^device\s+.*$';            why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
-)
+# Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
+# still measures them, on the engine that does accept them: `karat build` must produce a binary
+# whose stdout is `karat run`'s, line for line. A crate on this list is a promise with a date on
+# it, and its reason says what `karatc` would have to learn (`12 § 8.8`).
+#
+# `args` is what the demo needs to run; `mask` is a pattern for the lines the two engines are
+# allowed to disagree about, and every such entry names why it is allowed.
+#
+# **Empty as of v0.66.** `compute` and `accel` were the last two rows, both waiting on
+# `par_run`/`gpu_run` (`12 § 8.47`); every crate the `c` backend builds, `karatc` now builds too.
+$built = @()
 
 # Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
 # nonzero exit and a diagnostic, and it prints the tool's own first line — which is the only
@@ -120,6 +133,12 @@ foreach ($case in $cases) {
     # including the width of every column, or the difference is a bug and not a timing.
     $mine = [regex]::Replace([IO.File]::ReadAllText($mineOut), '\d+ ms', '<ms>')
     $ran = [regex]::Replace([IO.File]::ReadAllText($ranOut), '\d+ ms', '<ms>')
+    # One line per masked row, and the reason is on the row: the device name is a property of the
+    # machine, and the evaluator has no device — it says `none (interpreter)` (`12 § 8.8`).
+    if ($case.mask) {
+        $mine = [regex]::Replace($mine, $case.mask, '<masked>')
+        $ran = [regex]::Replace($ran, $case.mask, '<masked>')
+    }
     Say ($codeMine -eq $codeRun) "same exit status ($codeMine)"
     Say ($mine -ceq $ran) "same stdout, $(($ran -split "`n").Count) lines"
     if ($mine -cne $ran) {
@@ -140,8 +159,7 @@ foreach ($case in $cases) {
 Write-Host ""
 Write-Host "== the crates the `c` backend builds and karatc does not, yet"
 $builtOk = 0
-foreach ($b in $built) {
-    $name = $b.name
+foreach ($b in $built) {    $name = $b.name
     $crate = Join-Path $root "examples/$name"
     $log = Join-Path $work "$name.build.log"
     & $karat build $crate *> $log
@@ -200,9 +218,10 @@ foreach ($r in $refused) {
 
 Write-Host ""
 if ($bad -eq 0) {
-    Write-Host "subset: $passed/$(($cases).Count) crates compiled by karatc and identical to karat run," `
-        "$builtOk/$(($built).Count) built by the c backend and identical to karat run," `
-        "and $(($refused).Count) refused by name"
+    # The `$built` table is empty as of v0.66, and a summary that says `0/0` reads like a check that
+    # did not run: the clause is printed only while the table has a row in it (`12 § 8.47`).
+    $tail = if (($built).Count -gt 0) { "$builtOk/$(($built).Count) built by the c backend and identical to karat run, and " } else { '' }
+    Write-Host "subset: $passed/$(($cases).Count) crates compiled by karatc and identical to karat run, $tail$(($refused).Count) refused by name"
     exit 0
 }
 Write-Host "subset: $bad failure(s)"

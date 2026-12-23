@@ -2005,3 +2005,28 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   65 files was 57 files plus eight leavings, and the token count moved without a source file moving.
   All three filter `\target\` now and report 58 files / 135,613 tokens / 976 items / 624 functions /
   12,465 statements — the count of the repository, which is what a canonical number is supposed to be.
+## Pass 90 — v0.66: the accelerator pair enters the subset, and one line says what a check did
+
+- **R90-01** `compute` and `accel` were the whole remaining content of gate 13's `$built` table, and
+  the table is the only place in this repository where a crate is measured by an engine that is not
+  the one being improved. An empty table is a better artifact than a short one, but only if the
+  summary says so: `0/0 built by the c backend` reads like a gate that skipped a step. The clause is
+  conditional now, and the gate prints `8/8 crates compiled by karatc and identical to karat run, 4
+  refused by name` — every crate the `c` backend accepts, the compiler written in Karat accepts.
+- **R90-02** The reason `par_run` and `gpu_run` were missing is that they are the one place where the
+  language surface is a *scheduling* claim and not a numeric one, so lowering them badly would not
+  show up as a wrong type. `par_run` lowers to `krt_par_run` and `gpu_run` to `krt_gpu_run` with an
+  empty program; the runtime's own fallback then runs the chunks on every core. The answer is the
+  same integer `accel` demands from all three of its last lines, and `agree` is what says so.
+- **R90-03** Writing a Karat kernel to OpenCL from `karatc` was considered and refused, on the
+  grounds that a token-level translator cannot type a `let` and would therefore emit a comparison
+  that compiles and returns a different number. `12 § 8.47` names the deviation, the crate that
+  would have caught it (`accel`'s `agree` line), and the engine that still does the translation
+  (`karat build`, `12 § 9`). A missing feature with a sentence beside it is a task; a silently
+  approximate one is a defect this project cannot recover from.
+- **R90-04** `gpu_device()` is lowered although nothing in the subset needs a device, because it is
+  the call that makes a binary tell the truth about the machine it is on: a `karatc` build prints
+  `GeForce RTX 3060 Laptop GPU`, and the evaluator prints `none (interpreter)` because it has none.
+  That difference is a property of the engines, not a bug, so gate 13's row carries
+  `mask = '(?m)^device\s+.*$'` and the reason in the row's comment — a masked line has to be named
+  on the row it hides, or the mask is a lie with a regex.

@@ -2101,6 +2101,10 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         {
             return TY_F64;
         }
+        // `par_run` and `gpu_run` answer the sum of their chunk function: one `i64` (`12 § 8.47`).
+        if eq_range(src, s, e, "par_run") || eq_range(src, s, e, "gpu_run") {
+            return TY_I64;
+        }
         if eq_range(src, s, e, "len") || eq_range(src, s, e, "byte_at")
             || eq_range(src, s, e, "now_ms")
             || eq_range(src, s, e, "min") || eq_range(src, s, e, "max")
@@ -2273,6 +2277,53 @@ fn emit_list(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64) {
          print!(", ");
     }
     emit(N, src, T, S, A, nd_a(N, head));
+}
+
+/// The `i`th argument of a chain whose head is the *last* argument: element 0 is the deepest node,
+/// which is the first thing written in the call (`12 § 8.47`).
+fn nth_arg(N: [i64], head: i64, i: i64) -> i64 {
+    let mut n = 0;
+    let mut h = head;
+    while h != 0
+        invariant { 0 <= n }
+        decreases { 262144 - n }
+    {
+        n += 1;
+        h = nd_b(N, h);
+    }
+    let mut j = n - 1 - i;
+    h = head;
+    while j > 0
+        invariant { 0 <= j && j < n }
+        decreases { j }
+    {
+        h = nd_b(N, h);
+        j -= 1;
+    }
+    h
+}
+
+/// The first three arguments of a four-argument call, in source order. The fourth is a function
+/// name and is emitted by `emit_fn_ref`, not by `emit`.
+fn emit_args_first3(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64) {
+    emit(N, src, T, S, A, nd_a(N, nth_arg(N, head, 0)));
+     print!(", ");
+    emit(N, src, T, S, A, nd_a(N, nth_arg(N, head, 1)));
+     print!(", ");
+    emit(N, src, T, S, A, nd_a(N, nth_arg(N, head, 2)));
+}
+/// A function's address, spelled the way a call spells it: `fn_`, the file prefix of the function
+/// that owns it, and its name. `par_run` and `gpu_run` take this as their last argument, which is
+/// why the name is emitted here and not evaluated as a path (`12 § 8.47`).
+fn emit_fn_ref(N: [i64], src: str, T: [i64], S: [i64], a4: i64) {
+    let tok = nd_a(N, a4);
+    let nm = tk_text(src, T, tok);
+     print!("fn_");
+    let fi = fn_index_owned(src, S, nm, -1);
+    if fi >= 0 {
+        print_pfx(S, S[FN + fi * 5 + 4]);
+    }
+     print!("{}", nm);
 }
 
 fn emit_list_k(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64, k: i64) {
@@ -2720,6 +2771,40 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     }
     if eq_range(src, s, e, "cores") {
          print!("krt_cores()");
+        return;
+    }
+    if eq_range(src, s, e, "gpu_device") {
+         print!("krt_gpu_device()");
+        return;
+    }
+    // `par_run(lo, hi, chunks, work)` and `gpu_run(lo, hi, chunks, work)`: three expressions and
+    // one *function name*. The name is not evaluated, it is called — a work item is
+    // `work(chunk_lo, chunk_hi)` and the runtime takes its address (`12 § 9`). `gpu_run` hands the
+    // runtime an empty program, so `krt_ocl_start` refuses and the chunks run on every core by the
+    // runtime's own fallback: `karatc` does not translate a kernel to OpenCL yet, and the device
+    // is reached from `karat build` alone (`12 § 8.47`).
+    if eq_range(src, s, e, "par_run") || eq_range(src, s, e, "gpu_run") {
+        let gpu = eq_range(src, s, e, "gpu_run");
+        // The argument list is a chain read from its head: `emit_list` prints the head last, so
+        // the head *is* the last argument — the one that has to be a name (`12 § 8.47`).
+        let a4 = nd_a(N, head);
+        if a4 == 0 || nd_k(N, a4) != ND_PATH {
+            fail(src, T, S, "the last argument of `par_run` must be the name of a function");
+             print!("0");
+            return;
+        }
+        if gpu {
+             print!("krt_gpu_run(");
+        } else {
+             print!("krt_par_run(");
+        }
+        emit_args_first3(N, src, T, S, A, head);
+         print!(", ");
+        if gpu {
+             print!("\"\", ");
+        }
+        emit_fn_ref(N, src, T, S, a4);
+         print!(")");
         return;
     }
     if eq_range(src, s, e, "rand") {

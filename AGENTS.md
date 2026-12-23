@@ -1303,3 +1303,30 @@ longer join the count (R89-06); `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks
 own file write and the C route (665,487 B of exe); `bootstrap/ladder.ps1` 7/7; `bootstrap/gui.ps1`
 14/14; `tests/bench.ps1` inside every ceiling. `karatc` is 4,208 lines / 126 fn / 73 goals; `karatn` is
 11,018 lines / 259 fn / 128 goals.
+
+## Baseline, re-measured 2026-12-23, v0.66: the accelerator pair enters the subset
+
+`karatc` lowers `par_run`, `gpu_run`, `cores()` and `gpu_device()`, so gate 13's second table —
+crates the `c` backend builds and the compiler in `bootstrap/karatc` does not — is **empty** for the
+first time: **8 of 12 example crates are compiled by `karatc` and print what `karat run` prints**, and
+the other 4 are refused by name. `compute` matches with no mask at all; `accel` matches with its
+`device` line masked on the row, because a binary reports the GPU it found and the evaluator reports
+`none (interpreter)` (`12 § 8.47`). The one named deviation is the kernel itself: `gpu_run` hands the
+runtime an empty program and the runtime's documented fallback runs the chunks on every core, so the
+sum is the same integer `accel` has always demanded from all three of its engines.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 582
+functions / 350 goals**; `diff`/`shape`/`census` **58 files / 136,160 tokens / 979 items / 627
+functions / 12,511 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0
+failures (9 crates inside `karatc`'s subset, 6 refused by name); `tests/native.ps1` 24/24 over
+319,488 B of image; `tests/proofs.ps1` 10 crates / 122 comparisons / 0 failures; `bootstrap/gui.ps1`
+14/14; `tests/bench.ps1` inside every ceiling; `bootstrap/subset.ps1` **8/8 by `karatc`, 0 by `karat
+build`, 4 refused by name** — `karatc` writes 13,661 B of C for `compute` and 10,319 B for `accel`.
+
+`bootstrap/selfhost.ps1` the C fixpoint at **149,493 B** (`stage2.c == stage1.c`, FNV-1a
+`B3B099D52546DF60`), stage 2 343,812 B, 4/4; `bootstrap/karatn.ps1` **119/119** with stage 0 at
+**605,184 B** and the fixpoint at **729,088 B**, identical from the pipe, an argument, the compiler's
+own file write and the C route (665,487 B of exe), and `karatn`-built `karatc` at **278,528 B** of
+image; `bootstrap/ladder.ps1` 7/7 — `karatc` 411,118 B on the C route, the same 149,493 B of C for
+itself from the compiler built without C, and stage 5 writing `karatn`'s 376,588 B of C. `karatc` is
+4,293 lines / 129 fn / 75 goals; `karatn` is 11,018 lines / 259 fn / 128 goals.

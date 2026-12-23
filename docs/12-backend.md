@@ -2657,6 +2657,53 @@ of `a{b}c`, `{7}`, `{}`, `x } y {lit}` and `{{7}}` — the last one showing that
 doubled only when the source doubles it, not when the printer forgets to halve it. Stage 0, stage 1,
 stage 2 and the interpreter print the same six lines.
 
+### 8.47 `par_run` and `gpu_run` are lowered; the kernel is the one thing `karatc` leaves to the runtime
+
+`compute` and `accel` were the last two rows of gate 13's `$built` table — the crates the `c`
+backend built and `karatc` refused — and both were refused by a single name: `par_run`, `gpu_run`.
+The table is empty now, and gate 13 says so: **8/8 crates compiled by `karatc` and identical to
+`karat run`, 0 built by the `c` backend, 4 refused by name.**
+
+Three calls and one type, all in `karatc`:
+
+| source | emitted C |
+|---|---|
+| `cores()` | `krt_cores()` |
+| `par_run(lo, hi, n, work)` | `krt_par_run(lo, hi, n, fx_<file>work)` |
+| `gpu_run(lo, hi, n, work)` | `krt_gpu_run(lo, hi, n, "", fx_<file>work)` |
+| `gpu_device()` | `krt_gpu_device()` |
+
+`ty_of` gained `par_run \| gpu_run -> TY_I64`, because the sum both return is an `i64` and the
+`ty_of` table is what decides how a value is printed and narrowed. The fourth argument of a call is
+the last one, and the last one is the head of the parameter chain (`emit_list` prints `nd_b` first
+and the head last), so `nth_arg(N, head, i)` walks `nd_b` down to element `i` and the callee name is
+`emit_fn_ref` — the same `<file prefix><name>` a direct call writes.
+
+**The one named deviation is the kernel.** `gpu_run` hands `krt_gpu_run` an **empty program**, and
+`krt_runtime.h`'s `krt_gpu_run` calls `krt_ocl_start(src)`, finds nothing to compile, and falls back
+to `krt_par_run` — behaviour that section already documents for a machine with no device, and the
+reason `KARAT_OCL_LOG=1` exists. So a `karatc` binary computes the same sum over every core, and
+`accel`'s last line still reads `agree    one answer, three engines`, because the three answers were
+always required to be one number.
+
+Translating a Karat kernel to OpenCL at token level is what `karatc` does **not** do, and the
+refusal is deliberate: `cgen.rs`'s `opencl_program` works from a parsed body with types in hand, and
+a token-level translator cannot tell a `let`'s type — it would emit `<` where the kernel meant `<`
+on a `float`, compile it, and return a different number. `AGENTS.md` rule 1 and the `00 § Open`
+procedure both say what to do with that: name it, do not approximate it. The device path stays where
+it already works, in `karat build` (`12 § 9`).
+
+`gpu_device()` is lowered for the other direction: it makes a `karatc` binary print the device it
+actually found (`GeForce RTX 3060 Laptop GPU` on this box), which is the truth about the machine
+rather than about the compiler, and the evaluator prints `none (interpreter)` because it has no
+device. That is the one line gate 13 masks, with `mask = '(?m)^device\s+.*$'` on the row and the
+reason in the row's comment — a masked line is a named difference, not a hidden one.
+
+Measured, this delivery: `karatc` writes **13,661 B** of C for `compute` (`vendor/math` + main) and
+**10,319 B** for `accel`; `cc -std=c11 -O2` builds both; both exit 0; `compute`'s stdout is
+`karat run`'s **byte for byte with no mask at all** (`same=True`), and `accel`'s differs in exactly
+the two lines the row allows — `device`, and the three `ms` figures, which the gate has always
+masked for every crate.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
@@ -2672,6 +2719,10 @@ design until a gate runs them on hardware this machine has.
 | `par_run(lo, hi, chunks, work) -> i64` | `work` over the `chunks` pieces of `[lo, hi)`, summed |
 | `gpu_run(lo, hi, chunks, work) -> i64` | the same, as OpenCL work-items, CPU fallback on any failure |
 | `gpu_device() -> str` | the device the loader picked, or `none (…)` |
+
+All four are lowered by `karatc` as well as by `karat build`, with one named difference: `karatc`
+does not translate a kernel to OpenCL, so its `gpu_run` passes an empty program and the runtime's
+fallback runs the chunks on every core — the same sum, a different engine (`12 § 8.47`).
 
 `work` is a **path**, not a value: the language has no first-class functions the device could
 carry, so `par_run(0, n, 512, work)` names a function of this crate, resolved at compile time on
