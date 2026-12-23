@@ -1095,3 +1095,37 @@ a fixture, 134,450 B for its own source).
 **250,368 B** `karatc` as machine code → the same 322,739 B of C out of it. `karatn` is 9,236 lines
 and 243 functions. The two refusals left inside `examples/` are one construct each:
 `accel`/`compute` stop on `str.parse()` and `physics` on `const G: f64 = 1.0;` (`12 § 8.26`).
+
+## Baseline, re-measured 2026-12-23, after a string could say what number it names
+
+`examples/accel` and `examples/compute` take their sizes from the command line, so the first thing
+each does is `arg(1).parse()`; that method is lowered now (`LBL_PARSE`, 154–159: spaces, one `-`,
+digits until a byte that is not one), and the accident it exposed is the interesting half.
+
+`"42".parse()` printed `42` from `karat run` and exited `0xC0000005` from an image, because
+`expr_is_str` — the function that tells `{}` what to print — judged a *piece of text* by the operand
+it starts with, and the piece starts with a string literal. The slot printed an `i64` as an object
+and dereferenced `7`. `rt_is_num` is the same scan `rt_is_str` already does with one name in it, and
+`expr_is_str` asks it first: a method's answer is not its receiver's kind. The accelerator builtins
+(`gpu_run`, `par_run`, `cores`) are refused by name at the call site now, in the same shape as the
+`ui` refusal, instead of `cannot parse near byte 9408 (check 21)` (`12 § 8.39`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 556
+functions, 319 goals; `diff`/`shape`/`census` **60 files / 122,731 tokens / 905 items / 602
+functions / 11,199 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks /
+0 failures (6 crates inside `karatc`'s subset, 9 refused by name); `tests/native.ps1` **24/24** over
+319,488 B of image; `tests/proofs.ps1 -Fuzz 30` **10 crates / 112 comparisons / 0 failures**;
+`tests/bench.ps1` inside every ceiling; `bootstrap/selfhost.ps1` the C fixpoint and 4/4;
+`bootstrap/subset.ps1` 3/3 by `karatc`, 5/5 by `karat build`, 4 refused by name; `bootstrap/gui.ps1`
+14/14.
+
+`bootstrap/karatn.ps1` **97/97** — `examples/parse.krt` is the newest fixture, six numbers whose
+expectation was taken from `karat run` first — with stage 0 at **528,384 B** (245 fn) and the
+fixpoint at **634,368 B**, identical from the pipe, from an argument, from the compiler's own file
+write and from the C route.
+
+`bootstrap/ladder.ps1` **7/7** — one `cc -O2`, no Rust after stage 0: `karatc` writes **328,795 B**
+of C for `karatn`, `cc` builds it, that compiler writes the same 634,368-byte image as the native
+one, and `karatc` as machine code (**250,880 B**) writes the same C out of it. What is left inside
+`examples/` is `physics` on `const G: f64 = 1.0;` (`12 § 8.26`), `http-demo` on a `.` past a call,
+and the two service crates on their item shapes — each named in `12 § 8.38`–`§ 8.39` and in Pass 81.

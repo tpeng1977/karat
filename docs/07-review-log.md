@@ -1777,3 +1777,29 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   yet (`check 93`, `12 § 8.26`). Both are one construct each, and both are named refusals rather than
   wrong answers, which is the only property this backend has ever promised: the same program prints
   the same bytes, or one engine says in one line why it will not run.
+
+## Pass 81 — v0.57, the number a string names (`12 § 8.39`)
+
+- **R81-01** `vendor/math` compiling (pass 80) left `examples/accel` and `examples/compute` one
+  construct short, and it was the second line of each: `arg(1).parse()`. The routine is unremarkable —
+  spaces, one `-`, digits, stop — and it is written twice over in this repository already, once in the
+  interpreter's `parse::<i64>` and once in `karatc`'s front end.
+- **R81-02** The bug it exposed is R79-03's species one level up, and it took a crash rather than a
+  wrong number to see it. `expr_is_str` answers `{}` what to print; it scans a *piece* of text for the
+  methods that answer a string and, failing that, asks the operand. `"42".parse()` begins with a
+  string literal, so the operand answered "string" and the slot printed an `i64` as an object — the
+  image dereferenced `7` and exited `0xC0000005` where the interpreter printed `42`. A method's
+  answer is not its receiver's kind; `rt_is_num` is the one name that has to be asked first.
+- **R81-03** A crash and a wrong number are different failures with the same cause. The wrong number
+  would have been caught by a byte comparison in the gate; the crash was caught by running the
+  fixture once, by hand, before registering it. The order matters: the expectation was taken from
+  `karat run` first (the six lines of `parse.krt`), and only then was the image allowed to be run.
+- **R81-04** Two refusals became sentences. `accel` and `compute` cannot be compiled by this file at
+  all — `gpu_run` needs a thread pool, `par_run` a thread pool, `cores()` a kernel — so the honest
+  outcome is a refusal that names them, at the call site, in the same shape as the `ui` refusal. The
+  offset `cannot parse near byte 9408 (check 21)` read like a parser bug in a program that has none.
+- **R81-05** What is left inside `examples/`: `physics` on `const G: f64 = 1.0;` — a float constant,
+  which needs a third word in a two-word table (`12 § 8.26`) and is the next delivery; `http-demo` on
+  a `.` after a call that answers a struct from a *method* chain; and the two service crates whose
+  item shapes (`net`/`os` declarations) are outside the item grammar this file accepts. Each is named
+  here so that the next pass starts from a list rather than from a probe.

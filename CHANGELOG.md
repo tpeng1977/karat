@@ -1,3 +1,25 @@
+## v0.57 — `str.parse()`, and the printer that called a number a string
+
+`examples/accel` and `examples/compute` take their sizes from the command line, so the first thing
+each does is `arg(1).parse()` — and that method was the wall behind `vendor/math`. It is lowered now,
+and the accident it exposed is worth more than the method: `"42".parse()` printed one Unicode
+character from `karat run` and died with `0xC0000005` from an image, because the *piece* begins with
+a string literal and `expr_is_str` believed the literal.
+
+- `LBL_PARSE` (labels 154–159): leading spaces, one optional `-`, then digits until a byte that is
+  not one. That is `str::trim().parse::<i64>()` for every argument this compiler is handed;
+  `parse(10)` (a radix) and a `0x` prefix are refused by name rather than guessed.
+- `rt_is_num` is the same scan `rt_is_str` already does, with one name in it, and `expr_is_str` asks
+  it first: a method's answer is not its receiver's kind. Without it the slot printed an `i64` as an
+  object — `[7 + 8]` — and the image died on the first `println!` of a program the interpreter ran.
+- The accelerator builtins (`gpu_run`, `par_run`, `cores`) are refused **by name** at the call site,
+  like `ui`: `karatn: the accelerator builtins are not in this compiler's subset`. `accel` and
+  `compute` used to stop at `cannot parse near byte 9408 (check 21)`, which names nothing.
+- `bootstrap/karatn/examples/parse.krt` pins it — a literal, a `let`, a sign, spaces on both sides, a
+  division of the answer, and `.to_string().parse()` — with the expectation taken from `karat run`
+  first. `bootstrap/karatn.ps1` reports **97/97** (94 before), the fixpoint is **634,368 B**, and
+  `karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates.
+
 ## v0.56 — `vendor/math` compiles: an attribute, a contract, a chained call, five float builtins
 
 The library every example imports — `Vec3`, `Ray`, `Rng`, `clamp`, `gamma` — is inside the direct

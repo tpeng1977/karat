@@ -2357,6 +2357,37 @@ examples/index/src/main.krt out.exe` compiles a two-file unit and prints `index`
 attribute, the clause, `self.dot(self)`, `dist(a, b)`, all five builtins — and the gate reports
 **94/94**.
 
+### 8.39 `str.parse()`: the number a string names, and two refusals beside it
+
+`examples/accel` and `examples/compute` take their sizes from the command line, and the second thing
+each of them does is `arg(1).parse()` — so `vendor/math` compiling was not enough to reach either.
+`str.parse()` is a runtime routine now (`LBL_PARSE`, 154–159): leading spaces, one optional `-`, then
+digits until a byte that is not one, and the answer is the `i64` in `rax`. That is
+`str::trim().parse::<i64>()` for the arguments this compiler is given. `parse(10)` — a radix — and a
+`0x` prefix are refused by name, because a radix argument changes the answer and a guessed one is the
+class of bug this file exists to avoid.
+
+The interesting half is not the routine. `"42".parse()` is a **number in a piece of text that begins
+with a string literal**, and `expr_is_str` — the function that tells `{}` what to print — answered
+"string" from the literal and stopped. The slot then printed an `i64` as if it were an object: the
+image reached `[7 + 8]` and died with status `0xC0000005` on the first `println!`, while the *same
+program* printed `42` from `karat run`. `rt_is_num` is the same scan as `rt_is_str` with one name in
+it, and `expr_is_str` asks it first: `.parse()` answers a number whatever it was asked of, and a
+receiver's kind says nothing about the answer. One line of code, two paragraphs of doc, because the
+failure mode — a printed `i64` treated as a pointer, exit code not 0xE100 — is the one that looks
+like a compiler bug instead of a type bug.
+
+`examples/accel` and `examples/compute` do not compile, and they no longer stop with
+`cannot parse near byte 9408 (check 21)`. The accelerator builtins — `gpu_run`, `par_run`, `cores`
+— need a thread pool and an OpenCL loader, neither of which is in an image this file writes, and the
+refusal is one sentence at the call site, next to the `ui` refusal and for the same reason: a refusal
+that names the thing it refuses is worth more than a byte offset (`12 § 9`).
+
+`bootstrap/karatn/examples/parse.krt` pins it: a literal, a `let`, a sign, spaces on both sides, a
+division of the answer and `.to_string().parse()` — six numbers that `karat run` prints first — and
+the gate reports **95/95**. What is left inside `examples/` is `physics` on `const G: f64 = 1.0;`
+(`12 § 8.26`), `http-demo` on a `.` past a call and the two service crates on their item shapes.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

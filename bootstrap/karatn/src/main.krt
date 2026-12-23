@@ -220,6 +220,12 @@ const LBL_PAD_DONE = 118;
 const LBL_B2S = 119;      // `bool.to_string()`: the word, as a string object
 const LBL_B2S_FALSE = 120;
 const LBL_B2S_DONE = 121;
+const LBL_PARSE = 154;    // `str.parse()`: the integer a string names
+const LBL_PARSE_SKIP = 155;
+const LBL_PARSE_SIGN = 156;
+const LBL_PARSE_LOOP = 157;
+const LBL_PARSE_DONE = 158;
+const LBL_PARSE_OUT = 159;
 const LBL_JOIN = 122;     // `[str].join(sep)`: every element with the separator between them
 const LBL_JOIN_LEN = 123;
 const LBL_JOIN_LNEXT = 124;
@@ -2783,6 +2789,107 @@ fn emit_rep(S: [i64], C: [i64]) {
     x_leave(S, C);
 }
 
+/// `(rax = a string)` → the integer it names: spaces, an optional `-`, then digits, and the first
+/// byte that is not one ends the scan — `str::trim().parse::<i64>()` for the arguments this compiler
+/// is handed. A radix argument and a `0x` prefix are refused by name (`12 § 8.39`).
+fn emit_parse(S: [i64], C: [i64]) {
+    mark(S, LBL_PARSE);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_AX);          // the string
+    x_store0(S, C, 16);              // i — the byte being read
+    x_store0(S, C, 24);              // the value so far
+    x_store0(S, C, 32);              // 1 once a `-` has been seen
+    x_load(S, C, R_CX, 8);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 9);                     // mov rcx, [rcx] — how long the string is
+    x_store(S, C, 40, R_CX);
+    mark(S, LBL_PARSE_SKIP);
+    x_load(S, C, R_AX, 16);
+    x_load(S, C, R_CX, 40);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PARSE_SIGN);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 16);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);       // the byte
+    x_cmp8(S, C, R_AX, 32);
+    x_jcc(S, C, CC_NE, LBL_PARSE_SIGN);
+    x_load(S, C, R_AX, 16);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 16, R_AX);
+    x_jmp(S, C, LBL_PARSE_SKIP);
+    mark(S, LBL_PARSE_SIGN);
+    x_load(S, C, R_AX, 16);
+    x_load(S, C, R_CX, 40);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PARSE_DONE);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 16);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_cmp8(S, C, R_AX, 45);          // '-'
+    x_jcc(S, C, CC_NE, LBL_PARSE_LOOP);
+    x_store_i(S, C, 32, 1);
+    x_load(S, C, R_AX, 16);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 16, R_AX);
+    mark(S, LBL_PARSE_LOOP);
+    x_load(S, C, R_AX, 16);
+    x_load(S, C, R_CX, 40);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PARSE_DONE);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 16);
+    x_add(S, C, R_CX, R_DX);
+    x_movzx(S, C, R_AX, R_CX);
+    x_cmp8(S, C, R_AX, 48);          // below '0': the number ends
+    x_jcc(S, C, CC_B, LBL_PARSE_DONE);
+    x_cmp8(S, C, R_AX, 57);          // above '9': the number ends
+    x_jcc(S, C, CC_A, LBL_PARSE_DONE);
+    x_load(S, C, R_CX, 24);
+    tb(S, C, 72);
+    tb(S, C, 107);
+    tb(S, C, 201);
+    tb(S, C, 10);                    // imul rcx, rcx, 10
+    x_load(S, C, R_DX, 16);
+    x_load(S, C, R_AX, 8);
+    x_add8(S, C, R_AX, 8);
+    x_add(S, C, R_AX, R_DX);
+    x_movzx(S, C, R_DX, R_AX);       // the digit
+    x_add8(S, C, R_DX, 208);         // - 48, as one byte
+    x_add(S, C, R_CX, R_DX);
+    x_store(S, C, 24, R_CX);
+    x_load(S, C, R_AX, 16);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 16, R_AX);
+    x_jmp(S, C, LBL_PARSE_LOOP);
+    mark(S, LBL_PARSE_DONE);
+    x_load(S, C, R_AX, 24);
+    x_load(S, C, R_CX, 32);
+    x_test(S, C, R_CX, R_CX);
+    x_jcc(S, C, CC_E, LBL_PARSE_OUT);
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 216);                   // neg rax
+    mark(S, LBL_PARSE_OUT);
+    x_leave(S, C);
+}
+
 /// `(rcx = array of string objects, rdx = separator object)` → one string object: the elements in
 /// order with the separator between them. Two passes, because the buffer is one allocation and its
 /// length word has to be written before any byte is copied — the same reason an array literal
@@ -5032,7 +5139,43 @@ fn rt_is_str(src: str, from: i64) -> bool {
     false
 }
 
+/// Does this piece ask a string for its number? .parse() answers an i64, and the receiver's kind
+/// says nothing about the answer — "42".parse() is a number in a piece that starts with a string
+/// literal, which is exactly the shape that printed a Unicode character before this existed.
+fn rt_is_num(src: str, from: i64) -> bool {
+    let mut i = from;
+    let mut depth = 0;
+    loop invariant { i >= from } {
+        let c = byte_at(src, i);
+        if c == 0 || c == 59 || c == 123 || c == 125 {
+            return false;
+        }
+        if c == 40 || c == 91 {
+            depth += 1;
+        } else if c == 41 || c == 93 {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        } else if c == 44 && depth == 0 {
+            return false;
+        } else if c == 46 && depth == 0 {
+            let a = i + 1;
+            let b = ident_end(src, a);
+            if byte_at(src, skipws(src, b)) == 40 {
+                if name_is(src, a, b, "parse") {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
 fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
+    if rt_is_num(src, p) {
+        return false;                // `.parse()` answers a number, whatever it was asked of
+    }
     if rt_is_str(src, p) {
         return true;
     }
@@ -5594,7 +5737,16 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         call_l(S, C, LBL_I2S);
         return true;
     }
-    if name_is(src, a, b, "repeat") && kind == KIND_STR {
+    if name_is(src, a, b, "parse") && kind == KIND_STR {
+        let e = skipws(src, g + 1);
+        if byte_at(src, e) != 41 {
+            return false;                // `parse(10)` names a radix, and a radix is not lowered
+        }
+        S[S_POS] = e + 1;
+        x_mov(S, C, R_CX, R_AX);
+        call_l(S, C, LBL_PARSE);
+        return true;
+    }    if name_is(src, a, b, "repeat") && kind == KIND_STR {
         return rt_arg_call(src, S, C, LBL_REP);
     }
     if name_is(src, a, b, "to_fixed") {
@@ -6481,6 +6633,13 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
             }
         }
         return true;
+    }
+    // The accelerator builtins (12 § 9) are the one family this compiler has no lowering for at
+    // all: they need a thread pool and an OpenCL loader, and neither is in an image this file writes.
+    // One sentence beats "cannot parse near byte 9408 (check 21)", which names nothing.
+    if name_is(src, p, e, "gpu_run") || name_is(src, p, e, "par_run") || name_is(src, p, e, "cores") {
+        eprintln!("karatn: the accelerator builtins are not in this compiler's subset (docs/12 § 8.39)");
+        exit(65);
     }
     S[S_ERR] = 21;
     false
@@ -9403,6 +9562,7 @@ fn main() {
     emit_join(S, C);
     emit_pad(S, C);
     emit_b2s(S, C);
+    emit_parse(S, C);
     emit_astr(S, C);
     emit_anum(S, C);
     emit_bytes(S, C);

@@ -1,0 +1,13 @@
+// `str.parse()`: a literal, a `let`, a sign, spaces on both sides, and the first byte that is not a
+// digit ending the scan (`12 § 8.39`).
+
+fn main() {
+    let a = "42".parse();
+    let b = "  -7 ".parse();
+    let c = "1234".parse();
+    println!("{} {} {}", a, b, c);
+    println!("{}", a + b);
+    println!("{}", c / 2);
+    let s = "900".to_string();
+    println!("{}", s.parse() + 1);
+}
