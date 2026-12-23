@@ -97,7 +97,7 @@ const TY_ARR: i64 = 2000;
 // promise the checker keeps, not something the backend has to say. It sits above `TY_ARR`
 // so that every `>= TY_STRUCT` test keeps meaning "an aggregate of known layout", and
 // `ty_c` asks about it first (`12 § 8.14`).
-const TY_REF: i64 = 3000;
+const TY_REF: i64 = 100000;
 
 // state slots
 const S_LINE: i64 = 1;
@@ -644,7 +644,10 @@ fn ty_c(src: str, S: [i64], ty: i64) {
         // already a `krt_canvas*`, so `&mut Canvas` is the same pointer and not one more
         // (`12 § 8.23`).
         ty_c(src, S, ty - TY_REF);
-        if ty - TY_REF != TY_CANVAS && ty - TY_REF != TY_APP {
+        // `&[T]` and `&mut [T]` are the array itself: `12 § 4.3` says the buffer is shared
+        // between caller and callee, and the C `krt_arr` is `{ p, n, c }`, so one word of
+        // pointer to it buys nothing and `(&a).n` would be a field of a pointer.
+        if ty - TY_REF < TY_ARR && ty - TY_REF != TY_CANVAS && ty - TY_REF != TY_APP {
              print!("*");
         }
     } else if ty == TY_I64 || ty == TY_EXIT {         print!("int64_t");
@@ -1132,6 +1135,11 @@ fn print_params(src: str, T: [i64], S: [i64], owner: i64, decl: i64) {
     // few — the `0` that used to be there was the argument-list bug cancelling out (`12 § 8.24`).
     if owner >= 0 && takes_self(src, T, S) {
          print!("struct S_");
+        // The receiver's tag carries the file prefix of the struct's own declaration, exactly
+        // as `ty_c` writes it: a struct declared in a non-root file is `struct S_f0_Vec3`, and
+        // a receiver spelled `struct S_Vec3*` names a different, undefined tag that gcc
+        // refuses — which is how `examples/physics` failed to compile at all (`12 § 8.13`).
+        print_pfx(S, S[SF + owner * 4 + 3]);
          print!("{}", substr(src, S[SF + owner * 4], S[SF + owner * 4 + 1]));
          print!("* self");
         first = false;
@@ -1824,7 +1832,10 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
     if k == ND_PATH {
         let t = nd_a(N, n);
         if eq_range(src, tk_s(T, t), tk_e(T, t), "self") {
-            return TY_STRUCT + S[S_IMPL];
+            // `self` is `&Self`, the type of the `impl` it is written in — not the value it
+            // points at. A value here made every `self.m(..)` a struct where the C prototype
+            // wants a pointer, and `self.dot(self)` could not compile (`12 § 8.44`).
+            return TY_REF + TY_STRUCT + S[S_IMPL];
         }
         let nm = tk_text(src, T, t);
         let ty = lookup(src, S, nm);
@@ -1849,8 +1860,8 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         if own == TY_RECT {
             return TY_I64;
         }
-        if is_struct(st) {
-            let fi = field_index(src, S, st, tk_text(src, T, ft));
+        if is_struct(own) {
+            let fi = field_index(src, S, own, tk_text(src, T, ft));
             if fi >= 0 {
                 return S[FD + fi * 4 + 2];
             }
@@ -1937,6 +1948,11 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
         if eq_range(src, ms, me, "contains") || eq_range(src, ms, me, "starts_with") {
             return TY_BOOL;
         }
+        // `s.split(sep)` is a `[str]`: the runtime builds it with `krt_str_split`, and the
+        // request parser is written over its two halves (`12 § 8.44`).
+        if eq_range(src, ms, me, "split") {
+            return TY_ARR + TY_STR;
+        }
         if eq_range(src, ms, me, "abs") {
             return rt;
         }
@@ -1976,6 +1992,13 @@ fn ty_of(N: [i64], src: str, T: [i64], S: [i64], n: i64) -> i64 {
             || eq_range(src, s, e, "abs") || eq_range(src, s, e, "cores")
             || eq_range(src, s, e, "rand")
         {
+            // `abs`, `min` and `max` are the three that keep the type of their argument: on a
+            // double they are `fabs` and a conditional operator, and typing them `int64_t` made
+            // `abs(dE) / abs(e0)` an integer division that printed 0 for 1.46e-13 (`12 § 8.44`).
+            let a0 = nd_a(N, nd_b(N, n));
+            if nd_b(N, n) != 0 && ty_of(N, src, T, S, a0) == TY_F64 {
+                return TY_F64;
+            }
             return TY_I64;
         }
         // `arg(i)` is a `str` — `krt_arg` returns `krt_str`, and `len(arg(0))` is how a program
@@ -2177,6 +2200,14 @@ fn count_list(N: [i64], head: i64) -> i64 {
     n
 }
 
+/// Whether a node names a place a C `&` can be taken of: a variable, a field of one, or an
+/// element of one. Everything else — a literal, an arithmetic result, the value a call returns —
+/// is a temporary, and a method on it needs a compound literal to acquire an address (`12 § 8.44`).
+fn is_place(N: [i64], n: i64) -> bool {
+    let k = nd_k(N, n);
+    k == ND_PATH || k == ND_FIELD || k == ND_INDEX
+}
+
 fn emit_lvalue(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     let k = nd_k(N, n);
     if k == ND_PATH {
@@ -2184,7 +2215,10 @@ fn emit_lvalue(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         let s = tk_s(T, t);
         let e = tk_e(T, t);
         if eq_range(src, s, e, "self") {
-             print!("(*self)");
+            // `self` is `&Self`, and the C receiver is `struct S_x* self`: the pointer itself,
+            // not the value it points at. A field goes through `self->f` (below), and a method
+            // through the `by_ref` branch of `emit_method` (`12 § 8.44`).
+             print!("self");
         } else {
             if const_index(src, S, substr(src, s, e)) >= 0 {
                  print!("C_");
@@ -2273,7 +2307,18 @@ fn emit(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         let op = nd_a(N, n);
          print!("(");
          print!("{}", substr(src, tk_s(T, op), tk_e(T, op)));
-        emit(N, src, T, S, A, nd_b(N, n));
+        // `&expr` where `expr` has no address — `&n.scale(k)`, `&v.add(w)` — is the address of
+        // a temporary, which C refuses. The value is materialised in a compound literal of its
+        // own type first, so the reference is to a real object with the same bytes (`12 § 8.44`).
+        if eq_range(src, tk_s(T, op), tk_e(T, op), "&") && !is_place(N, nd_b(N, n)) {
+             print!("(");
+            ty_c(src, S, ty_of(N, src, T, S, nd_b(N, n)));
+             print!("[1]){{");
+            emit(N, src, T, S, A, nd_b(N, n));
+             print!("}}[0]");
+        } else {
+            emit(N, src, T, S, A, nd_b(N, n));
+        }
          print!(")");
     } else if k == ND_CAST {
         // `as f64` is the one cast whose result is not an `int64_t`: `sum as f64 / count as
@@ -2464,17 +2509,40 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     if eq_range(src, s, e, "min") || eq_range(src, s, e, "max") {
-        if eq_range(src, s, e, "min") {
-             print!("krt_min(");
-        } else {
-             print!("krt_max(");
+        // `min` and `max` are expressions in this backend too — the conditional operator, not a
+        // runtime call: `cgen.rs` writes the same shape, and a call to a `krt_max` that the
+        // runtime header does not define is a C the linker refuses (`12 § 8.44`).
+        let one = nd_b(N, head);
+        if one == 0 || nd_b(N, one) != 0 {
+            fail(src, T, S, "`min`/`max` takes two arguments in this backend");
+            print!("0");
+            return;
         }
-        emit_list(N, src, T, S, A, head);
-         print!(")");
+        let a0 = nd_a(N, one);
+        let a1 = nd_a(N, head);
+         print!("(((");
+        emit(N, src, T, S, A, a0);
+        if eq_range(src, s, e, "min") {
+             print!(") < (");
+        } else {
+             print!(") > (");
+        }
+        emit(N, src, T, S, A, a1);
+         print!(")) ? (");
+        emit(N, src, T, S, A, a0);
+         print!(") : (");
+        emit(N, src, T, S, A, a1);
+         print!("))");
         return;
     }
     if eq_range(src, s, e, "abs") {
-         print!("krt_abs(");
+        // `abs` on a double is `fabs`: `krt_abs` is an `int64_t` function, so `abs(dE)` on a
+        // drift of 1.46e-13 returned 0 and the orbit printed a perfect integrator (`12 § 8.44`).
+        if ty_of(N, src, T, S, nd_a(N, head)) == TY_F64 {
+             print!("fabs(");
+        } else {
+             print!("krt_abs(");
+        }
         emit_list(N, src, T, S, A, head);
          print!(")");
         return;
@@ -2585,8 +2653,14 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     if krt_builtin_p(src, T, t) {
-         print!("krt_");
-         print!("{}", substr(src, s, e));
+        // `pow` is the one name in the list that is not a `krt_` function: it is libm's, and
+        // the runtime header already includes <math.h> for `sqrt` and `fabs` (`12 § 8.10`).
+        if eq_range(src, s, e, "pow") {
+             print!("pow");
+        } else {
+             print!("krt_");
+             print!("{}", substr(src, s, e));
+        }
     } else {
         // The prefix belongs to the function's file, not to the caller's: a call in the root
         // reaches a `fn_pad_left` written in a dependency (`12 § 8.13`).
@@ -2730,6 +2804,25 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
     }
     let s = tk_s(T, m);
     let e = tk_e(T, m);
+    if rt >= TY_ARR && eq_range(src, s, e, "push") {
+        // `out.push(v)` appends one element to a growable array (`12 § 4.3`). The runtime's
+        // `krt_arr_push` takes the element by address and its width, so the value is written
+        // into a one-element compound literal of its own C type and that address is handed
+        // over — the same shape `cgen.rs` writes as a statement block with a temp (`12 § 8.44`).
+        // The width comes from the *pushed value*, not from the array: `let mut out = [];`
+        // has no element type of its own until something is pushed into it.
+        let et = ty_of(N, src, T, S, nd_a(N, args));
+         print!("krt_arr_push(&(");
+        emit(N, src, T, S, A, recv);
+         print!("), (const void*)&((");
+        ty_c(src, S, et);
+         print!("[1]){{");
+        emit_list(N, src, T, S, A, args);
+         print!("}}[0]), (int64_t)sizeof(");
+        ty_c(src, S, et);
+         print!("))");
+        return;
+    }
     if is_struct(rt) {
          print!("m_S_");
         let k = rt - TY_STRUCT;
@@ -2742,10 +2835,20 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
              print!("(");
             emit(N, src, T, S, A, recv);
              print!(")");
-        } else {
+        } else if is_place(N, recv) {
              print!("(&(");
             emit(N, src, T, S, A, recv);
              print!("))");
+        } else {
+            // A method on a value the source did not name — `v.neg().length()`, or a value a
+            // call returned — has no address in C, and `&(call(..))` is not an lvalue. The value
+            // is written into a compound literal of its own type and that lvalue is passed:
+            // the same struct, the same bytes, one temporary (`12 § 8.44`).
+             print!("(&(");
+            ty_c(src, S, rt);
+             print!("[1]){{");
+            emit(N, src, T, S, A, recv);
+             print!("}}[0])");
         }
         if args != 0 {
              print!(", ");
@@ -2857,7 +2960,19 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     if eq_range(src, s, e, "contains") {
-         print!("krt_contains(");
+        // `s.contains(t)` is `strstr`, inlined the way `cgen.rs` inlines it: there is no
+        // `krt_contains` in the runtime header, and a call to one is C the linker refuses.
+         print!("(strstr(");
+        emit(N, src, T, S, A, recv);
+         print!(", ");
+        emit_list(N, src, T, S, A, args);
+         print!(") != 0)");
+        return;
+    }
+    if eq_range(src, s, e, "split") {
+        // `s.split(sep)` over a `str`: the runtime returns a `krt_arr` of `krt_str`, which is
+        // the shape `parts[0]` already indexes (`12 § 8.44`).
+         print!("krt_str_split(");
         emit(N, src, T, S, A, recv);
          print!(", ");
         emit_list(N, src, T, S, A, args);
@@ -2865,11 +2980,15 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     if eq_range(src, s, e, "starts_with") {
-         print!("krt_starts_with(");
+        // `s.starts_with(t)` is a prefix compare of `t`'s length, the same inline `cgen.rs`
+        // writes — `krt_starts_with` does not exist in the runtime (`12 § 8.44`).
+         print!("(strncmp(");
         emit(N, src, T, S, A, recv);
          print!(", ");
         emit_list(N, src, T, S, A, args);
-         print!(")");
+         print!(", strlen(");
+        emit_list(N, src, T, S, A, args);
+         print!(")) == 0)");
         return;
     }
     if eq_range(src, s, e, "to_upper") || eq_range(src, s, e, "to_lower") {
@@ -2883,7 +3002,12 @@ fn emit_method(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
         return;
     }
     if eq_range(src, s, e, "abs") {
-         print!("krt_abs(");
+        // The method form is the same decision as the free one: a `f64` receiver is `fabs`.
+        if rt == TY_F64 {
+             print!("fabs(");
+        } else {
+             print!("krt_abs(");
+        }
         emit(N, src, T, S, A, recv);
          print!(")");
         return;

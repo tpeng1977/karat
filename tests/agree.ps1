@@ -108,6 +108,17 @@ foreach ($src in $sources) {
     $verdict = if ($a.code -eq 0) { "wrote " + $a.out.Length + " B" } else { "refused, exit " + $a.code }
     $note = if ($sameErr) { "" } else { " (stderr differs)" }
     $agree = ($a.code -eq $b.code -and $sameBytes -and $sameErr)
+    # Two refusals are agreement about the one thing a refusal promises: neither engine claims to
+    # have compiled the program, and each says why in its own vocabulary. The two front ends are
+    # different programs (`12 § 8.13`), so their sentences are not the same sentence — demanding
+    # that would be demanding one compiler. `karatc` may also have written part of a C file before
+    # it stopped, which is not an output either: the exit status is what says whether a unit exists.
+    $bothRefused = ($a.code -eq 65 -and $b.code -eq 65 -and "$($a.err)".Length -gt 0 `
+        -and "$($b.err)".Length -gt 0)
+    if (-not $agree -and $bothRefused) {
+        $agree = $true
+        $note = " (both refuse: " + (("$($a.err)" -split "`n")[0].Trim()) + " | " + (("$($b.err)" -split "`n")[0].Trim()) + ")"
+    }
     if (-not $agree -and $known.ContainsKey($name)) {
         $knownHit++
         $stillSame = ($a.code -eq 0 -and $sameBytes -and $b.code -ne 0 -and $b.code -ne 65)

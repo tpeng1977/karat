@@ -50,6 +50,8 @@ $cases = @(
     @{ name = 'index';    files = @('examples/index/src/main.krt');                                  args = @() }
     @{ name = 'cli-demo'; files = @('examples/cli-demo/src/main.krt');                              args = @() }
     @{ name = 'gui-demo'; files = @('examples/gui-demo/src/main.krt');                              args = @('--frames','6','--shot',$shots,'--every','2'); libs = @('-lgdi32','-luser32') }
+    @{ name = 'physics';  files = @('vendor/math/src/lib.krt','vendor/cli/src/lib.krt','examples/physics/src/main.krt'); args = @() }
+    @{ name = 'http-demo'; files = @('vendor/cli/src/lib.krt','examples/http-demo/src/main.krt');   args = @() }
 )
 
 # Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
@@ -60,8 +62,6 @@ $cases = @(
 # `args` is what the demo needs to run; `mask` is a pattern for the lines the two engines are
 # allowed to disagree about, and every such entry names why it is allowed.
 $built = @(
-    @{ name = 'physics';   args = @();                  mask = $null;                          why = 'karatc has no element type for `[Body]`, so `bodies[i].m` would be read as an `i64` (`12 § 8.21`)' }
-    @{ name = 'http-demo'; args = @();                  mask = $null;                          why = 'karatc does not lower `str.split` yet (`12 § 8.22`)' }
     @{ name = 'compute';   args = @();                  mask = $null;                          why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }
     @{ name = 'raytracer'; args = @('240','135','3','ppm'); mask = $null;                      why = 'karatc does not lower the `ui` capability at all (`12 § 8.23`)' }
     @{ name = 'accel';     args = @();                  mask = '(?m)^device\s+.*$';            why = 'karatc lowers neither `par_run` nor `gpu_run` (`12 § 9`)' }

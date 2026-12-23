@@ -2539,6 +2539,57 @@ no C compiler anywhere in its own build, then handed the largest source in the r
 156 s against stage 0's two, because `karatc` writes the checked arithmetic and the `krt_at` calls
 that `karatn` proves away: the same source, a slower compiler, the same bytes (`12 § 8.43`, Pass 87).
 
+### 8.44 `karatc` reaches `physics` and `http-demo`: `push`, a receiver's tag, and `&` of a temporary
+
+Gate 13 was 3/3 until this delivery and its `$built` table carried the reason: "karatc has no element
+type for `[Body]` … karatc does not lower `str.split` yet". Both rows are gone; the table is **5/5**
+(`index`, `cli-demo`, `gui-demo`, `physics`, `http-demo`), each compiled by the compiler in
+`bootstrap/karatc`, linked once by `cc`, and printing what `karat run` prints — 20 lines for the
+three-body orbit including `max |dE/E| 1.46e-13`, 33 for the request table.
+
+The first bug was not a missing feature but a collision in the type encoding. `[Body]` is
+`TY_ARR + TY_STRUCT + sd` = 3000 + *id*, and `TY_REF` was **3000**, so an array of structs tested as
+a reference: `positions(bodies: [Body])` was declared `krt_str* bodies` and `(bodies).n` was a field
+of a pointer. `TY_REF` is 100000 now, above every type that is built by addition, and `&[T]` is
+printed as the array itself — one word of pointer to a `{ p, n, c }` buys nothing.
+
+Then the four lowerings `physics` and `http-demo` needed, none of them new obligations:
+
+- **`push`** — `krt_arr_push(&lv, &elem, esz)` was already in the runtime; the emitter is what was
+  missing. The element's width comes from the *pushed value*, not from the array, because
+  `let mut out = [];` has no element type until something is pushed into it; `nd_a(N, args)` is the
+  first argument, and typing the list node instead of its head is how the first attempt produced
+  `(int64_t){ … }` for a `Vec3`.
+- **the receiver's tag** — a method declared in an `impl` printed `struct S_Vec3* self` while the
+  struct itself was `struct S_f0_Vec3` (file 0, `print_pfx`), so `gcc` reported "conflicting types"
+  and "invalid use of undefined type": `print_params` asks `print_pfx` now. `self`'s type is
+  `TY_REF + TY_STRUCT + S[S_IMPL]`, not the value — `self.dot(self)` passed a struct where the
+  prototype wants a pointer.
+- **`&expr` of a temporary** — `self.sub(&n.scale(2.0 * …))` has no address in C. The value is
+  materialised as a one-element array and the element's address is taken:
+  `&(Vec3[1]){ expr }[0]`. The plain `&(Vec3){ expr }` is **refused by gcc** — a braced initialiser
+  for a struct is read as one initialiser per member, so the first member (`double x`) is handed a
+  `Vec3`. The array form is the one C accepts, and it is what a method whose receiver is a value
+  (`v.neg().length()`) uses too.
+- **`min`/`max`, `pow`, `abs`, `split`, `contains`, `starts_with`** — the C downstream already had
+  these names in its builtin table but called functions the header does not define: `krt_min`,
+  `krt_max`, `krt_pow`, `krt_contains`, `krt_starts_with`. They are inlined now, the way `cgen.rs`
+  inlines them: a conditional operator, libm's `pow`, `strstr`, a `strncmp` of the second string's
+  length. `abs` on a `f64` is `fabs`, and `abs`/`min`/`max` keep their argument's type, because
+  `abs(energy(b, eps) - e0) / abs(e0)` typed `i64` divided integers and printed a perfect
+  integrator's `0` where the interpreter printed `1.46e-13`.
+
+`karatc` writes 22,197 B of C for `physics` and 14,050 B for `http-demo`, and 137,796 B for itself
+(the 134,455 B of the last delivery grew by the three lowerings, and the C route and the direct
+route still write the same bytes for `karatn`, 375,957 B, which is what `tests/agree.ps1` and
+`bootstrap/ladder.ps1` check).
+
+One gate rule changed with them, and it is a rule about *refusals*: `tests/agree.ps1` compared the
+two engines' stderr exactly, and two refusals that used different sentences counted as a failure.
+They are different front ends (`12 § 8.13`), so a refusal now agrees when both exit 65 and both say
+why — the sentences are printed side by side, and a crate that one engine accepts and the other
+refuses is still a failure. `karat build` itself is untouched: `gui-demo` still draws, `compute` and
+`accel` still call the device, `raytracer` still traces.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

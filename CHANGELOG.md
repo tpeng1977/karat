@@ -1,3 +1,24 @@
+## v0.64 — the C backend reaches `physics` and `http-demo`
+
+Gate 13 stops saying 3/3. `examples/physics` (three files, 6,326 RK4 steps) and `examples/http-demo`
+(two files, 33 lines of request table) are now compiled by `bootstrap/karatc`, linked once by `cc`,
+and print what `karat run` prints — `max |dE/E| 1.46e-13` included. Five crates in the subset, three
+still built only by the Rust `c` backend, four refused by name.
+
+The first defect was an encoding collision: `[Body]` is `TY_ARR + TY_STRUCT` = 3000 + id and `TY_REF`
+was 3000, so an array of structs was read as a reference and `positions(bodies: [Body])` was declared
+`krt_str* bodies`. `TY_REF` is 100000, `&[T]` prints as the array itself, and the three lowerings
+that followed are `push` (width from the pushed value), a receiver whose tag carries its file prefix
+plus `self: &Self`, and `&expr` of a temporary as `&(T[1]){expr}[0]` — the brace form is refused by
+gcc for a struct. `min`/`max`/`pow`/`contains`/`starts_with` are inlined the way `cgen.rs` inlines
+them, and `abs` on an `f64` is `fabs`, which is why the drift column reads `1.46e-13` and not `0`
+(`12 § 8.44`, Pass 88).
+
+`karatc` writes 137,796 B of C for itself now (was 134,455) and still 375,957 B for `karatn`, so the
+C route and the direct route remain byte-identical: `tests/agree.ps1` 19 checks / 0 failures,
+`bootstrap/karatn.ps1` 116/116. One gate rule changed with the delivery and is written down: two
+refusals agree when both exit 65 and both say why, because the two engines are two front ends and do
+not share a vocabulary — one engine accepting what the other refuses is still a failure.
 ## v0.63 — the second generation
 
 The gate proved one compiler agrees with itself; it did not prove the chain closes across two

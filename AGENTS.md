@@ -1242,3 +1242,29 @@ limit parameter. Everything else is the v0.61/v0.62 green run: `check` 20 crates
 agree 19/0, diff 65 files / 133,343 tokens, shape 976 items, census 625 fn / 12,248 statements,
 native 24/24, proofs 112/0, selfhost fixpoint 134,455 B 4/4, ladder 7/7, subset 3/3 + 5/5 + 4
 refused, bench inside every ceiling, gui 14/14.
+## Baseline, re-measured 2026-12-23, v0.64 — the C backend reaches `physics` and `http-demo`
+
+`bootstrap/subset.ps1` is **5/5 + 3/3 + 4 refused**: `index`, `cli-demo`, `gui-demo`, `physics`
+(three files, 20 lines including `max |dE/E| 1.46e-13`) and `http-demo` (two files, 33 lines) are
+compiled by `bootstrap/karatc`, linked once by `cc`, run, and compared with `karat run`; `compute`,
+`raytracer` and `accel` are built by the Rust `c` backend only; `hello-os`, `net-service`,
+`gpu-kernel` and `gui-app` are refused by name. `karatc` writes 22,197 B of C for `physics`, 14,050 B
+for `http-demo` and **137,796 B** for itself (was 134,455); `karatn` writes the same 375,957 B of C
+for `karatn`'s own source, unchanged.
+
+Type encoding: `TY_REF` is **100000** (it was 3000, which is `TY_ARR + TY_STRUCT`: an array of structs
+tested as a reference). `&[T]` prints as the array. New lowerings in `karatc`: `push` (width from the
+pushed value), a method receiver's tag through `print_pfx`, `self: &Self`, `&expr` of a temporary as
+`&(T[1]){expr}[0]` (`&(T){expr}` is refused by gcc for a struct), inline `min`/`max`, libm `pow`,
+`strstr`/`strncmp` for `contains`/`starts_with`, `krt_str_split`, and `abs` on an `f64` as `fabs`
+with `abs`/`min`/`max` keeping their argument's type.
+
+`tests/agree.ps1` is 19 checks / 0 failures (7 in the subset, 8 refused); a refusal now agrees when
+both engines exit 65 and both say why, with the two sentences printed — one engine accepting what the
+other refuses is still a failure. `bootstrap/selfhost.ps1` fixpoint **137,796 B**, FNV-1a
+`C0B4A916B62FEB76`, stage 2 337,442 B, 4/4. `bootstrap/karatn.ps1` **116/116** (728,064 B).
+`check` 20 crates / 22 files / 571 fn / 337 goals; `karatc` 3,928 lines / 118 fn / 62 goals;
+diff 65 files / 134,018 tokens, shape 977 items, census 626 fn / 12,312 statements, all 0 mismatches;
+`tests/run.ps1` 6/6; `tests/proofs.ps1 -Fuzz 30` 0 failures; `tests/native.ps1` 24/24; `ladder.ps1`
+7/7; `bootstrap/gui.ps1` 14/14 (3/3 frames identical, 1,170,653 B); `tests/bench.ps1` inside every
+ceiling. `12 § 8.44`, Pass 88.

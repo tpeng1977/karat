@@ -1945,3 +1945,30 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   native command in PowerShell re-encodes stdout, so a 728,064-byte image came back starting `00 00`
   instead of `4D 5A` and 648,183 bytes differed. The gate's `Compile` helper uses `cmd /c … > …` and
   `CompileToPath` lets the compiler open its own file, which is why the gate never had this bug.
+## Pass 88 — v0.64, the C backend reaches `physics` and `http-demo` (`12 § 8.44`)
+
+- **R88-01** Gate 13 said 3/3 and the two rows that were missing carried their reason in a table,
+  which is the right place for a reason and the wrong place for a number: a subset is what a compiler
+  *does*, and the only way to move a row is to move the compiler. Five crates now compile, link once
+  and match `karat run` line for line — the orbit including `1.46e-13`, the request table including
+  every column.
+- **R88-02** The first defect was an encoding collision, not a missing feature: `TY_ARR + TY_STRUCT`
+  is 3000 and `TY_REF` was 3000, so `[Body]` was read as `&str` and `positions` was declared
+  `krt_str* bodies`. An additive type encoding has to keep its reserved bases above the sum of the
+  parts, and `TY_REF` is 100000 now. This is the same class of bug as R87-03's table: a constant that
+  was right when it was written.
+- **R88-03** `&(T){expr}` is not portable C for a struct — gcc reads the brace as one initialiser per
+  member and hands a `double` a struct. `&(T[1]){expr}[0]` is, and it is what both the `&` operator
+  and a method on a value now emit. The rule was found by a four-line gcc probe, not by reading the
+  standard, and the probe is worth repeating before any other compound literal is added.
+- **R88-04** Five builtin names a downstream compiler had never emitted were calling functions the
+  runtime header does not define (`krt_min`, `krt_max`, `krt_pow`, `krt_contains`,
+  `krt_starts_with`). A name in a builtin table is not a lowering; the crate that uses it is. They
+  are inlined exactly as `cgen.rs` inlines them.
+- **R88-05** `abs` on an `f64` was `krt_abs` — an `int64_t` function — so `abs(dE)/abs(e0)` printed
+  `0` for `1.46e-13` and the demo claimed a perfect integrator. A numeric difference of one line in
+  twenty is exactly the kind a gate that masks timings still catches, and it did.
+- **R88-06** `tests/agree.ps1` compared refusals by their sentences. Two different front ends do not
+  share a vocabulary, so a refusal now agrees when both exit 65 and both say why, with the two
+  sentences printed; one engine accepting what the other refuses is still red. The change is written
+  down here because a gate rule that loosens without a line in this log is a gate rule that rots.
