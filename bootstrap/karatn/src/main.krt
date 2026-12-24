@@ -6407,7 +6407,12 @@ fn cmp_is_bool(src: str, from: i64) -> bool {
             if c == 33 && d == 61 {
                 return true;
             }
-            if (c == 60 || c == 62) && d != c {
+            if (c == 60 || c == 62) && d == c {
+                // `<<` and `>>` are shifts, not two comparisons in a row. Reading the pair one
+                // byte at a time made the second half look like `<` or `>`, so every shifted value
+                // was marked a boolean and printed as a word (`12 § 8.54`).
+                i += 1;
+            } else if c == 60 || c == 62 {
                 return true;
             }
         }

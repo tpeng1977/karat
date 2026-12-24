@@ -2243,3 +2243,30 @@ and what `+224` costs a reader.
 - **R96-04** The fixture line tests all three edges at once, including the empty string, whose
   answer is a trailing space in the output. An expectation written by hand would have dropped
   that space; the rule that the expectation comes from `karat run` first is what kept it.
+
+## Pass 97 — v0.73: the PNG encoder, and a scanner that read `>>` as two comparisons
+
+- **R97-01 — the kind scanner, not the encoder, was the bug.** The evidence that settled it was
+  one file printing `y true` from a `let` and `call 4660` from a function call over the same
+  shift: the code path was correct, so the defect had to be in the pass that decides what a piece
+  *is*. `cmp_is_bool` read the second `>` of a pair against the following space. `fixed` — one
+  branch advances two bytes on a pair, and the fixture's four printed numbers are unchanged from
+  what the format implies.
+- **R97-02 — the gate must not trust the compiler it is testing.** Byte-identity across three
+  stages and against `karat run` proves agreement, not correctness; two engines can share a wrong
+  CRC. The gate therefore recomputes every chunk CRC, inflates the zlib stream with an outside
+  library, recomputes Adler-32 and compares the pixels. `kept` — this is now the shape every
+  encoder in this repository is checked in.
+- **R97-03 — there is no 256-word CRC table, on purpose.** A table built at run time is a second
+  loop and 2 KB of image for 1,040 bytes of data. If a crate ever encodes a megapixel frame the
+  trade flips, and the note in `12 § 8.54` is where that would be reopened rather than silently
+  reversed.
+- **R97-04 — `>>` is still not what the subset has, and this is not the change that adds it.**
+  `expr_shift` emits `shl`/`sar` and has for several deliveries; the fixture's halving is written
+  `/ 2` because that is what the *previous* fixture could compile, and both spellings are now
+  covered by the same file. A reader who takes `12 § 8.54` as "shifts were added in v0.73" is
+  reading the section backwards; the defect was in what `{}` called the value.
+- **R97-05 — the `ui` refusal is unchanged.** `00 § Open` keeps one item and `uses_ui` still exits
+  65 with `docs/12 § 8.25` in the sentence. What v0.73 removes from that item is the *encoding*
+  half of a headless frame; the device context, the font, the display list and the message loop are
+  still missing, and no document may describe a window as working on `karatn`.

@@ -1,3 +1,34 @@
+## v0.73 — a PNG written by the compiler with no C, and the `>>` that printed as a word
+
+The offscreen half of `ui` is two pieces in Rust: the frame as pixels and the pixels as a file.
+The second piece needs no device context, so it is the first part of the window path a compiler
+with one import table can own. `bootstrap/karatn/examples/png.krt` is that encoder in the subset —
+148 lines, five functions, one stored-deflate `IDAT`, CRC-32 bit by bit, Adler-32, and `arg(0)` for
+the path — and it writes 1,108 bytes for a 16×16 RGBA frame.
+
+It could not be written before one bug was fixed. `expr_shift` was already in the chain and its
+code was right: `x >> 8` through a function call answered `4660`. But `let y = x >> 8;` printed
+`true`, because `cmp_is_bool` tested `(c == 60 || c == 62) && d != c`, skipped the first `>` of the
+pair, advanced one byte, and then read the second `>` against a space as a comparison. One branch
+now advances two bytes on a pair, so the kind of a shift is a number and the printer says so.
+
+`bootstrap/karatn.ps1` grew five checks: three stages write the same image; all three print
+`png 16 16 1040 1108` (16 rows of 1+64 bytes, and 8 + 25 + (12 + 11 + 1040) + 12 file bytes, both
+written down from the format first, rule 9); `karat run` writes the same 1,108 bytes; and the file
+passes a check made outside the compiler — every chunk CRC, the zlib inflate, the Adler-32 and all
+1,040 pixel bytes are recomputed by the gate, so two engines agreeing on a *wrong* encoder would
+still fail.
+
+Measured: `bootstrap/karatn.ps1` **129/129** — stage 0 **636,928 B**, fixpoint **768,512 B**, C
+route **685,877 B**; `bootstrap/ladder.ps1` **7/7** (**395,013 B** of C for `karatn`, **445,598 B**
+stage 2, `karatc` **240,640 B** as machine code from `karat native` and **292,352 B** from
+`karatn`); `karat check` 20 crates / 22 files / **599 fn / 356 goals** (`karatn` **11,507 lines** /
+269 fn); `diff`/`shape`/`census` **59 files / 143,047 tokens / 1,019 items / 649 functions /
+13,142 statements / 0 mismatches**; `selfhost` C fixpoint **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`) 4/4; `agree` 19/0, `native` 25/25, `proofs -Fuzz 30` 113 comparisons / 0
+failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
+The `ui` module itself is still refused by name (`docs/12 § 8.25`); what landed is layer 5 of
+`docs/00 § Open`, minus the DIB. Mechanism: `docs/12-backend.md § 8.54`.
 ## v0.72 — `str.to_upper` in the compiler with no C backend
 
 `karat run` and the `c` backend have answered `s.to_upper()` since the method table was written;

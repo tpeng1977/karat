@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,502 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,507 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1504,3 +1504,32 @@ every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a
 `bootstrap/karatn.ps1` **124/124** — stage 0 **636,928 B**, the fixpoint **768,512 B**, the C route
 **685,365 B**; `bootstrap/ladder.ps1` **7/7** — **394,889 B** of C for `karatn`, a **445,086 B**
 stage 2, and `karatc` as **292,352 B** of machine code writing that same C.
+
+## Baseline, re-measured 2026-12-24, after an image wrote a PNG
+
+`bootstrap/karatn/examples/png.krt` is the stored-deflate PNG writer in the subset: `put_be32`,
+`crc32` bit by bit on `0xEDB88320`, `adler32`, `chunk` (the CRC computed in place over type+data
+already written, so nothing is copied twice) and a `main` that lays out a 16×16 RGBA frame with
+`r=16x, g=16y, b=16(x^y), a=255` — 1,040 raw bytes in five zlib chunks, 1,108 file bytes, a number
+written down from the format before the compiler ran (rule 9) and matched on the first build. The
+gate checks the file outside the compiler — every chunk CRC, the inflate, the Adler-32, all 1,040
+pixels — so three engines agreeing on a wrong encoder would still fail.
+
+One real defect came out of writing it. `let y = x >> 8;` printed `true` while
+`fn half(x: i64) -> i64 { x >> 8 }` returned `4660`: `expr_shift` and its `48 D3 E0/F8` were right,
+and `cmp_is_bool` was not — `(c == 60 || c == 62) && d != c` skipped the first `>` of a pair,
+advanced one byte, and read the second `>` against the following space as a comparison, so the kind
+of the `let` became bool. A pair now advances two bytes. `12 § 8.54`; review Pass 97.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 599 fn /
+356 goals** (`karatn` **11,507 lines** / 269 fn / 130 goals); `diff`/`shape`/`census` **59 files /
+143,047 tokens / 1,019 items / 649 functions / 13,142 statements / 0 mismatches**; `tests/run.ps1`
+6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` 25/25 over 323,584 B;
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1` inside
+every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused; `bootstrap/gui.ps1` 21/21.
+`bootstrap/karatn.ps1` **129/129** — stage 0 **636,928 B**, the fixpoint **768,512 B**, the C route
+**685,877 B**, `png.krt`'s image 19,456 B; `bootstrap/ladder.ps1` **7/7** — **395,013 B** of C for
+`karatn`, a **445,598 B** stage 2, and `karatc` as **240,640 B** of machine code from `karat native`
+or **292,352 B** from `karatn`, both writing that same C. `uses_ui` is unchanged; the drawing half
+of `00 § Open` — the DIB, the font and the message loop — is what remains.

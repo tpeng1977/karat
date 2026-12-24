@@ -1,0 +1,148 @@
+//! A PNG, written by the subset, with no C and no GDI under it.
+//!
+//! `docs/12 § 8.23` draws a window through `-lgdi32 -luser32`; the offscreen half of that path —
+//! the frame as pixels, and the pixels as a file — is `png.rs` in Rust: a signature, an `IHDR`, an
+//! `IDAT` holding a stored (uncompressed) deflate stream, and an `IEND`. That half needs no device
+//! context for the *encoding*, only for the text, so it is the first piece of `ui` that a compiler
+//! with one import table can own (`docs/00 § Open`).
+//!
+//! The image is built from arithmetic rather than from a display list: 16×16 RGBA, one filter byte
+//! per row, `r = 16x`, `g = 16y`, `b = 16(x^y)`, `a = 255`. The point is not the picture — it is
+//! that the same 1,040 raw bytes, the same CRCs and the same 1,108 file bytes come out of
+//! `karat run` and out of an image `karatn` wrote, which is what `bootstrap/karatn.ps1` compares
+//! and what `bootstrap/karatn.ps1` then re-checks against the format from the outside.
+//!
+//! `>>` on two `>`s is what made this fixture possible at all: the kind scanner read the second
+//! half of the pair as a comparison, so every value a shift produced printed as a word
+//! (`docs/12 § 8.54`). The divisions by a power of two here are written as divisions on purpose —
+//! `/ 256` and `>> 8` are the same number for a value that is never negative, and this file is
+//! also the test that both spellings agree.
+
+fn put_be32(b: bytes, at: i64, v: i64) {
+    set_byte(b, at, (v / 16777216) & 255);
+    set_byte(b, at + 1, (v / 65536) & 255);
+    set_byte(b, at + 2, (v / 256) & 255);
+    set_byte(b, at + 3, v & 255);
+}
+
+/// CRC-32 as PNG defines it: reflected, polynomial `0xEDB88320`, pre- and post-inverted. One bit
+/// at a time, because a 256-entry table is a constant this subset cannot yet hold in `.rdata` and
+/// 1,040 bytes of data is not worth a table anyway.
+fn crc32(b: bytes, from: i64, n: i64) -> i64 {
+    let mut c = 4294967295;
+    let mut i = 0;
+    while i < n {
+        c = (c ^ byte_at(b, from + i)) & 4294967295;
+        let mut k = 0;
+        while k < 8 {
+            if c % 2 == 1 {
+                c = ((c / 2) ^ 3988292384) & 4294967295;
+            } else {
+                c = c / 2;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    c ^ 4294967295
+}
+
+/// Adler-32, the checksum zlib puts after its deflate stream.
+fn adler32(b: bytes, from: i64, n: i64) -> i64 {
+    let mut a = 1;
+    let mut s = 0;
+    let mut i = 0;
+    while i < n {
+        a = (a + byte_at(b, from + i)) % 65521;
+        s = (s + a) % 65521;
+        i = i + 1;
+    }
+    s * 65536 + a
+}
+
+/// One chunk: length, type, `dn` bytes copied from `data`, then the CRC of type-and-data — which
+/// are already adjacent in `out`, so the CRC reads them where they were just written.
+fn chunk(out: bytes, at: i64, t: str, data: bytes, dfrom: i64, dn: i64) -> i64 {
+    put_be32(out, at, dn);
+    let mut i = 0;
+    while i < 4 {
+        set_byte(out, at + 4 + i, byte_at(t, i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < dn {
+        set_byte(out, at + 8 + i, byte_at(data, dfrom + i));
+        i = i + 1;
+    }
+    put_be32(out, at + 8 + dn, crc32(out, at + 4, 4 + dn));
+    at + 12 + dn
+}
+
+fn main() {
+    let w = 16;
+    let h = 16;
+    let stride = 1 + w * 4;
+    let raw = h * stride;
+    let img = bytes(raw);
+    let mut y = 0;
+    while y < h {
+        set_byte(img, y * stride, 0);
+        let mut x = 0;
+        while x < w {
+            set_byte(img, y * stride + 1 + x * 4, x * 16);
+            set_byte(img, y * stride + 2 + x * 4, y * 16);
+            set_byte(img, y * stride + 3 + x * 4, (x ^ y) * 16);
+            set_byte(img, y * stride + 4 + x * 4, 255);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+
+    // zlib with one stored block: 0x78 0x01, BFINAL|BTYPE=0x01, LEN, ~LEN, the bytes, Adler-32.
+    let zlen = 11 + raw;
+    let z = bytes(zlen);
+    set_byte(z, 0, 120);
+    set_byte(z, 1, 1);
+    set_byte(z, 2, 1);
+    set_byte(z, 3, raw & 255);
+    set_byte(z, 4, (raw / 256) & 255);
+    set_byte(z, 5, (65535 - raw) & 255);
+    set_byte(z, 6, ((65535 - raw) / 256) & 255);
+    let mut i = 0;
+    while i < raw {
+        set_byte(z, 7 + i, byte_at(img, i));
+        i = i + 1;
+    }
+    put_be32(z, zlen - 4, adler32(img, 0, raw));
+
+    let hdr = bytes(13);
+    put_be32(hdr, 0, w);
+    put_be32(hdr, 4, h);
+    set_byte(hdr, 8, 8);      // bit depth
+    set_byte(hdr, 9, 6);      // colour type: RGBA
+    set_byte(hdr, 10, 0);     // compression: deflate
+    set_byte(hdr, 11, 0);     // filter method
+    set_byte(hdr, 12, 0);     // interlace: none
+
+    let plen = 8 + 25 + 12 + zlen + 12;
+    let p = bytes(plen);
+    set_byte(p, 0, 137);
+    set_byte(p, 1, 80);
+    set_byte(p, 2, 78);
+    set_byte(p, 3, 71);
+    set_byte(p, 4, 13);
+    set_byte(p, 5, 10);
+    set_byte(p, 6, 26);
+    set_byte(p, 7, 10);
+    let mut at = 8;
+    at = chunk(p, at, "IHDR", hdr, 0, 13);
+    at = chunk(p, at, "IDAT", z, 0, zlen);
+    at = chunk(p, at, "IEND", z, 0, 0);
+
+    let mut path = "shot.png";
+    if len(arg(0)) > 0 {
+        path = arg(0);
+    }
+    write_bytes(path, p, at);
+    println!("png {} {} {} {}", w, h, raw, at);
+}

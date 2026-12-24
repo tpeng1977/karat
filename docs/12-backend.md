@@ -3069,6 +3069,66 @@ writing that same C). `karat check examples vendor bootstrap --deny-warnings` 20
 `selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0,
 `native` 25/25 over 323,584 B, `proofs -Fuzz 30` 11 crates / 113 comparisons / 0 failures,
 `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
+### 8.54 A PNG written by the subset — and a `>>` that printed as a word
+
+`8.23` draws a window through `-lgdi32 -luser32`, and the offscreen half of that path is two pieces
+in Rust: the frame as pixels (`ui.rs`) and the pixels as a file (`png.rs`). The second piece needs
+no device context at all — a signature, an `IHDR`, an `IDAT` holding a stored deflate stream, an
+`IEND`, and the CRC-32 and Adler-32 the format requires — so it is the first part of `ui` a
+compiler with one import table can own. `bootstrap/karatn/examples/png.krt` is that encoder,
+written in the subset: 148 lines, five functions, no new import, and 1,108 bytes out.
+
+**The bug that had to be fixed before the encoder could exist.** `expr_shift` was already in the
+chain — `expr_cmp` calls it and it calls `expr_sum` — and the code it emitted was right the whole
+time: `fn half(x: i64) -> i64 { x >> 8 }` answered `4660` for `1193046 >> 8`. What was wrong was
+the *kind*. `cmp_is_bool` walks the text of a piece looking for a comparison at depth zero, and its
+test was `(c == 60 || c == 62) && d != c`: for `>>` the first `>` is skipped because `d == c`, the
+loop advanced one byte, and the *second* `>` was then tested against a space, was not equal to it,
+and marked the whole piece a comparison. So `let y = x >> 8;` recorded `y` as a boolean and
+`println!("y {}", y)` printed `true`, while `println!("call {}", half(x))` printed `4660` — the
+shift computed the right number and the printer disagreed about what it was. One branch fixes it:
+on a pair, advance two bytes. Nothing about `>>` changed, which is why the same file printed a
+correct number through a function call and a word in the same delivery.
+
+**The encoder.** `put_be32` writes big-endian, because every length in PNG is. `crc32` is the
+reflected polynomial `0xEDB88320` one bit at a time: a 256-word table built at run time would be a
+second loop and 2 KB of image for 1,040 bytes of data, and the fixture's job is to be checkable,
+not fast. The subset has no `>>`, so the halving is written `/ 2` — the same number, because no
+value here is negative — and the mask after every step keeps the register 32 bits wide.
+`adler32` is the two running sums mod 65521. `chunk` writes the length and the type, copies the
+data, and then CRCs **type and data where they already sit in the output buffer**, so no second
+copy of the payload exists. The zlib stream is one stored block: `0x78 0x01`, `BFINAL|BTYPE=1`,
+`LEN`, `~LEN`, the 1,040 raw bytes, then Adler-32. The image is arithmetic rather than a display
+list — 16×16 RGBA, one filter byte per row, `r = 16x`, `g = 16y`, `b = 16(x^y)`, `a = 255` — and
+the path is `arg(0)` when there is one, `shot.png` otherwise.
+
+**What the gate checks, and why four numbers were written down first.** `bootstrap/karatn.ps1`
+grew five checks. The three stages must write the same image, which is the fixpoint at the fixture
+level. All three must print `png 16 16 1040 1108`, and those four numbers came from the format and
+not from the compiler (`00 § rule 9`): 16 rows of one filter byte plus 64 pixel bytes, and
+8 + 25 + (12 + 11 + 1040) + 12 file bytes. `karat run` must write the *same* 1,108 bytes as the
+compiled image, which is the two engines agreeing on one program. And the file must pass a check
+made **outside** the compiler: the gate recomputes every chunk CRC, inflates the zlib stream with
+`System.IO.Compression`, recomputes Adler-32 and compares all 1,040 pixel bytes against the pattern
+— so two engines that agreed on a *wrong* encoder would still fail, which is the difference
+between a fixpoint and a correctness argument.
+
+**What it does not do.** There is no `ui` module here: no display list, no `Color` or `Rect`, no
+text (which needs the device context and the font), no window, no message loop. `uses_ui` still
+refuses any crate that imports `ui` by name with exit 65 (`8.25`), and `00 § Open` keeps that as
+the one open item. What changed is that the *encoding* half of a headless frame is now Karat code
+with no C under it, which is layer 5 of that item's list, minus the DIB.
+
+Measured on this box: `bootstrap/karatn.ps1` **129/129** — stage 0 **636,928 B** (269 fn), the
+stage-1/stage-2 fixpoint **768,512 B**, the C route **685,877 B** — and `bootstrap/ladder.ps1`
+**7/7** (**395,013 B** of C for `karatn`, a **445,598 B** stage 2, `karatc` as **240,640 B** of
+machine code from `karat native` and **292,352 B** from `karatn`). `karat check examples vendor
+bootstrap --deny-warnings` 20 crates / 22 files / **599 fn / 356 goals** (`karatn` 269 fn / 130
+goals, **11,507 lines**); `diff`/`shape`/`census` **59 files / 143,047 tokens / 1,019 items / 649
+functions / 13,142 statements / 0 mismatches**; `selfhost.ps1` the C fixpoint at **158,912 B**
+(FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0, `native` 25/25 over 323,584 B, `proofs -Fuzz 30`
+11 crates / 113 comparisons / 0 failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6,
+`bench` inside every ceiling.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

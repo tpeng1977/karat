@@ -256,6 +256,115 @@ if ($same) {
 }
 Say ($r.ExitCode -eq 0 -and $same) ("unit.exe printed $($got.Length) B, byte for byte")
 
+# 4c. A PNG, written by the subset. `examples/png.krt` encodes a 16x16 RGBA frame — signature,
+#     `IHDR`, one stored-deflate `IDAT`, `IEND`, and the CRC-32/Adler-32 the format requires — with
+#     no device context and no new import (`12 § 8.54`). Three things are checked. All three stages
+#     write the same image. All three images print the four numbers written down here before the
+#     fixture ran: `png 16 16 1040 1108` is 16 rows of one filter byte plus 64 pixel bytes, and
+#     8 + 25 + (12 + 11 + 1040) + 12 file bytes. And the file a compiled image wrote passes a check
+#     made *outside* the compiler — every chunk CRC, the zlib inflate, the Adler-32 and the pixels
+#     are recomputed here — so two engines that agreed on a wrong encoder would still fail.
+function PngCrc([byte[]]$b, [int]$from, [int]$n) {
+    [uint64]$c = 4294967295
+    for ($i = 0; $i -lt $n; $i++) {
+        $c = ($c -bxor [uint64]$b[$from + $i]) -band 4294967295
+        for ($k = 0; $k -lt 8; $k++) {
+            if (($c -band 1) -ne 0) { $c = (($c -shr 1) -bxor 3988292384) -band 4294967295 }
+            else { $c = ($c -shr 1) -band 4294967295 }
+        }
+    }
+    ($c -bxor 4294967295) -band 4294967295
+}
+function PngBe([byte[]]$b, [int]$at) {
+    [uint64]((([int]$b[$at]) * 16777216) + (([int]$b[$at + 1]) * 65536) + (([int]$b[$at + 2]) * 256) + [int]$b[$at + 3])
+}
+function PngOk($path, $w, $h) {
+    $b = Read-Bytes $path
+    $stride = 1 + $w * 4
+    if ($b.Length -ne (8 + 25 + 12 + 11 + $h * $stride + 12)) { return $false }
+    $sig = @(137, 80, 78, 71, 13, 10, 26, 10)
+    for ($i = 0; $i -lt 8; $i++) { if ($b[$i] -ne $sig[$i]) { return $false } }
+    $at = 8
+    $chunks = 0
+    $idat = $null
+    while ($at -lt $b.Length) {
+        $len = [int](PngBe $b $at)
+        if ($at + 12 + $len -gt $b.Length) { return $false }
+        $type = [Text.Encoding]::ASCII.GetString($b, $at + 4, 4)
+        if ((PngBe $b ($at + 8 + $len)) -ne (PngCrc $b ($at + 4) (4 + $len))) { return $false }
+        if ($type -eq 'IHDR') {
+            if ((PngBe $b ($at + 8)) -ne $w -or (PngBe $b ($at + 12)) -ne $h) { return $false }
+            if ($b[$at + 16] -ne 8 -or $b[$at + 17] -ne 6 -or $b[$at + 18] -ne 0 -or $b[$at + 19] -ne 0 -or $b[$at + 20] -ne 0) { return $false }
+        }
+        if ($type -eq 'IDAT') { $idat = $b[($at + 8)..($at + 7 + $len)] }
+        $chunks = $chunks + 1
+        $at = $at + 12 + $len
+    }
+    if ($chunks -ne 3 -or $null -eq $idat) { return $false }
+    $body = New-Object 'byte[]' ($idat.Length - 6)
+    [Array]::Copy($idat, 2, $body, 0, $idat.Length - 6)
+    $ms = New-Object IO.MemoryStream(, $body)
+    $ds = New-Object IO.Compression.DeflateStream($ms, [IO.Compression.CompressionMode]::Decompress)
+    $raw = New-Object IO.MemoryStream
+    $ds.CopyTo($raw)
+    $ds.Dispose()
+    $px = $raw.ToArray()
+    if ($px.Length -ne $h * $stride) { return $false }
+    [uint64]$a = 1
+    [uint64]$s = 0
+    foreach ($v in $px) {
+        $a = ($a + $v) % 65521
+        $s = ($s + $a) % 65521
+    }
+    if (($s * 65536 + $a) -ne (PngBe $idat ($idat.Length - 4))) { return $false }
+    for ($y = 0; $y -lt $h; $y++) {
+        if ($px[$y * $stride] -ne 0) { return $false }
+        for ($x = 0; $x -lt $w; $x++) {
+            $o = $y * $stride + 1 + $x * 4
+            if ($px[$o] -ne $x * 16 -or $px[$o + 1] -ne $y * 16 -or $px[$o + 2] -ne (($x -bxor $y) * 16) -or $px[$o + 3] -ne 255) { return $false }
+        }
+    }
+    $true
+}
+
+$pngSrc = Join-Path $crate 'examples\png.krt'
+$pngExe = @()
+$pngOut = @()
+$pngSaid = 0
+foreach ($pair in @(@($stage0, 's0'), @($s1, 's1'), @($s2, 's2'))) {
+    $exe = Compile $pair[0] $pngSrc ('png.' + $pair[1])
+    $shot = Join-Path $work ('png.' + $pair[1] + '.png')
+    $out = Join-Path $work ('png.' + $pair[1] + '.out')
+    $r = Start-Process $exe -ArgumentList $shot -WorkingDirectory $work -RedirectStandardOutput $out -PassThru -NoNewWindow
+    if (-not $r.WaitForExit(60000)) { $r.Kill(); throw 'png.exe did not finish in 60 s' }
+    $got = Read-Bytes $out
+    $want = [Text.Encoding]::UTF8.GetBytes("png 16 16 1040 1108`n")
+    $sameLine = $got.Length -eq $want.Length
+    if ($sameLine) {
+        for ($i = 0; $i -lt $got.Length; $i++) { if ($got[$i] -ne $want[$i]) { $sameLine = $false; break } }
+    }
+    if ($r.ExitCode -eq 0 -and $sameLine -and (Test-Path $shot)) { $pngSaid = $pngSaid + 1 }
+    $pngExe += $exe
+    $pngOut += $shot
+}
+Say ((SameBytes $pngExe[0] $pngExe[1]) -and (SameBytes $pngExe[0] $pngExe[2])) ("png.krt: stage0 == stage1 == stage2 (" + (Get-Item $pngExe[0]).Length + ' B)')
+Say ($pngSaid -eq 3) 'png.krt: three stages printed png 16 16 1040 1108 and wrote a file'
+
+# The other engine, on the same source: a crate directory for `karat run`, one argument, the same
+# 1,108 bytes out. Rule 9 is why the numbers above were written down first; this is why they are
+# not merely this compiler's opinion of itself.
+$pngCrate = Join-Path $work 'pngcrate'
+New-Item -ItemType Directory -Force -Path (Join-Path $pngCrate 'src') | Out-Null
+Copy-Item $pngSrc (Join-Path $pngCrate 'src\main.krt') -Force
+[IO.File]::WriteAllText((Join-Path $pngCrate 'Karat.toml'), "[package]`nname = `"png`"`nversion = `"0.1.0`"`n")
+$pngInterp = Join-Path $work 'png.interp.png'
+$pngIO = Join-Path $work 'png.interp.out'
+$line = '"' + $karat + '" run "' + $pngCrate + '" -- "' + $pngInterp + '" > "' + $pngIO + '" 2>&1'
+$null = cmd /c $line
+Say ((Test-Path $pngInterp) -and (SameBytes $pngOut[0] $pngInterp)) ("png.krt: karat run and the compiled image wrote the same " + (Get-Item $pngInterp).Length + ' B PNG')
+Say (PngOk $pngOut[0] 16 16) 'png.krt: the PNG passes an outside check — chunk CRCs, inflate, Adler-32, pixels'
+Say (PngOk $pngInterp 16 16) 'png.krt: the PNG the interpreter wrote passes the same outside check'
+
 # 5. An image that reads the pipe. `karatn` reads its own source from stdin, so a compiler that
 #    could not read stdin could not compile itself — this checks the same mechanism from the
 #    generated side, on five bytes whose newline count was written down here first.
