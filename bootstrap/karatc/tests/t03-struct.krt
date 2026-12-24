@@ -1,4 +1,4 @@
-// structs, fields, a method, and a const used as a size
+// structs, fields, a method, a const used as a size — and the whole value `{}` prints
 struct Vec2 {
     x: f64,
     y: f64,
@@ -10,10 +10,36 @@ impl Vec2 {
     }
 }
 
+struct Tag {
+    name: str,
+    id: i64,
+}
+
+struct Row {
+    id: i64,
+    at: Vec2,
+    tag: Tag,
+    ok: bool,
+    xs: [i64],
+    names: [str],
+}
+
 const N: i64 = 4;
 
 fn main() {
     let v = Vec2 { x: 3.0, y: 4.0 };
     println!("len2 {}", v.len2());
     println!("n {}", N);
+    println!("{}", v);
+    let r = Row {
+        id: 7,
+        at: v,
+        tag: Tag { name: "row", id: N },
+        ok: true,
+        xs: [1, 2, 3],
+        names: ["a", "bc"],
+    };
+    println!("{}", r);
+    println!("[{:>6}]|{:?}", r.tag, r.tag);
+    println!("{} {}", r.xs, bytes(N));
 }

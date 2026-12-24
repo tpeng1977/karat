@@ -73,7 +73,7 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (493 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,293 lines);
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,515 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,631 lines, 62,806 B)
@@ -1393,3 +1393,33 @@ and the C route (`karatn-c.exe` **675,995 B**), and `karatc` writing **388,098 B
 `karatn`; `bootstrap/ladder.ps1` **7/7** (stage 2 442,303 B, machine-code `karatc` 278,528 B).
 `bootstrap/subset.ps1` 8/8 + 4 refused. `karatn` is 11,317 lines / 266 functions / 130 goals;
 `karatc` 4,293 / 129 / 75; `tools/karat` 15,372 lines.
+
+## Baseline, re-measured 2026-12-21, after the third engine learned to print a struct
+
+`karatc` was the last engine still wrong about `{}` on a struct, and wrong in the way that costs a
+reader most: exit 0, 603 bytes of C, no print anywhere in it, and `krt_put_i64(p_1, 0, 0)` where a
+block was handed to an `int64_t`. It writes one `krt_show_S_<n>` per struct now — `krt_buf_*` pieces,
+a nested block and an array one level down, literals added with their length counted at emission
+time — and refuses by name the fields it cannot render (`Color`, `Rect`, a window handle, an array
+whose element type has no renderer, a struct outside the table): one `eprintln!` naming the field,
+`N error(s) — no C written`, exit 65. `put_tail`'s `str`-only test is `paren_ty`, and a width on a
+struct prints the text unpadded, as `karat run` does.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 596
+functions / 355 goals**; `diff`/`shape`/`census` **58 files / 140,107 tokens / 1,000 items / 641
+functions / 12,875 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0
+failures (9 crates inside `karatc`'s subset, 6 refused with a named error); `tests/native.ps1` 24/24
+over 319,488 B of image; `tests/proofs.ps1 -Fuzz 30` 10 crates / 112 comparisons / 0 failures;
+`tests/bench.ps1` inside every ceiling; `bootstrap/gui.ps1` 14/14; `bootstrap/subset.ps1` 8/8 + 4
+refused by name.
+
+`bootstrap/selfhost.ps1` the C fixpoint at **157,828 B** (`stage2.c == stage1.c`, FNV-1a
+`C55417AFB415C650`), stage 2 at **348,250 B**, 4/4 — `t03-struct` is six lines now (a `Tag` inside a
+`Row`, `[i64]`, `[str]`, `bytes`, `{:?}`, a width) and the text was taken from `karat run` before
+either Karat compiler ran.
+
+`bootstrap/karatn.ps1` **124/124** with stage 0 at 624,128 B, the fixpoint at **751,616 B** and
+`karatn-c.exe` 675,995 B; `bootstrap/ladder.ps1` **7/7** — 416,995 B `karatc` → 388,098 B of C for
+`karatn` → one `cc` → 442,303 B → a 751,616 B image → the same image again → `karatc` as machine code
+at **238,080 B**, writing the same 388,098 B of C as the C-route compiler. `karatc` is 4,515 lines /
+136 fn / 78 goals; `karatn` 11,317 lines / 266 fn.

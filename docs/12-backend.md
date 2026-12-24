@@ -2847,6 +2847,78 @@ x86-64), the fixpoint **751,616 B**, `karatn-c.exe` **675,995 B**; `bootstrap/se
 fixpoint at **149,493 B** with 4/4; `bootstrap/ladder.ps1` **7/7**; `bootstrap/subset.ps1` 8/8 + 4
 refused; `tests/agree.ps1` 19 checks; `bootstrap/gui.ps1` 14/14; `tests/proofs.ps1 -Fuzz 30` 10
 crates / 112 comparisons / 0 failures. `bootstrap/karatn` is 11,317 lines and 266 functions.
+### 8.50 `karatc` prints the same struct — and refuses by name what it cannot render
+
+v0.68 taught two engines to print `P { x: 1, y: 2 }`. The third, `karatc`, answered **exit 0** with
+603 bytes of C that contained no print at all: `println!("{}", p)` reached `put_head`, whose chain of
+type tests ended in the integer printer, so the block went to `krt_put_i64(p_1, 0, 0)` — an
+`int64_t` parameter handed a `struct S_P`. That C is not C, so the crate did not build; but the
+compiler had said nothing and the failure landed in `cc` as a type error inside generated code. A
+refusal is an answer — the image refused this with `check 100` until § 8.49 — and silence is not one.
+It is the third instance of the same species: the fallthrough of a printer's dispatch is a decision,
+and in this file it had never been made.
+
+**One renderer per struct, written by `karatc` in the language it compiles.** `emit_shows` walks the
+struct table twice — every prototype first, because a field may name a struct declared further down,
+then every body — and writes `static krt_str krt_show_S_<n>(struct S_<n> self)` as `krt_buf_init`,
+the name, `" { "`, one `krt_buf_*` per field, `" }"`, `krt_buf_take`. A field's printer is chosen by
+its `TY_*`: `krt_buf_f64`, `krt_bool_str`, the object itself for a `str`, `krt_show_bytes`, a
+recursive `krt_show_S_<m>`, or one of `krt_show_i64_arr`/`f64_arr`/`str_arr`. Literals go through
+`buf_lit`, which emits `krt_buf_add(&b, "…", N)` with `N` counted at emission time — `karatc` already
+holds each literal's bytes, so the runtime is never asked for a length and no escape rule has to be
+written on both sides.
+
+**The empty struct is the test the separator has to pass.** `E {  }` — name, `" { "`, `" }"`, no
+field — is what `interp.rs` prints, and it is what catches a `", "` written unconditionally. The
+separator is a `first` flag, so `P { x: 1, y: 2 }` has one and a one-field struct has none.
+
+**What cannot be rendered is refused by name, in `karatc`'s own words.** A `Color` or `Rect` field, a
+canvas handle, an array whose element type has no array renderer, and a struct whose field type the table
+does not hold all reach `show_refuse`, which does `S_NERR += 1` and prints one `eprintln!` —
+``karatc: a printed struct field `bg`: a Color or a Rect has no rendering here (12 § 8.50)``;
+the compile then ends the way every `karatc` refusal ends — `N error(s) — no C written`, exit 65.
+That is where the two backends' refusals differ in kind rather than in content: `cgen` refuses in
+Rust and the reader sees a diagnostic, `karatc` refuses in the sentence it prints, and gate 13's
+refusal table is where those sentences are read.
+
+**`put_head` grew three branches, and the parentheses became one predicate.** A struct, a `bytes`
+and a whole array are rendered values whose head is `krt_put_s(krt_show_…(` and whose tail is
+`), w, p);`. `put_tail` used to decide the closing `)` by asking whether the argument was a `str`;
+four more kinds make that a list, so the list is `paren_ty` — bool, bytes, struct, and
+`TY_ARR..TY_REF` — and every call site asks it instead of answering for itself. A width on a struct
+prints the text unpadded, which is exactly what `karat run` prints, because width is a pad on a
+string and this compiler has one print path.
+
+**Two traps, both worth the paragraph.** A `{` in `karatc`'s own source is a format slot: this file
+is compiled by `karat build`, whose format parser read `print!(" {")` as a slot that never closes and
+reported `unterminated { in a format string`. The renderer writes `print_char(123)` /
+`print_char(125)` with the reason beside them; the `{{` form this source uses elsewhere
+(`print!("[1]){{")`) could not carry a string that also ends in a brace. And `gcc` reported
+`krt_show_i64_arr` as an implicit declaration with its definition in plain sight, because
+`#include "krt_runtime.h"` searches the *includer's* directory first and `%TEMP%` held a
+37,481-byte copy of that header from 12/21. A diagnostic naming a symbol the header defines is a
+question about *which* header.
+
+**The fixture is the gate, and its expectation came from `karat run` first.** `t03-struct.krt` now
+declares `Tag` and `Row` (`at: Vec2`, `tag: Tag`, `ok: bool`, `xs: [i64]`, `names: [str]`) and prints
+a nested value, `[{:>6}]|{:?}` on a block, and `{} {}` on an array and a `bytes`: six lines, 224 B,
+taken from `karat run` before either Karat compiler ran (rule 9). `bootstrap/selfhost.ps1` compares
+that text against stage 2's own binary, so one expectation is checked against three engines.
+
+**Measured.** `karat check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates /
+22 files / 596 functions / 355 goals** — the rise from § 8.49's 589/352 is seven functions in
+`bootstrap/karatc`, which is **4,515 lines / 136 fn / 78 goals**; `karat build bootstrap/karatc`
+writes a 407 KB exe with 127 ops proved / 492 checks kept and 268 index checks kept / 96 assumed;
+`karat native bootstrap/karatc` writes **238,080 B** (136 fns, 225,611 B of x86-64, 455 strings);
+`bootstrap/selfhost.ps1` the C fixpoint at **157,828 B** (`stage2.c == stage1.c`, FNV-1a
+`C55417AFB415C650`), stage 2 **348,250 B**, 4/4; `bootstrap/karatn.ps1` **124/124** with stage 0 at
+624,128 B, the fixpoint at **751,616 B** and `karatn-c.exe` 675,995 B; `bootstrap/ladder.ps1`
+**7/7** (388,098 B of C for `karatn`, the same 751,616 B image); `bootstrap/subset.ps1` 8/8 + 4
+refused; `tests/agree.ps1` 19 checks / 9 crates inside the subset; `tests/native.ps1` 24/24 over
+319,488 B; `tests/proofs.ps1 -Fuzz 30` 10 crates / 112 comparisons / 0 failures;
+`bootstrap/gui.ps1` 14/14; `tests/run.ps1` 6/6; `tests/bench.ps1` inside every ceiling;
+`bootstrap/diff.ps1`/`shape.ps1`/`census.ps1` **58 files / 140,107 tokens / 1,000 items /
+641 functions / 12,875 statements / 0 mismatches**.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

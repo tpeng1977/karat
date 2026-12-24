@@ -1,3 +1,54 @@
+## v0.69 — the third engine prints a struct too, and refuses by name what it cannot render
+
+v0.68 taught two of the three engines to print `P { x: 1, y: 2 }`. The third — `karatc`, the compiler
+the fixpoint in this repository runs through — answered **exit 0** with 603 bytes of C containing no
+print at all: `println!("{}", p)` fell through `put_head`'s chain of type tests into the integer
+printer and became `krt_put_i64(p_1, 0, 0)`, a block handed to an `int64_t` parameter. The crate did
+not build, and nothing had said so. It renders now, it refuses by name the fields it cannot render,
+and the fixture that proves it (`bootstrap/karatc/tests/t03-struct.krt`) is six lines of nested
+block, `[i64]`, `[str]`, `bytes`, `{:?}` and a width — taken from `karat run` before either Karat
+compiler ran.
+
+**One renderer per struct.** `emit_shows` writes `static krt_str krt_show_S_<n>(struct S_<n> self)` —
+every prototype first, because a field may name a struct declared further down — as `krt_buf_init`,
+the name, `" { "`, one `krt_buf_*` per field chosen by its `TY_*` (`krt_buf_f64`, `krt_bool_str`, the
+object itself for a `str`, `krt_show_bytes`, a recursive `krt_show_S_<m>`, or one of
+`krt_show_i64_arr`/`f64_arr`/`str_arr`), `" }"`, `krt_buf_take`. Literals go through `buf_lit`, which
+emits `krt_buf_add(&b, "…", N)` with `N` counted at emission time: `karatc` already holds each
+literal's bytes, so the runtime is never asked for a length and no escape rule is written twice.
+
+**What has no rendering is refused, and the sentence names the field.** `Color`, `Rect`, a window
+handle, an array whose element type has no array renderer, and a struct outside the table all reach
+`show_refuse`, which prints ``karatc: a printed struct field `bg`: a Color or a Rect has no rendering
+here (12 § 8.50)`` and ends the compile with `N error(s) — no C written`, exit 65. That is the
+difference between the two backends in kind: `cgen` refuses in Rust, `karatc` refuses in the words it
+prints, and the words have to be the whole answer because there is no code registry to look up.
+
+**Three branches on `put_head`, and one predicate for the parenthesis.** A struct, a `bytes` and a
+whole array are rendered values whose head is `krt_put_s(krt_show_…(` and whose tail is `), w, p);`.
+`put_tail` decided the closing `)` by asking whether the argument was a `str`; four more kinds make
+that a list, so the list is `paren_ty` and every call site asks it. A width on a struct prints the
+text unpadded, which is what `karat run` prints.
+
+**Two traps worth the paragraph.** A `{` in `karatc`'s own source is a format slot — this file is
+compiled by `karat build`, whose format parser read `print!(" {")` as a slot that never closes — so
+the renderer writes `print_char(123)`/`print_char(125)` with the reason beside them. And `gcc`
+reported `krt_show_i64_arr` as an implicit declaration with the definition in the header, because
+`#include "krt_runtime.h"` searches the *includer's* directory first and `%TEMP%` held a
+37,481-byte copy of that header from 12/21: a diagnostic naming a symbol the header defines is a
+question about which header.
+
+**Measured.** `karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates /
+22 files / **596 functions / 355 goals** (`karatc` is 4,515 lines / 136 fn / 78 goals); `karat build
+bootstrap/karatc` writes a 407 KB exe, `karat native bootstrap/karatc` **238,080 B**;
+`bootstrap/selfhost.ps1` the C fixpoint at **157,828 B** (`stage2.c == stage1.c`, FNV-1a
+`C55417AFB415C650`), stage 2 348,250 B, 4/4; `bootstrap/karatn.ps1` **124/124** (stage 0 624,128 B,
+fixpoint 751,616 B, `karatn-c.exe` 675,995 B); `bootstrap/ladder.ps1` **7/7**; `bootstrap/subset.ps1`
+8/8 + 4 refused; `tests/agree.ps1` 19 checks / 9 crates inside the subset; `tests/native.ps1` 24/24;
+`tests/proofs.ps1 -Fuzz 30` 10 crates / 112 comparisons; `bootstrap/gui.ps1` 14/14; `tests/run.ps1`
+6/6; `tests/bench.ps1` inside every ceiling; `diff`/`shape`/`census` 58 files / 140,107 tokens /
+1,000 items / 641 functions / 12,875 statements / 0 mismatches.
+
 ## v0.68 — a whole struct prints, and the three engines say the same sentence
 
 `karat run` prints `P { x: 1, y: 2 }` for `{}` on a struct. Two engines could not, and only one of

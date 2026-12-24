@@ -2101,3 +2101,50 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   `len2 25` to `len2 25.0`: the checked-in expectation had been pinning the *old* answer, which is
   the failure mode rule 9 exists for, and the new text was taken from `karat run` before the
   compiler was run.
+
+## Pass 93 — v0.69: the third engine's silence, and what a refusal owes a reader
+
+- **R93-01** v0.68 fixed `{}` on a struct in two engines and this pass found the third still wrong in
+  the worst way available: `karatc` exited **0** and wrote 603 bytes of C containing
+  `krt_put_i64(p_1, 0, 0)` — a block handed to an `int64_t` parameter, and no print anywhere in the
+  output. Not a wrong line, not a refusal: a compiler that reported success and produced a build
+  error in `cc`. The mechanism is the one R92-01 named and did not finish: `put_head`'s chain of
+  type tests ended in the integer branch, and a fallthrough that has never been reached is a decision
+  nobody made. **The rule this pass adds**: when one defect is found in *n* backends, the remaining
+  ones are found by *probe*, not by reading — a one-crate probe printing each kind found this in
+  under a minute, while reading `put_head` shows only the branches that exist, which is exactly the
+  blind spot.
+- **R93-02** `karatc` has no diagnostic registry: its refusals are sentences it prints while it
+  writes, so "refuse by name" means the emitter must be able to *say* the name — the struct's and the
+  field's, at the point where it decides it cannot render them. That is a stricter requirement than
+  `cgen`'s, which refuses in Rust with the whole AST in hand. A refusal that reads `check 63` charges
+  the reader a lookup; a refusal that reads ``a printed struct field `bg`: a Color or a Rect has no
+  rendering here`` is the whole answer, and the price is that the name-mangling tables have to be
+  usable from inside the printer.
+- **R93-03** No fixture in this repository printed a whole struct until v0.68, which is why the
+  third engine's invalid C survived four deliveries: `check` does not type a `{}` slot against the
+  printer, and gate 9's four programs never asked. The fixture is part of the feature, not
+  documentation of it — `t03-struct.krt` grew to `Tag`, `Row`, a nested value, a width, `{:?}`, an
+  `[i64]`, a `[str]` and a `bytes`, and gate 9 now compares six lines of it against three engines at
+  once. A feature whose only evidence is a probe in `%TEMP%` is a feature the next delivery can break
+  for free.
+- **R93-04** `gcc` reported `krt_show_i64_arr` as an implicit declaration while the definition sat in
+  the header the `#include` names — because `#include "krt_runtime.h"` searches the *includer's*
+  directory first, and `%TEMP%` held a 37,481-byte copy of that header from 12/21. Nothing in the
+  repository was wrong. The lesson is about where generated C gets compiled: a scratch directory is
+  part of the build after the second time it is used, and a diagnostic that names a symbol the header
+  defines is a question about *which* header, never about the symbol.
+- **R93-05** A literal brace in `karatc`'s own source is a compile error in `karat build`, because
+  the format parser reads ` {` as a slot that never closes (`unterminated { in a format string`).
+  This is the second time braces interacted with the self-hosting chain and the *other* direction from
+  § 8.46: that one was the runtime reading `{{` from a program's format string, this one is `cgen`
+  reading `karatc`'s own source. The renderer writes `print_char(123)` / `print_char(125)` with the
+  reason beside them, and the `{{` form used elsewhere in the file could not carry a string that also
+  ends in a brace — which is worth writing down, because `{{` looks like the general answer and is
+  only half of it.
+- **R93-06** `put_tail` decided the closing `)` by asking whether the argument was a `str` — an `if`
+  with one arm for the one case that had ever been tried, the same shape as R93-01 one line down.
+  Four more kinds make that a predicate (`paren_ty`: bool, bytes, struct, `TY_ARR..TY_REF`), and the
+  next rendered kind is one row in it rather than a fifth call site inventing its own opinion. When a
+  dispatch and its closing parenthesis are written separately, they drift; one question with one
+  answer is cheaper than two questions that must agree.

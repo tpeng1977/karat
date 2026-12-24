@@ -1,2 +1,6 @@
 len2 25.0
 n 4
+Vec2 { x: 3.0, y: 4.0 }
+Row { id: 7, at: Vec2 { x: 3.0, y: 4.0 }, tag: Tag { name: row, id: 4 }, ok: true, xs: [1, 2, 3], names: [a, bc] }
+[Tag { name: row, id: 4 }]|Tag { name: row, id: 4 }
+[1, 2, 3] [4 bytes]
