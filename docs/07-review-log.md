@@ -2447,3 +2447,25 @@ Five questions against the change that closed what the array probe found.
   and 361 → 363 goals, tokens 147,166 → 147,908, items 1,046 → 1,051, statements 13,543 → 13,617.
   `selfhost`'s 158,912 B and FNV-1a `1DC04031E6BEE7B9` do not move, because the C emitter was not
   touched and its runtime header was regenerated in the same change. `kept`.
+
+## Pass 104 — v0.80: a clean batch, recorded
+
+Three questions, and the first one is the one this project rarely gets to ask.
+
+- **R104-01 — a probe that finds nothing is a measurement, and it needs a fixture to stay true.**
+  Ten shapes that could each have been the next silent disagreement came back identical on the
+  first compile. The result is only worth anything if a later change cannot quietly take it away,
+  so the ten lines are a fixture (`ops.krt`) with the interpreter's bytes written down first
+  (rule 9) and named in both gate places. `fixed`.
+- **R104-02 — the two shapes worth naming are the ones where a backend is wrong without failing.**
+  Signed division and modulo (`idiv` truncates, the remainder takes the dividend's sign — the same
+  answer Rust gives) and a narrowing-then-widening cast chain (`-1 as u8 as i64` is `-1` from both
+  engines). Neither is a syntax question; both are questions of whether the image computes the
+  value the interpreter computed. `kept`.
+- **R104-03 — the counts moved for a reason, and the reason is where a fixture lives.** A `.krt`
+  file under `bootstrap/karatn/examples/` is a file the census and the diff walk and is *not* a
+  file `karat check` counts, because a crate is its `src/`. So `census` 669 → 672 functions and
+  13,617 → 13,646 statements, `diff` 62 → 63 files and 147,908 → 148,220 tokens, `shape` 1,051 →
+  1,055 items, while `karat check` stays at 614 fn / 363 goals and every image size stays where it
+  was: no compiler code changed. Recording both numbers is how the next reader tells a fixture from
+  a feature. `kept`.

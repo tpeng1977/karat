@@ -1,0 +1,50 @@
+//! ops — ten statement-and-expression shapes that must answer the way the interpreter
+//! answers, recorded by a batch that found no disagreement in any of them.
+//!
+//! Integer division and modulo with both signs; unary minus on a field and on a call; a
+//! function whose body is an `if`; compound assignment on two fields; a nested loop with
+//! `continue` in the outer and `break` in the inner; the four bit operators; the three
+//! escapes; `.len()` on a binding and on a literal; a comparison stored in a `let`; and two
+//! casts, one of them narrowing a negative (`12 § 8.60`).
+
+struct Q { x: i64, y: i64 }
+
+fn addq(a: i64, b: i64) -> i64 { a + b }
+fn pickq(c: bool) -> i64 { if c { 7 } else { 9 } }
+
+fn main()
+{
+    println!("div {} mod {} div2 {} mod2 {}", -7 / 2, -7 % 2, 7 / -2, 7 % -2);
+
+    let p = Q { x: 3, y: 4 };
+    println!("neg {} {}", -p.x, -addq(1, 2));
+
+    println!("pick {} {}", pickq(true), pickq(false));
+
+    let mut q = Q { x: 1, y: 2 };
+    q.x += 5;
+    q.y *= 3;
+    println!("cmp {} {}", q.x, q.y);
+
+    let mut tot = 0;
+    for i in 0..4 {
+        if i == 1 { continue; }
+        for j in 0..3 {
+            if j == 2 { break; }
+            tot += i * 10 + j;
+        }
+    }
+    println!("loop {}", tot);
+
+    println!("bits {} {} {} {}", 5 << 2, 255 >> 4, 12 & 10, 12 | 3);
+
+    println!("esc [a\tb] [c\\d] [e\"f]");
+
+    let s = "hello";
+    println!("len {} {}", s.len(), "abc".len());
+
+    let ok = p.x < q.y;
+    println!("bool {}", ok);
+
+    println!("cast {} {}", 3.99 as i64, -1 as u8 as i64);
+}

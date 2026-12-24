@@ -1715,3 +1715,19 @@ of exe). `karatn` compiles `bootstrap/karatc` into a **292,864 B** PE32+ and its
 machine code at **292,864 B** → the same 416,069 B of C out of it; its stage-0b rung is the Rust
 direct backend at **240,640 B** writing the same C. `bootstrap/subset.ps1` 9/9 crates compiled by
 `karatc` and identical to `karat run`, 3 refused by name; `bootstrap/gui.ps1` 21/21.
+
+## Baseline, re-measured 2026-12-24, after a batch that found nothing to fix
+
+No compiler code changed. Ten statement-and-expression shapes — both signs of `/` and `%`, unary
+minus on a field and a call, an `if` body, two compound assignments, a nested loop with `continue`
+outside and `break` inside, the four bit operators, the three escapes, `.len()` twice, a comparison
+in a `let`, and `-1 as u8 as i64` — printed the interpreter's lines from an image byte for byte on
+the first compile, and they are now `bootstrap/karatn/examples/ops.krt` (`12 § 8.60`).
+`bootstrap/karatn.ps1` **141/141**; `diff` **63 files / 148,220 tokens**; `shape` **1,055 items**;
+`census` **672 fn / 13,646 statements**, 0 mismatches; `karat check` 20 crates / 22 files / **614 fn /
+363 goals** — a fixture lives beside a crate, so the census counts it and the check does not. Every
+image size is where v0.79 left it: stage 0 **668,160 B**, the fixpoint **805,376 B**, the C route
+**705,467 B**, `karatc` as machine code **292,864 B**, `selfhost` **158,912 B** / FNV-1a
+`1DC04031E6BEE7B9`, `ladder` 7/7; `agree` 19/0, `native` 25/25 (323,584 B), `proofs` 11 crates /
+113 comparisons, `subset` 9/9 + 3 refused, `gui` 21/21, `tests/run.ps1` 6/6, `tests/bench.ps1` inside
+every ceiling.

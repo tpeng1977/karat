@@ -1,3 +1,35 @@
+## v0.80 — ten shapes a probe batch did not have to fix, and the ones it recorded
+
+No compiler code changed. The batch asked the two engines ten shapes that are easy to get wrong
+quietly — division and modulo with both signs, unary minus on a field and on a call, a function whose
+body is an `if`, two compound assignments on fields, a nested loop whose `continue` is in the outer
+and whose `break` is in the inner, the four bit operators, the three escapes, `.len()` on a binding
+and on a literal, a comparison stored in a `let`, and two casts — and the image printed exactly the
+interpreter's lines, byte for byte, on the first compile.
+
+Two of them are worth pinning. `-7 / 2` is `-3` and `-7 % 2` is `-1` in both engines: `idiv`
+truncates toward zero, which is what Rust's `/` and `%` do, and the remainder's sign is the
+dividend's — a floor-division language would need a routine on both sides of that line.
+`-1 as u8 as i64` is `-1` from both: a chain nobody writes on purpose, kept because it catches a
+backend that reinterprets a value instead of converting it.
+
+`bootstrap/karatn/examples/ops.krt` is the thirty-second example — 131 B of output and 14,848 B of
+image, the same from stages 0, 1 and 2 — and pins all ten. Its expected bytes came from `karat run`
+first, and `bootstrap/karatn.ps1` names it in both places that name a fixture.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **141/141** (three new checks, no size
+moved); `diff` 63 files / **148,220 tokens**; `shape` **1,055 items**; `census` **672 fn / 13,646
+statements**, all 0 mismatches; `karat check` 20 crates / 22 files / **614 fn / 363 goals** — the
+output fixtures live beside a crate rather than inside one, which is why the census rose by three
+functions and the check did not; stage 0 **668,160 B**, fixpoint **805,376 B**, C route **705,467 B**,
+`selfhost` 158,912 B / FNV-1a `1DC04031E6BEE7B9`, `ladder` 7/7, `agree` 19/0, `native` 25/25
+(323,584 B), `proofs` 11 crates / 113 comparisons, `subset` 9/9 + 3 refused, `gui` 21/21, `run` 6/6,
+`bench` inside every ceiling.
+
+The next slice is the `ui` direct backend (`00 § Open`), starting with the import table: a row per
+function instead of ten hand-numbered slots, one descriptor per DLL, and the hint/name block built
+from a prefix sum.
+
 ## v0.79 — an empty literal learns at its first `push`, and a chain does not stop at a struct
 
 Three shapes from one probe batch, three disagreements with `karat run`.

@@ -205,10 +205,15 @@ $expected = @{
     # a `str` field reached through an element, plus a chain that answers a struct and then a
     # double (`12 § 8.58`).
     'arrels'  = "p 2.0 3.0`nd 1.5 -0.25`nn ab`nchain 9.0`ncopy 0.0`n"
+    # Ten shapes a probe batch ran and found no disagreement in: division and modulo with both
+    # signs, unary minus on a field and on a call, an `if` body, compound assignment on two
+    # fields, a nested loop with `continue` outside and `break` inside, the four bit operators,
+    # the three escapes, `.len()` twice, a comparison in a `let`, and two casts (`12 § 8.60`).
+    'ops'     = "div -3 mod -1 div2 -3 mod2 1`nneg -3 -3`npick 7 9`ncmp 6 6`nloop 103`nbits 20 15 8 15`nesc [a`tb] [c\d] [e""f]`nlen 5 3`nbool true`ncast 3 -1`n"
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

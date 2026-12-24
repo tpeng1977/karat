@@ -3411,6 +3411,30 @@ tokens**; `shape` **1,051 items**; `census` **669 fn / 13,617 statements**, 0 mi
 `proofs` 11 crates / 113 comparisons; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21;
 `run` 6/6.
 
+### 8.60 Ten shapes the batch did not have to fix, recorded
+
+A probe batch of ten statement-and-expression shapes — division and modulo with both signs, unary
+minus on a field and on a call, a function whose body is an `if`, two compound assignments on fields,
+a nested loop whose `continue` is in the outer and whose `break` is in the inner, the four bit
+operators, the three escapes, `.len()` on a binding and on a literal, a comparison stored in a `let`,
+and two casts — came back with **no disagreement**: every line the image printed was the line
+`karat run` printed, byte for byte, on the first compile.
+
+Two are worth naming, because they are the shapes where a backend goes wrong quietly. `-7 / 2` is
+`-3` and `-7 % 2` is `-1` in both engines: `idiv` truncates toward zero, which is what Rust's `/` and
+`%` do, and the sign of the remainder is the dividend's — a language that chose floor division would
+need a routine on both sides of this line. And `-1 as u8 as i64` is `-1` from both engines: a cast
+chain nobody writes on purpose, recorded because it is the shape that catches a backend which
+reinterprets a value instead of converting it.
+
+`bootstrap/karatn/examples/ops.krt` is the thirty-second example — 131 B of output, 14,848 B of image,
+the same from stages 0, 1 and 2 — and pins all ten shapes.
+Measured: `bootstrap/karatn.ps1` **141/141**; `diff` 63 files / **148,220 tokens**; `shape` **1,055
+items**; `census` **672 fn / 13,646 statements**, 0 mismatches; `karat check` 20 crates / 22 files /
+**614 fn / 363 goals** — the output fixtures live beside a crate rather than inside one, which is
+why the census rose by three functions and the check did not; stage 0 668,160 B, the fixpoint
+805,376 B and the C route 705,467 B are unmoved, because no compiler code changed.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
