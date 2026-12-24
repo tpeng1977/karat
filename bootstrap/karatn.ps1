@@ -197,9 +197,10 @@ $expected = @{
     'arrstruct' = "2 1.50 -1.25`n1.50 3.75 1.00`ndt=0.001 c=-1.25 small=true`nv=0.001`n1.0 0.0 100.0 3.0`n`n"
     'strmeth' = "content-type=Application/JSON`ntrue false true`nhdr=2 len=16`n3 [a,b,c]`n"
     'braces' = "a{b}c`n{7}`n{}`nx } y {lit}`n{{7}}`n"
+    'struct-print' = "P { x: 1, y: 2 }`n[P { x: 1, y: 2 }]`nQ { name: hi, ok: true, dt: 1.5, n: 42 }`nQ { name: hi, ok: true, dt: 1.5, n: 42 }`nOuter { tag: t, inner: Inner { v: -3 } }`nRow { xs: [3, 4], name: n }`nNames { names: [a, b], n: 2 }`nP { x: 0, y: 0 }`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -317,17 +318,17 @@ if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not fi
 $said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
 $empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
 Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*the window module*ui*not in this compiler*') ("stage 0 refused gui-demo by name, wrote no image, exit 65: `"$said`"")
-#    A refusal with a number on it, and the number is the point: `{}` on a whole struct value.
-#    `karat run` writes `P { x: 1, y: 2 }`; here a struct is a block of one-word fields and the field
-#    names are not in the image, so `{}` on `p` is refused by name instead of printing the address of
-#    that block. `check 100` is the answer that is not a lie (`12 § 8.37`).
-$spSrc = Join-Path $crate 'examples\struct-print.krt'
-$spExe = Join-Path $work 'struct-print.exe'
-$p = Start-Process $stage0 -ArgumentList ('"' + $spSrc + '"'), ('"' + $spExe + '"') -RedirectStandardOutput (Join-Path $work 'sp.out') -RedirectStandardError (Join-Path $work 'sp.err') -PassThru -NoNewWindow
-if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'struct-print: stage 0 did not finish in 30 s' }
-$said = (Get-Content (Join-Path $work 'sp.err') -Raw).Trim()
-$empty = (-not (Test-Path $spExe)) -or ((Get-Item $spExe).Length -eq 0)
-Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 100*') ("stage 0 refused ``{}`` on a struct by name, wrote no image, exit 65: `"$said`"")
+#    What a struct's rendering does *not* carry, said with a number: a field width. `{:>6}` on a
+#    struct is a padded rendering, and padding a block's text is a string operation this compiler
+#    has no rule for; `check 98` says so instead of printing the block's address (`12 § 8.49`).
+$spW = Join-Path $work 'struct-width.krt'
+Set-Content -Path $spW -Value "struct P { x: i64 }`nfn main() { let p = P { x: 1 }; println!(`"[{:>6}]`", p); }" -NoNewline -Encoding utf8
+$spWExe = Join-Path $work 'struct-width.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $spW + '"'), ('"' + $spWExe + '"') -RedirectStandardOutput (Join-Path $work 'spw.out') -RedirectStandardError (Join-Path $work 'spw.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'struct-width: stage 0 did not finish in 30 s' }
+$said = (Get-Content (Join-Path $work 'spw.err') -Raw).Trim()
+$empty = (-not (Test-Path $spWExe)) -or ((Get-Item $spWExe).Length -eq 0)
+Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 98*') ("stage 0 refused a field width on a struct, wrote no image, exit 65: `"$said`"")
 
 #    `["a", "b"]` used to be refused at `check 94`, because an array was eight-byte words with no
 #    element type and `{}` on a read would have printed an address where `karat run` prints text.

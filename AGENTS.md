@@ -70,20 +70,20 @@ vendor/core/ net/ ui/  item names the OS, service and window crates check agains
 bootstrap/             compiler stages written in Karat and compiled by `karat build`
 bootstrap/lexer/       the front end written in Karat: two stages, one crate, one exe
   src/main.krt         stage 0: a lexer whose census is diffed against `karat tokens` (385 lines)
-  src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (490 lines)
+  src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (493 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (3,804 lines);
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,293 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (937 lines)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,631 lines, 62,806 B)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (4,860 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,317 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -107,7 +107,7 @@ tests/native.ps1       the eighth gate: for every crate under tests/native, inte
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
-  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,593 lines)
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,605 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
   src/native.rs        the direct backend: AST -> x86-64 -> PE32+, with a runtime made of
@@ -116,7 +116,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (4,020 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (5,709 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -1362,3 +1362,34 @@ through `karat native`, the fixpoint at **744,960 B** from the pipe, an argument
 for `karatn`; `bootstrap/ladder.ps1` **7/7** (stage 0b 228,352 B, stage 2 440,007 B). `karatn` is
 11,194 lines / 262 functions / 129 goals.
 
+
+## Baseline, re-measured 2026-12-24, after a whole struct learned to print
+
+`{}` on a struct now answers the same sentence in all three engines. `karat run` and `karatn` and
+`karat build` print `P { x: 1, y: 2 }`; `karatn` wrote the rendering in pieces straight to the
+stream (`struct_render`, recursive through a field block, `check 100` past eight levels) so no
+concatenation can put an address in the line, and the `c` backend grew one `krt_show_S_<n>` per
+struct plus `krt_show_i64_arr`/`krt_show_f64_arr`/`krt_show_str_arr`/`krt_show_bytes`, reached from
+`str_of`, so `{}`, `format!` and `{:<40}` all render. Two `ty_kind` answers were false — `[str]` and
+`bytes` were both `KIND_ARR`, which printed element addresses in a field and a buffer's bytes where
+the evaluator prints `[N bytes]` — and `{:?}` is the empty spec rather than `check 98`. The `c`
+backend's `{}` on an integral `f64` was `1` where the evaluator's is `1.0`; `krt_f64_disp` is that
+sentence in one place now, which moved `bootstrap/karatc/tests/t03-struct.expected` from `len2 25`
+to `len2 25.0` — an expectation that had been pinning the wrong answer (rule 9).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 589 functions
+/ 352 goals**; `diff`/`shape`/`census` **58 files / 138,679 tokens / 991 items / 634 functions /
+12,722 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures
+(9 crates inside `karatc`'s subset); `tests/native.ps1` 24/24 over 319,488 B; `tests/proofs.ps1
+-Fuzz 30` 10 crates / 112 comparisons / 0 failures; `tests/bench.ps1` inside every ceiling;
+`bootstrap/gui.ps1` 14/14; `bootstrap/selfhost.ps1` the C fixpoint at **149,493 B**, stage 2 at
+343,812 B, FNV-1a `B3B099D52546DF60`, 4/4.
+
+`bootstrap/karatn.ps1` **124/124** — `struct-print` is a byte-for-byte row now (eight lines: nested
+blocks, `[i64]`, `[str]`, `{:?}`, `print!`), and a width on a struct is refused by name with
+`check 98` — with stage 0 at **624,128 B** through `karat native` (266 fns, 619,177 B of x86-64, 127
+strings), the fixpoint at **751,616 B** from the pipe, an argument, the compiler's own `write_bytes`
+and the C route (`karatn-c.exe` **675,995 B**), and `karatc` writing **388,098 B** of C for
+`karatn`; `bootstrap/ladder.ps1` **7/7** (stage 2 442,303 B, machine-code `karatc` 278,528 B).
+`bootstrap/subset.ps1` 8/8 + 4 refused. `karatn` is 11,317 lines / 266 functions / 130 goals;
+`karatc` 4,293 / 129 / 75; `tools/karat` 15,372 lines.

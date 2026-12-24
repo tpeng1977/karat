@@ -963,17 +963,25 @@ static void krt_put_i64(int64_t v, int64_t width, int64_t align) {
     krt_pad(b, width, align, 2);
 }
 
+/* `{}` on a double is `fmt_float` in `interp.rs`: an integral value below 1e15 keeps its `.0`,
+   so `1.0` does not print as `1`. This is the one sentence three engines have to agree on, and
+   it is here rather than in each printer because all three printers call it (`12 § 8.50`). */
+static void krt_f64_disp(char* b, size_t cap, double v) {
+    if (v == trunc(v) && fabs(v) < 1e15) snprintf(b, cap, "%.1f", v);
+    else snprintf(b, cap, "%.15g", v);
+}
+
 static void krt_put_f64_f(double v, int64_t width, int64_t align, int64_t prec, FILE* f) {
     char b[96];
     if (prec >= 0) snprintf(b, sizeof b, "%.*f", (int)prec, v);
-    else snprintf(b, sizeof b, "%.15g", v);
+    else krt_f64_disp(b, sizeof b, v);
     krt_pad_f(b, width, align, 2, f);
 }
 
 static void krt_put_f64(double v, int64_t width, int64_t align, int64_t prec) {
     char b[96];
     if (prec >= 0) snprintf(b, sizeof b, "%.*f", (int)prec, v);
-    else snprintf(b, sizeof b, "%.15g", v);
+    else krt_f64_disp(b, sizeof b, v);
     krt_pad(b, width, align, 2);
 }
 
@@ -1024,11 +1032,55 @@ static void krt_buf_i64(krt_buf* b, int64_t v, int64_t width, int64_t align) {
 static void krt_buf_f64(krt_buf* b, double v, int64_t width, int64_t align, int64_t prec) {
     char t[96];
     if (prec >= 0) snprintf(t, sizeof t, "%.*f", (int)prec, v);
-    else snprintf(t, sizeof t, "%.15g", v);
+    else krt_f64_disp(t, sizeof t, v);
     krt_buf_pad(b, t, width, align ? align : 2);
 }
 
 static krt_str krt_buf_take(krt_buf* b) { return b->p; }
+
+/* The whole-value renderings `{}` prints, one per element kind: `[1, 2, 3]`, `[a, b]`,
+   `[3 bytes]` — the text `karat run` prints for a buffer, never the address of one. A struct's
+   rendering is one function per type, written where the type is declared (`12 § 8.50`). */
+static krt_str krt_show_i64_arr(krt_arr a) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, "[", 1);
+    for (int64_t i = 0; i < a.n; i++) {
+        if (i) krt_buf_add(&b, ", ", 2);
+        krt_buf_i64(&b, ((const int64_t*)a.p)[i], -1, 0);
+    }
+    krt_buf_add(&b, "]", 1);
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_f64_arr(krt_arr a) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, "[", 1);
+    for (int64_t i = 0; i < a.n; i++) {
+        if (i) krt_buf_add(&b, ", ", 2);
+        krt_buf_f64(&b, ((const double*)a.p)[i], -1, 0, -1);
+    }
+    krt_buf_add(&b, "]", 1);
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_str_arr(krt_arr a) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, "[", 1);
+    for (int64_t i = 0; i < a.n; i++) {
+        if (i) krt_buf_add(&b, ", ", 2);
+        krt_buf_str(&b, ((krt_str*)a.p)[i]);
+    }
+    krt_buf_add(&b, "]", 1);
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_bytes(krt_bytes x) {
+    char t[64];
+    snprintf(t, sizeof t, "[%lld bytes]", (long long)((const int64_t*)x)[0]);
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, t, strlen(t));
+    return krt_buf_take(&b);
+}
 
 #ifdef KRT_UI
 /* ---- the window host: a display list in, a window or a PNG out ---- */

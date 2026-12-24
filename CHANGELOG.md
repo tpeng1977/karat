@@ -1,3 +1,58 @@
+## v0.68 — a whole struct prints, and the three engines say the same sentence
+
+`karat run` prints `P { x: 1, y: 2 }` for `{}` on a struct. Two engines could not, and only one of
+them said so. `karatn` refused it by number (`check 100`, `12 § 8.37`); `karat build` — the backend
+this repository has been built with since it landed — emitted `krt_put_s(p_2, 0, 0)`, a `struct S_P`
+handed to a function that takes a `krt_str`, which is not a refusal but a `cc` error in the middle of
+a build. Both render it now, and the fixture that was the gate's refusal row (`struct-print.krt`) is
+a byte-for-byte row with eight lines including a nested block, a `[i64]` field, a `[str]` field, and
+`{:?}`.
+
+**The image writes the rendering in pieces.** `struct_sd_at` answers which `struct` an expression
+names and `struct_render` writes `Name`, `" { "`, each `name: value` and `" }"` straight to the
+stream through `__wstr`, one object at a time — no concatenation, so no address can reach the line
+even if a converter is wrong. A field that is itself a block moves into `bs + 8*(depth+1)` and
+recurses, eight levels deep, and the bound is `check 100` rather than a stack overflow.
+
+**Two field kinds were lies.** `ty_kind` answered `KIND_ARR` for `[str]` and for `bytes`: the first
+printed `Names { names: [5368730200, 5368730216], n: 2 }` — element addresses in the shape of
+numbers — and the second printed a buffer's elements where `karat run` prints `[3 bytes]`. They are
+`KIND_ARRSTR` and `KIND_BYTES` now, and the moment `[str]` told the truth `s.push("ka")` stopped
+parsing (`check 63`) because `sym_arr` answered a three-answer question with two; it answers three
+now.
+
+**`{:?}` is Display.** The spec parser accepted a width and a precision and refused everything else
+with `check 98`, `?` included — and `println!("{:?}", p)` is the form a reader reaches for first.
+The interpreter prints the same text for both, so `?` is the empty spec. A *width* on a struct is
+still refused, by number, and gate 9 says so on a named row.
+
+**The `c` backend, and the array it could not print either.** `show_structs` writes one
+`krt_show_S_<n>` per struct with the string builder `format!` already has — prototypes first, so a
+field may be of a type declared further down — and `str_of` names the struct, array and `bytes`
+renderings, so `{}`, `format!` and `{:<40}` all reach them. `{}` on a whole array was the same
+defect, one hour old: `[1, 2, 3]` where `cc` had been handed a `krt_arr`.
+
+**And the sentence about a double.** `{}` on an `f64` is `fmt_float`: an integral value below `1e15`
+keeps its `.0`. The image had that rule since § 8.43; the `c` backend printed `1 2.5 100` where
+`karat run` prints `1.0 2.5 100.0`. `krt_f64_disp` is that rule in one place and all three printers
+call it, which moved `bootstrap/karatc/tests/t03-struct.expected` from `len2 25` to `len2 25.0` —
+the old text pinned a wrong answer, and the new text was taken from `karat run` first (rule 9).
+
+**The bug worth remembering printed the right thing.** The first version wrote the rendering and then
+fell through to the object path, handing the block to `__wstr` as if it were a string object: every
+byte of `P { x: 7 }` was correct and the process died with `0xC0000005` afterwards. What found it was
+`objdump -d` on a three-line fixture — after the last `call __wstr` the code went on into
+`mov [rbp-16], rax` with `rax` holding the byte count.
+
+Measured: `bootstrap/karatn` is 11,317 lines / 266 functions / 130 goals; stage 0 is 624,128 B (266
+fns, 619,177 B of x86-64, 127 strings) through `karat native`; the fixpoint is 751,616 B from the
+pipe, an argument, the compiler's own `write_bytes` and the C route (`karatn-c.exe` 675,995 B);
+`karatc` writes 388,098 B of C for `karatn` and is 278,528 B as machine code; gate 9 is **124/124**;
+`bootstrap/selfhost.ps1` the C fixpoint at 149,493 B and 4/4; `bootstrap/ladder.ps1` 7/7;
+`bootstrap/subset.ps1` 8/8 + 4 refused; `tests/agree.ps1` 19 checks; `bootstrap/gui.ps1` 14/14;
+`tests/proofs.ps1 -Fuzz 30` 10 crates / 112 comparisons / 0 failures; `check` exits 0 over 20 crates
+/ 22 files / 589 functions / 352 goals; `diff`/`shape`/`census` 58 files / 138,679 tokens / 991 items
+/ 634 functions / 12,722 statements / 0 mismatches.
 ## v0.67 — `karatn` reaches `compute` and `accel`: the accelerator builtins, with no threads and no loader
 
 Gate 9 is **121/121** with two rows that did not exist: `examples/compute` — `vendor/math` plus a

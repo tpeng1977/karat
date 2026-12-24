@@ -2061,3 +2061,43 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   the even 132 and 132 + 26 ends at 158. They are a table a reader can add up, which is the only
   reason a hand-built `.rdata` is defensible; `bootstrap/karatn.ps1` would have said so on the
   first row if any of the three were off by four.
+
+## Pass 92 — v0.68: a whole struct prints, and the shape of "the sentence three engines must share"
+
+- **R92-01** `{}` on a struct was answered three ways: `karat run` printed `P { x: 1, y: 2 }`,
+  `karatn` refused it with a number, and `karat build` emitted `krt_put_s(p_2, 0, 0)` — a block
+  handed to a function that takes a string, i.e. a `cc` error rather than an answer. The refusal was
+  the *defensible* one and the third was the defect: a diagnostic a reader can act on beats a
+  compiler error in the middle of a build, and both are worse than the rendering, which needed no
+  new data at all — the type table already held the field names and the kind of each. A backend's
+  "I cannot" should be a sentence, and the sentence should be checked against what the backend
+  already knows.
+- **R92-02** The first working version printed the right bytes and then died with `0xC0000005`. The
+  branch wrote the rendering straight to the stream and fell through into the object path, which
+  handed the block to `__wstr` as if it were a string object. `P { x: 7 }` came out perfect and the
+  process was dead: a *correct* line is harder to argue with than a wrong one, because the line is
+  the only evidence a reader has. What found it was `objdump -d` on a three-line fixture — after the
+  last `call __wstr` the code went on into `mov [rbp-16], rax` with `rax` holding a byte count. The
+  lesson is mechanical: when a feature "works" and the program dies, disassemble before theorising;
+  the emitted code says which path was taken, and the source says which one was meant.
+- **R92-03** `ty_kind` recorded `KIND_ARR` for `[str]` and for `bytes`. The first printed element
+  *addresses* in the shape of numbers inside a struct field, the second printed a buffer's elements
+  where `karat run` prints `[3 bytes]`. A kind is a claim every consumer relies on, and two of them
+  were false; the second-order damage is the interesting part — the moment `[str]` told the truth,
+  `s.push("ka")` became a parse error (`check 63`) because `sym_arr` had been written against two
+  of the three kinds that hold an array. `sym_arr` answers three now, and `bytes` is deliberately
+  outside it because its `x[i]` is `byte_at`.
+- **R92-04** `{:?}` was refused with the same `check 98` as a fill character or an alignment this
+  subset does not carry. It is the form a reader writes first when a struct will not print, and the
+  interpreter has no Debug-only rendering at all (`fmt_float`, and `01 § 19` lists none), so the
+  refusal was charging a reader for a distinction the language does not make. A width on a struct
+  *is* still refused, by number, and gate 9 has the row.
+- **R92-05** No example in this repository prints a whole struct, which is why the `c` backend's
+  invalid C survived from the day structs were laid out: `check` does not type a `{}` slot against
+  the printer, and no gate ever handed one to `cc`. The fix came with the second engine's rendering
+  (`krt_show_S_<n>` per struct, `str_of` naming it, `krt_show_*_arr` for the arrays that had the
+  same defect) plus the f64 sentence — `{}` on an integral double keeps its `.0` — in one runtime
+  function three printers call. That moved `bootstrap/karatc/tests/t03-struct.expected` from
+  `len2 25` to `len2 25.0`: the checked-in expectation had been pinning the *old* answer, which is
+  the failure mode rule 9 exists for, and the new text was taken from `karat run` before the
+  compiler was run.

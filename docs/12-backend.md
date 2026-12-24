@@ -2281,11 +2281,12 @@ through to the number printer and printed `123076608`, an address in the shape o
 `print_slot` now asks `bytes_is_buf`, `str_arr_is_lit` and `let_is_arr` about the expression itself
 when the slot does not answer, which is the same three-way decision one level down.
 
-**A struct is refused by name: `check 100`.** `karat run` writes `P { x: 1, y: 2 }`, and this
+**A struct was refused by name: `check 100`.** `karat run` writes `P { x: 1, y: 2 }`, and this
 compiler's struct is a block of one-word fields with no names and no field types in the image —
 `p.x` is an offset it computed, not a lookup. Printing the block's address instead would be a wrong
-answer that looks like data, so `whole_struct_kind` refuses `{}` on a whole struct value
-(`examples/struct-print.krt`) while `p.x` keeps printing the number it is.
+answer that looks like data, so `whole_struct_kind` refused `{}` on a whole struct value
+(`examples/struct-print.krt`) while `p.x` kept printing the number it is. The refusal is gone as of
+§ 8.49: the type table already knew the field names and their kinds, which is all a rendering needs.
 
 **Three bugs, and two of them printed the wrong thing rather than dying.** `mov byte [rcx], imm8` in
 `__bshow` ran with the write position at zero, so the digits overwrote the `[` and the line came out
@@ -2771,6 +2772,81 @@ from one file of 11,194 lines; `bootstrap/karatn.ps1` **121/121**; stage 0 is **
 for `karatn`, and `bootstrap/ladder.ps1` is 7/7.
 
 
+### 8.49 A whole struct prints, and three engines agree on the text
+
+`karat run` prints `P { x: 1, y: 2 }` for `{}` on a struct. Two of the three engines could not. The
+image refused it (`check 100`, § 8.37), and `karat build` — the *mature* backend, the one that has
+been compiling this repository since v0.16 — emitted `krt_put_s(p_2, 0, 0)`: a `struct S_P` handed
+to a function that takes a `krt_str`, so `cc` rejected the C and the crate did not build at all. A
+refusal is an answer; that was not one. Both are closed, and the number to watch was never the
+address — it was that the type table already held the two things a rendering needs, the field names
+and the kind of each.
+
+**In the image, the rendering is written to the stream in pieces.** `struct_sd_at` answers which
+`struct` an expression names (the same walk `whole_struct_kind` did, returning an id instead of a
+boolean), and `struct_render` writes `Name`, `" { "`, each `name: value`, and `" }"` through
+`__wstr`, one object at a time. Nothing is concatenated into a big string, so a block's address has
+no path to the line even if a converter is wrong. A field's kind chooses the printer: `__i2s`,
+`__b2s`, `__f2sh`, the object itself for a `str`.
+
+**A block inside a block moves into a frame slot and recurses.** The field is an address; it is
+stored at `bs + 8*(depth+1)` and `struct_render` is called on that slot, so `Outer { tag: t, inner:
+Inner { v: -3 } }` prints as itself rather than as one word. `depth` is bounded at eight — deeper
+than any source this subset has been handed — and the bound is a `check 100`, not a stack overflow.
+
+**Two field kinds were lies and one was missing.** `ty_kind` answered `KIND_ARR` for `[str]` and for
+`bytes`. The first printed `Names { names: [5368730200, 5368730216], n: 2 }` — element addresses in
+the shape of numbers, exactly the failure § 8.19 and § 8.37 were about, one level in; the second
+printed a buffer's elements where `karat run` prints `[3 bytes]`. They are `KIND_ARRSTR` and
+`KIND_BYTES` now. The second consequence is the interesting one: the moment `[str]` told the truth,
+`s.push("ka")` stopped parsing (`check 63`) because `sym_arr` knew `KIND_ARR` and `[Struct]` and not
+`KIND_ARRSTR` — a slot that holds an array was being asked a question with three answers and
+answering two. It answers three now, and `bytes` is deliberately still outside: its `x[i]` is
+`byte_at`, not a word load.
+
+**`{:?}` is Display, and it was a refusal.** The spec parser accepted a width and a precision and
+answered `check 98` for everything else, `?` included — and `println!("{:?}", p)` is the form a
+reader reaches for first. The interpreter prints the same text for `{}` and `{:?}` (`fmt_float` in
+`interp.rs`, and `01 § 19` lists no Debug-only rendering), so `?` is the empty spec and costs one
+comparison.
+
+**A width on a struct is still refused, by number.** `[{:>6}]` on a block is a padded rendering and
+padding is a string operation this compiler has no rule for; `check 98` says so, and gate 9 has the
+row (`stage 0 refused a field width on a struct ... (check 98)`) rather than the claim.
+
+**The `c` backend renders it with the string builder `format!` already has.** `show_structs` writes
+one `krt_show_S_<n>` per struct — prototypes first, because a field may be of a type declared further
+down — and each is `krt_buf_init`, the name, `name: `, one `krt_buf_*` per field, ` }`, `krt_buf_take`.
+A nested struct and an array field call the same rendering one level down; `str_of` names them, so
+`{}`, `format!("{}", p)` and `{:<40}` all reach it through the one function every print site already
+calls. The array renderings are three runtime functions (`krt_show_i64_arr`, `krt_show_f64_arr`,
+`krt_show_str_arr`) plus `krt_show_bytes`, which is also what `{}` on a whole array now prints — the
+same defect as the struct's, found in the same hour, `[1, 2, 3]` where `cc` had been given a
+`krt_arr`.
+
+**And the sentence about a double.** `{}` on an `f64` is `fmt_float`: an integral value below `1e15`
+keeps its `.0`, so `1.0` does not print as `1`. The image had that rule in `__f2sh` since § 8.43; the
+`c` backend printed `1 2.5 100` where `karat run` prints `1.0 2.5 100.0`, and had since the first
+float. `krt_f64_disp` is the rule in one place and the three printers call it. That moved
+`bootstrap/karatc/tests/t03-struct.expected` from `len2 25` to `len2 25.0`: the old text pinned a
+wrong answer, which is what rule 9 exists to catch, and the new text was taken from `karat run`
+before the compiler was run.
+
+**The bug worth remembering is the one that printed the right thing.** The first version wrote the
+whole rendering to the stream and then fell *through* to the object path, which handed the block to
+`__wstr` as if it were a string object: `P { x: 7 }` came out, every byte of it correct, and the
+process died with `0xC0000005` afterwards. A rendering that is right and a program that is dead is
+harder to read than a wrong line, because the line says the feature works. What found it was
+`objdump -d` on a three-line fixture: after the last `call __wstr` the code kept going into
+`mov [rbp-16], rax` with `rax` holding the byte count.
+
+**Measured.** `karat check examples vendor bootstrap --deny-warnings` is **589 functions and 352
+goals** over 20 crates; `bootstrap/karatn.ps1` is **124/124** with `struct-print.krt` as a
+byte-for-byte row and the width refusal beside it; stage 0 is **624,128 B** (266 fns, 619,177 B of
+x86-64), the fixpoint **751,616 B**, `karatn-c.exe` **675,995 B**; `bootstrap/selfhost.ps1` the C
+fixpoint at **149,493 B** with 4/4; `bootstrap/ladder.ps1` **7/7**; `bootstrap/subset.ps1` 8/8 + 4
+refused; `tests/agree.ps1` 19 checks; `bootstrap/gui.ps1` 14/14; `tests/proofs.ps1 -Fuzz 30` 10
+crates / 112 comparisons / 0 failures. `bootstrap/karatn` is 11,317 lines and 266 functions.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

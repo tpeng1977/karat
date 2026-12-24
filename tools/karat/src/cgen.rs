@@ -1808,6 +1808,61 @@ impl Cg {
         Ok(())
     }
 
+    /// One `krt_show_S_<n>` per struct the crate declares: the text `{}` prints for a value of
+    /// that type, built with the same string builder `format!` uses, so a struct inside a struct
+    /// and an array inside a struct render as the block and the array they are — the strings
+    /// `karat run` prints, byte for byte (`12 § 8.50`). Prototypes first, because a field may be
+    /// of a type declared further down.
+    fn show_structs(&mut self, prog: &Program) -> R<()> {
+        let mut protos: Vec<String> = Vec::new();
+        let mut bodies: Vec<String> = Vec::new();
+        for s in &prog.structs {
+            if s.fields.is_empty() || native_ty(&s.name).is_some() {
+                continue;
+            }
+            protos.push(format!(
+                "static krt_str krt_show_S_{0}(struct S_{0} self);",
+                s.name
+            ));
+            let mut b = String::new();
+            b.push_str(&format!(
+                "static krt_str krt_show_S_{0}(struct S_{0} self) {{\n    krt_buf b; krt_buf_init(&b);",
+                s.name
+            ));
+            let open = format!("{} {{ ", s.name);
+            b.push_str(&format!(
+                "\n    krt_buf_add(&b, \"{open}\", {});",
+                open.chars().count()
+            ));
+            for (i, f) in s.fields.iter().enumerate() {
+                let ty = match s.field_types.get(i) {
+                    Some(t) => self.ty_text(t)?,
+                    None => Ty::I64,
+                };
+                if i > 0 {
+                    b.push_str("\n    krt_buf_add(&b, \", \", 2);");
+                }
+                let lab = format!("{f}: ");
+                b.push_str(&format!(
+                    "\n    krt_buf_add(&b, \"{lab}\", {});",
+                    lab.chars().count()
+                ));
+                b.push_str(&format!("\n    {}", show_add(&ty, &format!("self.{f}"))?));
+            }
+            b.push_str("\n    krt_buf_add(&b, \" }\", 2);\n    return krt_buf_take(&b);\n}");
+            bodies.push(b);
+        }
+        for p in &protos {
+            self.line(p);
+        }
+        for b in &bodies {
+            for l in b.lines() {
+                self.line(l);
+            }
+        }
+        Ok(())
+    }
+
     fn decls(&mut self, prog: &Program) -> R<()> {
         self.line("");
         for s in &prog.structs {
@@ -1830,6 +1885,7 @@ impl Cg {
             line.push_str(" };");
             self.line(&line);
         }
+        self.show_structs(prog)?;
         let consts: Vec<(String, Ty, Expr)> =
             prog.consts.iter().map(|(n, e)| (n.clone(), Ty::I64, e.clone())).collect();
         for (name, _, e) in consts {
@@ -3934,9 +3990,58 @@ fn print_call_io(ty: Ty, val: &str, width: i64, align: i64, prec: i64, buf: Opti
 
 fn str_of(ty: &Ty, val: &str) -> String {
     match ty {
-        Ty::Bool => format!("krt_bool_str({})", val),
+        Ty::Bool => format!("krt_bool_str({val})"),
+        Ty::Bytes => format!("krt_show_bytes({val})"),
+        Ty::Arr(e) => match arr_kind(e) {
+            Ok(k) => format!("krt_show_{k}_arr({val})"),
+            // An element kind the renderer does not name stays as it was: `{}` on it is then a
+            // `cc` error, which is loud and local rather than a silent address.
+            Err(_) => val.to_string(),
+        },
+        Ty::Struct(n) if native_ty(n).is_none() => format!("krt_show_S_{n}({val})"),
         _ => val.to_string(),
     }
+}
+
+/// The one C statement that appends a value of type `t` (the expression `v`) to the string builder
+/// `b` a struct's rendering owns. The scalar kinds go to their own printer; a block, an array and
+/// a buffer go to the whole-value rendering of that kind, which is what makes a nested struct and
+/// an array field print as `karat run` prints them (`12 § 8.50`).
+fn show_add(t: &Ty, v: &str) -> R<String> {
+    Ok(match t {
+        Ty::I64 => format!("krt_buf_i64(&b, {v}, -1, 0);"),
+        Ty::F64 => format!("krt_buf_f64(&b, {v}, -1, 0, -1);"),
+        Ty::Bool => format!("krt_buf_str(&b, krt_bool_str({v}));"),
+        Ty::Str => format!("krt_buf_str(&b, {v});"),
+        Ty::Bytes => format!("krt_buf_str(&b, krt_show_bytes({v}));"),
+        Ty::Arr(e) => format!("krt_buf_str(&b, krt_show_{}_arr({v}));", arr_kind(e)?),
+        Ty::Struct(n) if native_ty(n).is_none() => {
+            format!("krt_buf_str(&b, krt_show_S_{n}({v}));")
+        }
+        _ => {
+            return err(&format!(
+                "`{{}}` on a struct field of type `{}`: the `c` backend renders words, doubles, \
+                 booleans, strings, buffers, arrays of numbers and strings, and structs",
+                t.c()
+            ))
+        }
+    })
+}
+
+/// The element kinds the whole-array rendering names: `krt_show_i64_arr`, `krt_show_f64_arr`,
+/// `krt_show_str_arr` (`12 § 8.50`).
+fn arr_kind(e: &Ty) -> R<&'static str> {
+    Ok(match e {
+        Ty::I64 => "i64",
+        Ty::F64 => "f64",
+        Ty::Str => "str",
+        _ => {
+            return err(&format!(
+                "`{{}}` on an array of `{}`: the `c` backend renders arrays of numbers and of strings",
+                e.c()
+            ))
+        }
+    })
 }
 
 fn describe(e: &Expr) -> String {
@@ -4927,17 +5032,25 @@ static void krt_put_i64(int64_t v, int64_t width, int64_t align) {
     krt_pad(b, width, align, 2);
 }
 
+/* `{}` on a double is `fmt_float` in `interp.rs`: an integral value below 1e15 keeps its `.0`,
+   so `1.0` does not print as `1`. This is the one sentence three engines have to agree on, and
+   it is here rather than in each printer because all three printers call it (`12 § 8.50`). */
+static void krt_f64_disp(char* b, size_t cap, double v) {
+    if (v == trunc(v) && fabs(v) < 1e15) snprintf(b, cap, "%.1f", v);
+    else snprintf(b, cap, "%.15g", v);
+}
+
 static void krt_put_f64_f(double v, int64_t width, int64_t align, int64_t prec, FILE* f) {
     char b[96];
     if (prec >= 0) snprintf(b, sizeof b, "%.*f", (int)prec, v);
-    else snprintf(b, sizeof b, "%.15g", v);
+    else krt_f64_disp(b, sizeof b, v);
     krt_pad_f(b, width, align, 2, f);
 }
 
 static void krt_put_f64(double v, int64_t width, int64_t align, int64_t prec) {
     char b[96];
     if (prec >= 0) snprintf(b, sizeof b, "%.*f", (int)prec, v);
-    else snprintf(b, sizeof b, "%.15g", v);
+    else krt_f64_disp(b, sizeof b, v);
     krt_pad(b, width, align, 2);
 }
 
@@ -4988,11 +5101,55 @@ static void krt_buf_i64(krt_buf* b, int64_t v, int64_t width, int64_t align) {
 static void krt_buf_f64(krt_buf* b, double v, int64_t width, int64_t align, int64_t prec) {
     char t[96];
     if (prec >= 0) snprintf(t, sizeof t, "%.*f", (int)prec, v);
-    else snprintf(t, sizeof t, "%.15g", v);
+    else krt_f64_disp(t, sizeof t, v);
     krt_buf_pad(b, t, width, align ? align : 2);
 }
 
 static krt_str krt_buf_take(krt_buf* b) { return b->p; }
+
+/* The whole-value renderings `{}` prints, one per element kind: `[1, 2, 3]`, `[a, b]`,
+   `[3 bytes]` — the text `karat run` prints for a buffer, never the address of one. A struct's
+   rendering is one function per type, written where the type is declared (`12 § 8.50`). */
+static krt_str krt_show_i64_arr(krt_arr a) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, "[", 1);
+    for (int64_t i = 0; i < a.n; i++) {
+        if (i) krt_buf_add(&b, ", ", 2);
+        krt_buf_i64(&b, ((const int64_t*)a.p)[i], -1, 0);
+    }
+    krt_buf_add(&b, "]", 1);
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_f64_arr(krt_arr a) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, "[", 1);
+    for (int64_t i = 0; i < a.n; i++) {
+        if (i) krt_buf_add(&b, ", ", 2);
+        krt_buf_f64(&b, ((const double*)a.p)[i], -1, 0, -1);
+    }
+    krt_buf_add(&b, "]", 1);
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_str_arr(krt_arr a) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, "[", 1);
+    for (int64_t i = 0; i < a.n; i++) {
+        if (i) krt_buf_add(&b, ", ", 2);
+        krt_buf_str(&b, ((krt_str*)a.p)[i]);
+    }
+    krt_buf_add(&b, "]", 1);
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_bytes(krt_bytes x) {
+    char t[64];
+    snprintf(t, sizeof t, "[%lld bytes]", (long long)((const int64_t*)x)[0]);
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_add(&b, t, strlen(t));
+    return krt_buf_take(&b);
+}
 "#;
 
 /// The window host, as C. Only a crate that draws pulls it in: `karat build` writes

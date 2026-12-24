@@ -5096,9 +5096,13 @@ fn sym_str(S: [i64], slot: i64) -> bool {
     S[S_SFLAG + slot] == KIND_STR
 }
 
+/// A slot that holds an array: a `[i64]`, a `[str]` or a `[Struct]`. All three are the same three
+/// words at run time, so `push`, `len` and `x[i]` are the same lowering; what differs is only what
+/// an element *is*, which is `sym_arr_sd`'s question and the kind's. A `bytes` is deliberately not
+/// here: its `x[i]` is `byte_at`, not a word load (`01 § 19`).
 fn sym_arr(S: [i64], slot: i64) -> bool {
     let k = S[S_SFLAG + slot];
-    k == KIND_ARR || k >= KIND_ARR_SD
+    k == KIND_ARR || k == KIND_ARRSTR || k >= KIND_ARR_SD
 }
 
 /// The struct an array's elements point at, or 0. `[Body]` is a `[i64]` of addresses, and the
@@ -5264,6 +5268,9 @@ fn ty_kind(src: str, S: [i64], u: i64, w: i64) -> i64 {
             }
             w2 += 1;
         }
+        if name_is(src, a2, w2, "str") {
+            return KIND_ARRSTR;      // `[str]`: an element is an object, and `{}` prints the array
+        }
         let sd2 = sd_find(src, S, a2, w2);
         if sd2 > 0 {
             return KIND_ARR_SD + sd2;
@@ -5271,7 +5278,7 @@ fn ty_kind(src: str, S: [i64], u: i64, w: i64) -> i64 {
         return KIND_ARR;
     }
     if name_is(src, u, w, "bytes") {
-        return KIND_ARR;
+        return KIND_BYTES;           // `{}` prints `[N bytes]`, not N numbers (`12 § 8.49`)
     }
     // `&V` and `&mut V` name the same thing `V` does: every struct is an address here, so a
     // reference is the value and there is nothing to load.
@@ -5802,27 +5809,130 @@ fn whole_arr_kind(src: str, S: [i64], p: i64) -> i64 {
     k
 }
 
-/// Is the expression a whole struct value, one whose `{}` would have to spell the type's name and
-/// every field? `p` and not `p.x`: a field is a number and prints as one. The interpreter writes
-/// `P { x: 1, y: 2 }`, which needs the field names in the image, and this backend has none — so the
-/// slot is refused by name rather than printing the address of the block (`12 § 8.37`).
-fn whole_struct_kind(src: str, S: [i64], p: i64) -> bool {
+/// The struct id whose *whole value* the expression starting at `p` is, or -1: `p` and not `p.x`,
+/// because a field is one word and prints as what it holds. A struct's name, its fields' names and
+/// each field's kind are in `S` (`S_SD`, `S_SFLD`) — which is the half of the answer that used to be
+/// missing, when this compiler refused the slot rather than print the block's address (`12 § 8.49`).
+fn struct_sd_at(src: str, S: [i64], p: i64) -> i64 {
     let q = skipws(src, p);
     let e = ident_end(src, q);
     if e == q {
-        return false;
+        return -1;
     }
     let slot = sym_find(src, S, q, e);
     if slot < 0 {
-        return false;
+        return -1;
     }
     let k = S[S_SFLAG + slot];
     if k < KIND_STRUCT || k >= KIND_ARR_SD {
-        return false;
+        return -1;
     }
     let a = byte_at(src, skipws(src, e));
-    a != 91 && a != 46 && a != 40
+    if a == 91 || a == 46 || a == 40 {
+        return -1;
+    }
+    k - KIND_STRUCT
 }
+
+/// A source range as a string object: the `lea`+`FIX_OBJ` a literal in the program emits, so a
+/// field's name is one interned object and no byte is copied by hand (`12 § 8.49`).
+fn lit_slice(S: [i64], C: [i64], src: str, a: i64, b: i64) {
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 5);                     // lea rax, [rip+0]
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    fx(S, FIX_OBJ, site, strobj(S, a, b));
+}
+
+/// `(rax = object)` → the object's bytes on the stream parked in the frame slot `h`. `KWRITE`
+/// takes the object in `rcx` and the handle in `rdx`, so the handle is reloaded here rather than
+/// kept in a register a converter would clobber (`12 § 8.49`).
+fn wstr_at(S: [i64], C: [i64], h: i64) {
+    x_mov(S, C, R_CX, R_AX);         // mov rcx, rax — the object
+    mov_load_r(S, C, R_DX, h);       // mov rdx, [rbp - h] — the stream
+    call_l(S, C, LBL_WSTR);
+}
+
+/// One struct rendered on the stream: `Name { f: v, g: v }`, byte for byte what `karat run` prints
+/// (`12 § 8.49`). The block is read through frame slot `bs`; a field that is itself a struct moves
+/// its block into `bs + 8*(depth+1)` and recurses, so a nested block prints as a block instead of
+/// as one word — and `depth` is bounded at eight, which is deeper than any source this subset has
+/// been handed (`12 § 8.49`).
+fn struct_render(S: [i64], C: [i64], src: str, sd: i64, bs: i64, depth: i64, h: i64) -> bool {
+    if depth >= 8 {
+        return false;
+    }
+    let npk = S[S_SD + (sd - 1) * 4];
+    let na = npk / 16777216;
+    let nb = npk - na * 16777216;
+    lit_slice(S, C, src, na, nb);
+    wstr_at(S, C, h);
+    lit_obj(S, C, " { ");
+    wstr_at(S, C, h);
+    let first = sd_first(S, sd);
+    let nf = sd_nf(S, sd);
+    let mut k = 0;
+    while k < nf invariant { k >= 0 } decreases { nf - k } {
+        if k > 0 {
+            lit_obj(S, C, ", ");
+            wstr_at(S, C, h);
+        }
+        let fpk = S[S_SFLD + (first + k) * 4];
+        let fa = fpk / 16777216;
+        let fb = fpk - fa * 16777216;
+        lit_slice(S, C, src, fa, fb);
+        wstr_at(S, C, h);
+        lit_obj(S, C, ": ");
+        wstr_at(S, C, h);
+        x_load(S, C, R_AX, bs);          // the block, the base `x_load_field` reads
+        x_load_field(S, C, k * 8);       // rax = the k-th field
+        let fk = fld_kind(S, sd, k);
+        if fk >= KIND_STRUCT {
+            let cs = bs + 8 * (depth + 1);
+            x_store(S, C, cs, R_AX);     // the field's block, in a slot of its own
+            if !struct_render(S, C, src, fk - KIND_STRUCT, cs, depth + 1, h) {
+                return false;
+            }
+        } else {
+            x_mov(S, C, R_CX, R_AX);     // and in `rcx`, where every converter below reads it
+            if fk == KIND_STR {
+                x_mov(S, C, R_AX, R_CX);
+            } else if fk == KIND_BOOL {
+                call_l(S, C, LBL_B2S);
+            } else if fk == KIND_F64 {
+                call_l(S, C, LBL_F2SH);
+            } else if fk == KIND_ARR {
+                call_l(S, C, LBL_ANUM);  // `[1, 2]` — a block field renders as the block it is
+            } else if fk == KIND_ARRSTR {
+                call_l(S, C, LBL_ASTR);
+            } else if fk == KIND_BYTES {
+                call_l(S, C, LBL_BSHOW);
+            } else {
+                call_l(S, C, LBL_I2S);
+            }
+            wstr_at(S, C, h);
+        }
+        k += 1;
+    }
+    lit_obj(S, C, " }");
+    wstr_at(S, C, h);
+    true
+}
+
+/// The slot `struct_render` walks from when the whole value is the slot `print_slot` parked, and
+/// the one place the stream is chosen: a struct on stderr is the same rendering on handle 12.
+fn struct_write(S: [i64], C: [i64], src: str, sd: i64, mode: i64) -> bool {
+    let h = 120;                         // a frame slot nothing else in a print uses
+    if mode >= 2 {
+        std_handle(S, C, 12);
+    } else {
+        std_handle(S, C, 11);
+    }
+    mov_store(S, C, h);
+    struct_render(S, C, src, sd, 16, 0, h)
+}
+
 
 /// Is this initializer an array literal whose first element is a string? `["a", "b"]` and
 /// `["a"]` and `[]` all answer, the empty one trivially: what matters is that `.join` and `x[i]`
@@ -8984,11 +9094,13 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
                 width = width * 10 + (d - 48);
                 m += 1;
             }
-        } else {
+        } else if byte_at(src, sp) != 63 {
             S[S_POS] = nb;
             S[S_ERR] = 98;         // a spec this subset does not carry
             return false;
         }
+        // `{:?}` and `{x:?}` ask for Debug where the interpreter prints Display, byte for byte
+        // (`12 § 8.49`): the slot carries no digits and no side, and `?` itself is the whole spec.
     }
     // The value. A name inside the braces is parsed where it stands: the format string is source
     // too, and the identifier ends at `:` or `}`, which is exactly where an expression stops.
@@ -9017,6 +9129,7 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
     tb(S, C, 69);
     tb(S, C, 240);                 // mov [rbp-16], rax — the value, parked
     let mut ak = whole_arr_kind(src, S, ap);
+    let mut ssd = -1;
     if ak < 0 {
         // A fresh buffer written straight into the slot — `zeros(3)`, `[7, 8]`, `bytes(2)` — is the
         // same three kinds, and without this the address of the buffer printed as a number
@@ -9030,14 +9143,24 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
                 if let_is_arr(src, ap) {
                     ak = KIND_ARR;
                 } else {
-                    if whole_struct_kind(src, S, ap) {
-                        S[S_POS] = ap;
-                        S[S_ERR] = 100; // `P { x: 1, y: 2 }` needs the field names; the block has none
-                        return false;
-                    }
+                    ssd = struct_sd_at(src, S, ap);
                 }
             }
         }
+    }
+    if ssd >= 0 {
+        if width >= 0 {
+            S[S_POS] = i;
+            S[S_ERR] = 98;         // a width on a struct is a spec this subset does not carry
+            return false;
+        }
+        if !struct_write(S, C, src, ssd, mode) {
+            S[S_POS] = ap;
+            S[S_ERR] = 100;        // a field that is itself a block or an array: refused, not one word
+            return false;
+        }
+        return true;             // the rendering has already been written to the stream
+        return true;
     }
     if ak == KIND_ARR || ak == KIND_ARRSTR || ak == KIND_BYTES {
         if width >= 0 {

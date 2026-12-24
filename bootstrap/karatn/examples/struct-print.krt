@@ -1,12 +1,29 @@
-//! struct-print: `{}` on a whole struct value is refused by name. `karat run` writes
-//! `P { x: 1, y: 2 }`; here a struct is a block of one-word fields and its field names are not in
-//! the image, so the slot is refused rather than printing the address of that block (`12 § 8.37`).
-//! `check 100`, exit 65, no image.
+//! struct-print: `{}` on a whole struct is the text `karat run` prints — `P { x: 1, y: 2 }` — with
+//! a nested block rendered by the block it is and an array field by the array it is. Every line
+//! below was written down from the interpreter before the image was compiled, so this fixture pins
+//! the intended text rather than whatever the compiler happened to answer (`12 § 8.49`).
 
 struct P { x: i64, y: i64 }
+struct Q { name: str, ok: bool, dt: f64, n: i64 }
+struct Inner { v: i64 }
+struct Outer { tag: str, inner: Inner }
+struct Row { xs: [i64], name: str }
+struct Names { names: [str], n: i64 }
 
 fn main() {
     let p = P { x: 1, y: 2 };
-    println!("{}", p.x);
     println!("{}", p);
+    println!("[{}]", p);
+    let q = Q { name: "hi", ok: true, dt: 1.5, n: 42 };
+    println!("{}", q);
+    println!("{:?}", q);
+    let o = Outer { tag: "t", inner: Inner { v: -3 } };
+    println!("{}", o);
+    let r = Row { xs: [3, 4], name: "n" };
+    println!("{}", r);
+    let m = Names { names: ["a", "b"], n: 2 };
+    println!("{}", m);
+    let zero = P { x: 0, y: 0 };
+    print!("{}", zero);
+    println!("");
 }
