@@ -2357,3 +2357,26 @@ Five questions against the change that closed the three shapes Pass 99 named.
   output. What did *not* move is as informative: `selfhost`'s 158,912 B and its FNV-1a, `native`'s
   323,584 B, and every gate count — 132/132, 7/7, 25/25, 19/0, 9/9, 21/21, 6/6. A printer-and-parser
   change that moved the C fixpoint would be a backend change wearing a printer's name.
+## Pass 101 — v0.77: a number array, and a bracket
+
+Four questions against the change that closed what the nineteen-shape probe found.
+
+- **R101-01 — one routine served two kinds because the caller had only one word to offer.** `LBL_JOIN`
+  was right for `[str]` and read `[i64]` as pointers; the defect was not in the routine but in the
+  absence of a second one, and the interpreter's `3129` on the same source is what makes it a
+  divergence rather than a taste. `fixed` by a caller that converts first (`LBL_JNUM`), not by a
+  branch inside `LBL_JOIN`, because the conversion allocates and the join does not.
+- **R101-02 — a bracket did not answer, and the `.` after it had nothing to go on.** The `(` branch
+  parsed and returned; every other branch of `expr_prim0` that can be followed by a method either
+  sets a kind or is a name. The new answer is two questions that already existed rather than a third
+  scanner, and `(5).len()` is refused on purpose: a number's "length" would be a load from its own
+  value, which is the class of bug this delivery exists to remove. `fixed`.
+- **R101-03 — the label band grew, and `LBL_FIRST` moved in the same change.** 212 was the first
+  label user code may take; `LBL_JNUM*` takes 212–214 and the base is 215. A band that grows into
+  the allocator's numbers fails on the crate that happens to need that many labels — the latest
+  possible moment — so the comment beside the constant states the rule. `kept`.
+- **R101-04 — the numbers are re-recorded, and the shape of the movement is stated.** stage 0
+  645,120 → 650,240 B, fixpoint 778,240 → 784,896 B, C route 691,854 → 696,512 B, `fmt.krt`
+  2,072 → 2,451 B of source and 425 → 463 B of output, `karatn` 11,709 → 11,812 lines and 277 → 278
+  fn, the crate totals 607 → 608 fn and 356 → 357 goals. `selfhost`'s 158,912 B and its FNV-1a do
+  not move: this change touches the direct backend's runtime and parser, not the C emitter.

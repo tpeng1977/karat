@@ -3263,6 +3263,52 @@ goals** (`karatn` 277 fn / 130 goals, **11,709 lines**); `diff`/`shape`/`census`
 the C fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0 over 10 crates
 and 5 named refusals, `native` 25/25 over 323,584 B, `proofs -Fuzz 30` 11 crates / 113 comparisons
 / 0 failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
+### 8.57 `[i64].join` prints each number, and a bracket is a string
+
+The next probe was nineteen shapes rather than twenty — a `match` used as a value is not in the
+executable subset, so the interpreter refuses it before an image is asked — and two of the nineteen
+came out differently from `karat run`.
+
+**A number array prints its numbers before it joins them.** `[3, 1, 2].push(9).join("")` prints
+`3129` from the interpreter and printed *nothing* from an image, because `LBL_JOIN` reads every
+element as a string object: it loads `[element]` as that element's length, and for the number `3`
+that is a load from address 3. The two kinds are one word apart in the compiler's own vocabulary
+(`KIND_ARR` and `KIND_ARRSTR`) and were the same word to the routine.
+
+`LBL_JNUM` sits beside the routine it feeds. It takes the array in `rcx` and the separator in `rdx`,
+asks `zeros(n)` for a buffer of `n` words — the same `[len][elem…]` layout a `[str]` has — walks the
+array once calling `LBL_I2S` on each element and storing the object it answers, then calls `LBL_JOIN`
+with that buffer. `rt_method_kind` picks it from the receiver's kind, so `.join` on a `[str]` is
+still the one call it was. Three labels carry it (`LBL_JNUM`, `LBL_JNUM_LP`, `LBL_JNUM_DN`), which
+is why `LBL_FIRST` — the first label user code may take — moved **212 → 215**: the runtime's labels
+are a fixed band, and a band that grows into the allocator's numbers is a collision that would only
+show up on the crate that happened to need that many labels.
+
+**A concatenation in brackets is a string.** `(c + dd).len()` was `check 63`: the `(` branch of
+`expr_prim0` parsed the inner expression and returned without saying what it answered, so the `.`
+that followed had no kind to work from. It says so now, through the two questions that already
+existed: does the piece hold a `+` at its own level (`has_plus`, which stops at the bracket, the
+semicolon, the comma and the brace), and is the piece text (`expr_is_str`). Both, and `S[S_MK]` is
+`KIND_STR`. `(5).len()` is neither and is refused rather than read as an object — a number has a
+length only by accident, and an accident here is a load from address 5.
+
+**The gate.** `bootstrap/karatn/examples/fmt.krt` gained `numjoin [312] [3,1,2]` and
+`paren [2] [abc]` — 20 shapes, **2,451 B** — and `bootstrap/karatn.ps1` is still **132/132** with
+the fixture's image at **21,504 B** printing **463 B** byte for byte. All nineteen probe shapes now
+agree; the crate is nineteen `println!`s in one `main`, run through both engines the same afternoon,
+which is how the first two of the three v0.76 shapes were found as well.
+
+Measured on this box, all fourteen gates green: `bootstrap/karatn.ps1` **132/132** — stage 0
+**650,240 B** (278 fn), the fixpoint **784,896 B**, the C route **696,512 B**; `check` 20 crates /
+22 files / **608 fn / 357 goals** (`karatn` 278 fn / 131 goals / **11,812 lines**); `diff` 60 files /
+**145,258 tokens** / 0, `shape` **1,036 items** / 0, `census` **659 fn / 13,354 statements** / 0 (the
+fixture's two new lines are counted by both parsers, which is the point of counting them); `selfhost`
+**158,912 B**, FNV-1a `1DC04031E6BEE7B9`, 4/4 — untouched, because this change is in the direct
+backend and not in the C emitter; `agree` 19 checks / 0; `native` 25/25 over 323,584 B; `proofs
+-Fuzz 30` 11 crates / 113 comparisons / 0; `subset` 9/9 with 3 refused by name; `gui` 21/21; `run`
+6/6; `ladder` 7/7 — `karatc` 417,507 B, **403,770 B** of C for `karatn`, one `cc -O2` at 449,115 B,
+the **784,896 B** image, the same image from the compiler it is, `karatc` as machine code at
+**292,864 B**, the same 403,770 B of C out of it.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

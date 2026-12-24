@@ -1626,3 +1626,29 @@ from stages 0, 1 and 2 (19,968 B) printing `centre [  9  ] [  ab  ] [abcdef ] [ 
 **400,607 B** of C for `karatn` → one `cc -O2` → 447,579 B → a 778,240 B image → the same 778,240 B
 from the compiler that image is → 292,352 B `karatc` as machine code → the same 400,607 B of C out
 of it.
+
+## Baseline, re-measured 2026-12-24, after a number array learned to join
+
+`[3, 1, 2].push(9).join("")` printed `3129` from `karat run` and nothing from an image: `LBL_JOIN`
+reads every element as a string object, so the number `3` became a length word and a load from
+address 3. `LBL_JNUM` converts first (`zeros(n)`, one `I2S` per element, then `LBL_JOIN` on it) and
+`rt_method_kind` picks it from the receiver's kind; `.join` on a `[str]` is unchanged. `(c + dd).len()`
+was `check 63` because the `(` branch of `expr_prim0` never said what its piece answered — it says so
+now through `has_plus` and `expr_is_str`, and `(5).len()` stays refused. Three labels carry the new
+routine, so `LBL_FIRST` moved **212 → 215**.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 608
+functions, 357 goals (`karatn` 278 fn / 131 goals / **11,812 lines**); `diff` **60 files / 145,258
+tokens / 0**, `shape` **1,036 items / 0**, `census` **659 functions / 13,354 statements / 0**;
+`tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures (10 crates inside `karatc`'s subset, 5
+refused with a named error); `tests/native.ps1` **25/25** over 323,584 B of image;
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `bootstrap/selfhost.ps1` the C
+fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4 — unmoved, because this change is in
+the direct backend and not in the C emitter; `bootstrap/karatn.ps1` **132/132** with stage 0 at
+**650,240 B** (278 fn), the fixpoint at **784,896 B**, and the C route at **696,512 B**; the `fmt`
+fixture is **20 shapes / 2,451 B** of source, a **21,504 B** image and **463 B** of output;
+`bootstrap/ladder.ps1` **7/7** — `karatc` 417,507 B → **403,770 B** of C for `karatn` → one
+`cc -O2` → 449,115 B → the **784,896 B** image → the same image from the compiler it is → `karatc`
+as machine code at **292,864 B** → the same 403,770 B of C out of it; `bootstrap/subset.ps1` 9/9
+crates compiled by `karatc` and identical to `karat run`, 3 refused by name; `bootstrap/gui.ps1`
+21/21.

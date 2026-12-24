@@ -1,3 +1,29 @@
+## v0.77 — `[i64].join` prints each number, and a bracket is a string
+
+The next probe was nineteen shapes and two of them came out differently from `karat run`.
+`[3, 1, 2].push(9).join("")` printed `3129` from the interpreter and *nothing* from an image:
+`LBL_JOIN` reads every element as a string object, so it took the number `3` for a length word and
+loaded from address 3. `LBL_JNUM` now sits beside it — the array in `rcx`, the separator in `rdx`,
+`zeros(n)` for a `[str]` of the same length, one `I2S` per element into it, then `LBL_JOIN` — and
+`rt_method_kind` picks it from the receiver's kind, so `.join` on a `[str]` is unchanged.
+
+`(c + dd).len()` was `check 63`: the `(` branch parsed its inner expression and never said what it
+answered. It says so through two questions that already existed — `has_plus` (a `+` at the piece's
+own level, stopping at the bracket, the semicolon, the comma, the brace) and `expr_is_str` — and
+`(5).len()` is still refused rather than read as an object.
+
+Three labels carry the routine, so `LBL_FIRST` (the first label user code may take) moved
+**212 → 215**. `fmt.krt` gained `numjoin [312] [3,1,2]` and `paren [2] [abc]` — 20 shapes,
+**2,451 B** — and its image is **21,504 B** printing **463 B**.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **132/132** — stage 0 **650,240 B**
+(278 fn), fixpoint **784,896 B**, C route **696,512 B**; `karat check` 20 crates / **608 fn / 357
+goals** (`karatn` **278 fn** / 131 goals, **11,812 lines**); `diff` 60 files / **145,258 tokens**,
+`shape` **1,036 items**, `census` **659 fn / 13,354 statements**, all 0 mismatches; `selfhost`
+**158,912 B** and FNV-1a `1DC04031E6BEE7B9` unmoved; `agree` 19/0, `native` 25/25, `proofs` 11
+crates / 113 comparisons, `subset` 9/9 + 3 refused, `gui` 21/21, `run` 6/6; `ladder` 7/7 —
+`karatc` 417,507 B, **403,770 B** of C for `karatn`, 449,115 B after one `cc -O2`, the 784,896 B
+image, `karatc` as machine code at 292,864 B writing the same C.
 ## v0.76 — what a call answers: `{:^w}`, `.len()`, and `3.5.to_string()`
 
 A probe crate — twenty shapes, each printed by `karat run` and by an image `karatn` wrote — left

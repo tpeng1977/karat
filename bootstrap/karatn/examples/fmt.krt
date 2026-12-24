@@ -36,4 +36,11 @@ fn main() {
     println!("chain [{}] [{}] [{}]", r.len(), 3.5.to_string(), "xy".repeat(2).to_upper());
     let parts = "a,b,c".split(",");
     println!("split [{}] [{}]", parts.len(), parts.join("-"));
+    // The next probe: a `[i64]` joined, which prints each number first, and a concatenation in
+    // brackets, whose `.len()` is a method on a string this compiler had not called one.
+    let nums = [3, 1, 2];
+    println!("numjoin [{}] [{}]", nums.join(""), nums.join(","));
+    let c1 = "a";
+    let c2 = "b";
+    println!("paren [{}] [{}]", (c1 + c2).len(), c1 + c2 + "c");
 }
