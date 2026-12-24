@@ -316,7 +316,10 @@ const LBL_UPPER_DN = 211;
 const LBL_JNUM = 212;  // `[i64].join(sep)`: each element through `I2S`, then `LBL_JOIN`
 const LBL_JNUM_LP = 213;
 const LBL_JNUM_DN = 214;
-const LBL_FIRST = 215; // the first label user code may take
+const LBL_AFBUF = 215;   // `(rcx = a `[f64]` buffer)` → `[str]`: element k through `F2SH`
+const LBL_AFBUF_LP = 216;
+const LBL_AFBUF_DN = 217;
+const LBL_FIRST = 218; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -331,6 +334,7 @@ const KIND_BOOL = 3;     // `true` or `false`: `{}` writes the word, not `1` (`0
 const KIND_F64 = 4;      // an `f64`: its eight bytes are the double's bits, and `{:.N}` prints it
 const KIND_ARRSTR = 5;   // a `[str]`: `x[i]` is an object, `.join(sep)` walks it, `{}` prints it
 const KIND_BYTES = 6;    // a `bytes`: `{}` prints `[N bytes]`, not its elements (`12 § 8.37`)
+const KIND_ARR_F64 = 7;  // a `[f64]`: `x[i]` is a double's bits, and `{}` prints each through `F2SH`
 const KIND_STRUCT = 100; // `KIND_STRUCT + id` — a pointer to a block of one-word fields
 const KIND_ARR_SD = 1000; // `KIND_ARR_SD + id` — an array whose elements are that struct's
                           // addresses, so `a[i].field` knows which block it just loaded
@@ -3954,6 +3958,59 @@ fn emit_join(S: [i64], C: [i64]) {
     x_leave(S, C);
 }
 
+/// `(rcx = a `[f64]` buffer)` → `rax` = a `[str]` of the same length, element k replaced by
+/// `F2SH`'s decimal for the double those eight bytes are. `LBL_JNUM`'s shape with the other
+/// converter, and it exists for the same reason: an element of `[f64]` is bits, and both `.join`
+/// and `{}` need the decimal `karat run` would have printed (`12 § 8.57`).
+fn emit_afbuf(S: [i64], C: [i64]) {
+    mark(S, LBL_AFBUF);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_CX);          // the `[f64]`
+    x_load(S, C, R_AX, 8);           // n
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);
+    x_store(S, C, 24, R_AX);
+    x_mov(S, C, R_CX, R_AX);
+    call_l(S, C, LBL_ZEROS);         // rax = a fresh `[str]` of n zero words
+    x_store(S, C, 32, R_AX);
+    x_store0(S, C, 40);              // k
+    mark(S, LBL_AFBUF_LP);
+    x_load(S, C, R_AX, 40);
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_AFBUF_DN);
+    x_load(S, C, R_CX, 8);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 40);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 12);
+    tb(S, C, 209);                   // rcx = [rcx + rdx*8] — the double's bits
+    call_l(S, C, LBL_F2SH);          // rax = the shortest decimal, `.0` kept
+    x_load(S, C, R_CX, 32);
+    x_add8(S, C, R_CX, 8);
+    x_load(S, C, R_DX, 40);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 4);
+    tb(S, C, 209);                   // mov [rcx + rdx*8], rax
+    x_load(S, C, R_AX, 40);
+    x_add8(S, C, R_AX, 1);
+    x_store(S, C, 40, R_AX);
+    x_jmp(S, C, LBL_AFBUF_LP);
+    mark(S, LBL_AFBUF_DN);
+    x_load(S, C, R_AX, 32);
+    x_leave(S, C);
+}
+
 /// `(rcx = the buffer of a `[str]`)` → one string object holding `[e0, e1, …]`, which is exactly
 /// what `karat run` prints for an array: brackets, `, ` between the elements, and nothing else. Two
 /// passes for `__join`'s reason — one allocation, and its length word is written before any byte is
@@ -5405,7 +5462,7 @@ fn sym_str(S: [i64], slot: i64) -> bool {
 /// here: its `x[i]` is `byte_at`, not a word load (`01 § 19`).
 fn sym_arr(S: [i64], slot: i64) -> bool {
     let k = S[S_SFLAG + slot];
-    k == KIND_ARR || k == KIND_ARRSTR || k >= KIND_ARR_SD
+    k == KIND_ARR || k == KIND_ARRSTR || k == KIND_ARR_F64 || k >= KIND_ARR_SD
 }
 
 /// The struct an array's elements point at, or 0. `[Body]` is a `[i64]` of addresses, and the
@@ -5573,6 +5630,9 @@ fn ty_kind(src: str, S: [i64], u: i64, w: i64) -> i64 {
         }
         if name_is(src, a2, w2, "str") {
             return KIND_ARRSTR;      // `[str]`: an element is an object, and `{}` prints the array
+        }
+        if name_is(src, a2, w2, "f64") || name_is(src, a2, w2, "f32") {
+            return KIND_ARR_F64;     // `[f64]`: an element is a double's bits (`12 § 8.57`)
         }
         let sd2 = sd_find(src, S, a2, w2);
         if sd2 > 0 {
@@ -5796,6 +5856,9 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
         // element kind that makes the read legal also makes the field's type readable, which is
         // what `{:.3}` and float arithmetic ask about the text (`12 § 8.43`).
         if byte_at(src, g) == 91 {
+            if S[S_SFLAG + slot] == KIND_ARR_F64 {
+                return true;         // `v[i]` of a `[f64]`: the word is the double's bits
+            }
             let esd3 = sym_arr_sd(S, slot);
             if esd3 > 0 {
                 let mut k3 = g + 1;
@@ -6058,6 +6121,22 @@ fn fn_ret_kind(S: [i64], lbl: i64) -> i64 {
     0
 }
 
+/// Is the literal starting at `p` an array of doubles — `[1.0, 2.5]`, or `[x, y]` where both names
+/// hold one? The first element answers for the whole: a literal has one element kind, and the
+/// question is the one `is_f64_at` already answers about a single piece. `[]` is not one, because
+/// nothing in it says what its elements would be (`12 § 8.57`).
+fn arr_lit_f64(src: str, S: [i64], p: i64) -> bool {
+    let q = skipws(src, p);
+    if byte_at(src, q) != 91 {
+        return false;
+    }
+    let a = skipws(src, q + 1);
+    if byte_at(src, a) == 93 {
+        return false;
+    }
+    is_f64_at(src, S, a, 0)
+}
+
 /// Is the expression starting at `p` a fresh buffer — `zeros(n)` or `bytes(n)`? Both answer with a
 /// `[len][elem…]` object, so both are indexed as elements: an eight-byte word for `zeros`, one
 /// byte for `bytes`, and neither one is a string, no matter what the name of the call looks like.
@@ -6102,7 +6181,9 @@ fn whole_arr_kind(src: str, S: [i64], p: i64) -> i64 {
         return -1;
     }
     let k = S[S_SFLAG + slot];
-    if k != KIND_ARR && k != KIND_ARRSTR && k != KIND_BYTES && k < KIND_ARR_SD {
+    if k != KIND_ARR && k != KIND_ARRSTR && k != KIND_BYTES
+        && k != KIND_ARR_F64 && k < KIND_ARR_SD
+    {
         return -1;
     }
     let a = byte_at(src, skipws(src, e));
@@ -7211,9 +7292,37 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         S[S_MK] = KIND_STR;
         return true;
     }
-    if name_is(src, a, b, "join") && (kind == KIND_ARR || kind == KIND_ARRSTR) {
+    if name_is(src, a, b, "join")
+        && (kind == KIND_ARR || kind == KIND_ARRSTR || kind == KIND_ARR_F64)
+    {
         // A `[str]` joins its objects; a `[i64]` prints each number first, which is what
-        // `karat run` does (`LBL_JNUM`, `12 § 8.56`).
+        // `karat run` does (`LBL_JNUM`, `12 § 8.56`); a `[f64]` does the same through the
+        // doubles' own decimals (`LBL_AFBUF`, `12 § 8.57`).
+        if kind == KIND_ARR_F64 {
+            let d = S[S_DEPTH];
+            mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+            S[S_DEPTH] = d + 1;
+            if !expect(src, S, "(") {
+                S[S_ERR] = 61;
+                return false;
+            }
+            if !expr(src, S, C) {
+                return false;
+            }
+            if !expect(src, S, ")") {
+                S[S_ERR] = 61;
+                return false;
+            }
+            mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));   // the separator
+            mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));  // the buffer
+            S[S_DEPTH] = d;
+            call_l(S, C, LBL_AFBUF);         // rax = the same elements as a `[str]`
+            x_mov(S, C, R_CX, R_AX);
+            mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+            call_l(S, C, LBL_JOIN);
+            S[S_MK] = KIND_STR;
+            return true;
+        }
         let jl = LBL_JOIN;
         if kind == KIND_ARR {
             jl = LBL_JNUM;
@@ -7284,7 +7393,7 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
     // the refusal was `check 63` — "a `.` on something that is not a struct" (`12 § 8.55`).
     if name_is(src, a, b, "len")
         && (kind == KIND_STR || kind == KIND_ARR || kind == KIND_ARRSTR || kind == KIND_BYTES
-            || kind >= KIND_ARR_SD)
+            || kind == KIND_ARR_F64 || kind >= KIND_ARR_SD)
     {
         let e = skipws(src, g + 1);
         if byte_at(src, e) != 41 {
@@ -7644,6 +7753,10 @@ fn lit_count(src: str, p: i64) -> i64 {
 /// free to use every register.
 fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
     let p = S[S_POS];                // at '['
+    let rc = arr_repeat_count(src, p);
+    if rc >= 0 {
+        return array_repeat(src, S, C, rc, p);
+    }
     let n = lit_count(src, p);
     if n < 0 {
         S[S_ERR] = 20;
@@ -7689,6 +7802,113 @@ fn array_lit(src: str, S: [i64], C: [i64]) -> bool {
     mov_load(S, C, slot_of(S, S[S_NSYM] + d));
     true
 }
+/// `[v; n]` — the literal's own count, or -1 when the bracket holds a list instead. `karat run`
+/// asks for a non-negative *literal* count here ("needs a non-negative integer count, not an
+/// expression"), so the count is a compile-time number and the elements can be stored in a loop
+/// this compiler unrolls (`12 § 8.58`). A `;` inside a nested bracket or a string is not the
+/// literal's separator, which is why the scan tracks depth and skips string bodies.
+fn arr_repeat_count(src: str, p: i64) -> i64 {
+    let mut i = p + 1;
+    let mut depth = 0;
+    loop invariant { i >= p } {
+        let c = byte_at(src, i);
+        if c == 0 {
+            return -1;
+        }
+        if c == 34 {
+            i = strbody(src, i) + 1;
+            continue;
+        }
+        if c == 91 || c == 40 || c == 123 {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == 93 {
+            if depth == 0 {
+                return -1;           // the list ended: no `;` at this level
+            }
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if c == 41 || c == 125 {
+            if depth > 0 {
+                depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c == 59 && depth == 0 {
+            let mut j = skipws(src, i + 1);
+            let mut v = 0;
+            let mut nd = 0;
+            while byte_at(src, j) >= 48 && byte_at(src, j) <= 57
+                invariant { j >= i }
+                decreases { len(src) - j }
+            {
+                v = v * 10 + (byte_at(src, j) - 48);
+                j += 1;
+                nd += 1;
+            }
+            if nd == 0 {
+                return -1;
+            }
+            if byte_at(src, skipws(src, j)) != 93 {
+                return -1;
+            }
+            return v;
+        }
+        i += 1;
+    }
+    -1
+}
+
+/// `[v; n]` with `n` already known: `zeros(n)` for the buffer, the value once, then one store per
+/// element. The value is evaluated before the stores, so a value that calls cannot clobber the
+/// buffer's pointer while the elements are being written (`12 § 8.58`).
+fn array_repeat(src: str, S: [i64], C: [i64], rc: i64, p: i64) -> bool {
+    mov_imm_c(S, C, rc);
+    call_l(S, C, LBL_ZEROS);
+    let d = S[S_DEPTH];
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    S[S_POS] = p + 1;
+    if !expr(src, S, C) {
+        return false;
+    }
+    let mut k = 0;
+    while k < rc invariant { k >= 0 } decreases { rc - k } {
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 129);               // mov [rcx + disp32], rax — every element is the value
+        t32(S, C, 8 + 8 * k);
+        k += 1;
+    }
+    let mut q = skipws(src, S[S_POS]);
+    if byte_at(src, q) != 59 {
+        S[S_ERR] = 20;
+        return false;
+    }
+    q = skipws(src, q + 1);
+    while byte_at(src, q) >= 48 && byte_at(src, q) <= 57
+        invariant { q >= 0 }
+        decreases { len(src) - q }
+    {
+        q += 1;
+    }
+    q = skipws(src, q);
+    if byte_at(src, q) != 93 {
+        S[S_ERR] = 20;
+        return false;
+    }
+    S[S_POS] = q + 1;
+    S[S_DEPTH] = d;
+    mov_load(S, C, slot_of(S, S[S_NSYM] + d));
+    true
+}
+
 fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     let p = skipws(src, S[S_POS]);
     let c = byte_at(src, p);
@@ -8651,12 +8871,27 @@ fn expr_match(src: str, S: [i64], C: [i64]) -> bool {
             S[S_ERR] = 97;
             return false;
         }
-        if !expect(src, S, "{") {
-            S[S_ERR] = 70;
-            return false;
-        }
-        if !compile_body(src, S, C) {
-            return false;
+        // An arm is a block or one statement, the way `karat run` reads it: `1 => println!("a"),`
+        // is a match a program is written in, and until this line the arm had to be braced
+        // (`12 § 8.58`). The statement comes from `one_stmt`, the same dispatcher a body uses.
+        let bo = skipws(src, S[S_POS]);
+        if byte_at(src, bo) == 123 {
+            if !expect(src, S, "{") {
+                S[S_ERR] = 70;
+                return false;
+            }
+            if !compile_body(src, S, C) {
+                return false;
+            }
+        } else {
+            S[S_POS] = bo;
+            if !one_stmt(src, S, C, 0) {
+                return false;
+            }
+            let sc = skipws(src, S[S_POS]);
+            if byte_at(src, sc) == 59 {
+                S[S_POS] = sc + 1;
+            }
         }
         jmp_l(S, C, l_end);
         mark(S, l_next);
@@ -8904,6 +9139,9 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
         let asd = arr_lit_sd(src, S, vp);
         if asd > 0 {
             kind = KIND_ARR_SD + asd;   // `[Body { .. }, ..]` — its elements are structs
+        }
+        if asd == 0 && arr_lit_f64(src, S, vp) {
+            kind = KIND_ARR_F64;        // `[1.0, 2.5]` — its elements are doubles (`12 § 8.57`)
         }
     }
     if bytes_is_buf(src, vp) {
@@ -9612,6 +9850,9 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
             } else {
                 if let_is_arr(src, ap) {
                     ak = KIND_ARR;
+                    if arr_lit_f64(src, S, ap) {
+                        ak = KIND_ARR_F64;    // `[1.0, 2.5]` written straight into a slot
+                    }
                 } else {
                     ssd = struct_sd_at(src, S, ap);
                 }
@@ -9632,7 +9873,7 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
         return true;             // the rendering has already been written to the stream
         return true;
     }
-    if ak == KIND_ARR || ak == KIND_ARRSTR || ak == KIND_BYTES {
+    if ak == KIND_ARR || ak == KIND_ARRSTR || ak == KIND_BYTES || ak == KIND_ARR_F64 {
         if width >= 0 {
             S[S_POS] = i;
             S[S_ERR] = 98;         // a width on an array is a spec this subset does not carry
@@ -9650,7 +9891,17 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
             if ak == KIND_BYTES {
                 call_l(S, C, LBL_BSHOW);  // `[N bytes]`
             } else {
-                call_l(S, C, LBL_ASTR);   // `[e0, e1, …]` — the strings
+                if ak == KIND_ARR_F64 {
+                    // A `[f64]` is the same length-word buffer of eight-byte words, and `ANUM`
+                    // reads them as integers: the rendering needs the doubles' own decimals, so
+                    // the buffer is converted first and the `[str]` it becomes is printed
+                    // (`12 § 8.57`).
+                    call_l(S, C, LBL_AFBUF);  // rax = `[str]` of the same length
+                    x_mov(S, C, R_CX, R_AX);
+                    call_l(S, C, LBL_ASTR);
+                } else {
+                    call_l(S, C, LBL_ASTR);   // `[e0, e1, …]` — the strings
+                }
             }
         }
         // Each of the three answers with one object: the rendering `karat run` prints.
@@ -9795,7 +10046,7 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
     true
 }
 
-fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
+fn stmt_print(src: str, S: [i64], C: [i64], mode: i64, end: i64) -> bool {
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
         return false;
@@ -9807,9 +10058,11 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
     let q = skipws(src, S[S_POS]);
     if byte_at(src, q) == 41 {       // `println!()` / `eprintln!()` — just the newline
         S[S_POS] = q + 1;
-        if !expect(src, S, ";") {
-            S[S_ERR] = 56;
-            return false;
+        if end == 1 {
+            if !expect(src, S, ";") {
+                S[S_ERR] = 56;
+                return false;
+            }
         }
         if mode == 1 || mode == 3 {
             if mode == 3 {
@@ -9898,9 +10151,18 @@ fn stmt_print(src: str, S: [i64], C: [i64], mode: i64) -> bool {
         S[S_ERR] = 55;
         return false;
     }
-    if !expect(src, S, ";") {
-        S[S_ERR] = 56;
-        return false;
+    if end == 1 {
+        if !expect(src, S, ";") {
+            S[S_ERR] = 56;
+            return false;
+        }
+    } else {
+        // A match arm ends at `,` or at the arm after it, and `println!("a"),` has no semicolon
+        // in it (`12 § 8.58`). One semicolon is accepted when a program writes one anyway.
+        let r2 = skipws(src, S[S_POS]);
+        if byte_at(src, r2) == 59 {
+            S[S_POS] = r2 + 1;
+        }
     }
     if mode == 1 || mode == 3 {
         if mode == 3 {
@@ -10277,66 +10539,70 @@ fn compile_body(src: str, S: [i64], C: [i64]) -> bool {
             if !stmt_return(src, S, C) {
                 return false;
             }
-        } else if kw(src, S, "eprintln") {
-            if !stmt_print(src, S, C, 3) {
-                return false;
-            }
-        } else if kw(src, S, "eprint") {
-            if !stmt_print(src, S, C, 2) {
-                return false;
-            }
-        } else if kw(src, S, "println") {
-            if !stmt_print(src, S, C, 1) {
-                return false;
-            }
-        } else if kw(src, S, "print") {
-            if !stmt_print(src, S, C, 0) {
-                return false;
-            }
-        } else if kw(src, S, "let") {
-            if !kw(src, S, "mut") {
-                let q = skipws(src, S[S_POS]);
-                S[S_POS] = q;
-            }
-            if !stmt_let(src, S, C) {
-                return false;
-            }
-        } else {
-            // `name = expr;` assigns; anything else is an expression statement, whose value
-            // stays in `rax` — which is how a function's last line becomes its answer.
-            let a = p;
-            let b = ident_end(src, a);
-            let q = skipws(src, b);
-            let c1 = byte_at(src, q);
-            let c2 = byte_at(src, q + 1);
-            let compound = c2 == 61 && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47 || c1 == 37);
-            // `a[i]` starts a store only when a lone `=` follows the bracket: `a[i] & 255` is an
-            // expression statement, and reading it as a store was the last thing this compiler
-            // could not compile of its own source.
-            let store = c1 == 91 && index_store_at(src, q);
-            // `b == 32` at the start of a statement is a comparison, not a store to `b`: the
-            // second byte of `==` is what tells them apart, and reading it as `=` is what made
-            // this compiler reject every statement that began with one.
-            let assign = c1 == 61 && c2 != 61;
-            // `v.x = e;` is a store, `v.x == e` is a comparison, and a bare `v.x` alone is
-            // nothing at all — the first byte after the name is which.
-            let fstore = c1 == 46 && field_store_at(src, q);
-            if assign || compound || store || fstore {
-                if !stmt_assign(src, S, C) {
-                    return false;
-                }
-            } else {
-                if !expr(src, S, C) {
-                    return false;
-                }
-                let r = skipws(src, S[S_POS]);
-                if byte_at(src, r) == 59 {
-                    S[S_POS] = r + 1;
-                }
-            }
+        } else if !one_stmt(src, S, C, 1) {
+            return false;
         }
     }
     false
+}
+
+/// One statement that is not a control form: a print, a `let`, a store, or an expression whose
+/// value stays in `rax` — which is how a function's last line becomes its answer, and how a match
+/// arm written without braces is read (`12 § 8.58`). `compile_body` and the match arm both call it,
+/// so the two dispatchers cannot drift. `end` says whether a print statement must close with `;`
+/// (a body: yes) or may stop at the arm's `,` (a match arm: no).
+fn one_stmt(src: str, S: [i64], C: [i64], end: i64) -> bool {
+    let p = skipws(src, S[S_POS]);
+    S[S_POS] = p;
+    if kw(src, S, "eprintln") {
+        return stmt_print(src, S, C, 3, end);
+    }
+    if kw(src, S, "eprint") {
+        return stmt_print(src, S, C, 2, end);
+    }
+    if kw(src, S, "println") {
+        return stmt_print(src, S, C, 1, end);
+    }
+    if kw(src, S, "print") {
+        return stmt_print(src, S, C, 0, end);
+    }
+    if kw(src, S, "let") {
+        if !kw(src, S, "mut") {
+            let q = skipws(src, S[S_POS]);
+            S[S_POS] = q;
+        }
+        return stmt_let(src, S, C);
+    }
+    // `name = expr;` assigns; anything else is an expression statement, whose value stays in
+    // `rax` — which is how a function's last line becomes its answer.
+    let a = p;
+    let b = ident_end(src, a);
+    let q = skipws(src, b);
+    let c1 = byte_at(src, q);
+    let c2 = byte_at(src, q + 1);
+    let compound = c2 == 61 && (c1 == 43 || c1 == 45 || c1 == 42 || c1 == 47 || c1 == 37);
+    // `a[i]` starts a store only when a lone `=` follows the bracket: `a[i] & 255` is an
+    // expression statement, and reading it as a store was the last thing this compiler could not
+    // compile of its own source.
+    let store = c1 == 91 && index_store_at(src, q);
+    // `b == 32` at the start of a statement is a comparison, not a store to `b`: the second byte
+    // of `==` is what tells them apart, and reading it as `=` is what made this compiler reject
+    // every statement that began with one.
+    let assign = c1 == 61 && c2 != 61;
+    // `v.x = e;` is a store, `v.x == e` is a comparison, and a bare `v.x` alone is nothing at all
+    // — the first byte after the name is which.
+    let fstore = c1 == 46 && field_store_at(src, q);
+    if assign || compound || store || fstore {
+        return stmt_assign(src, S, C);
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    let r = skipws(src, S[S_POS]);
+    if byte_at(src, r) == 59 {
+        S[S_POS] = r + 1;
+    }
+    true
 }
 
 // ---- the PE image ---------------------------------------------------------------
@@ -11704,6 +11970,7 @@ fn main() {
     emit_split(S, C);
     emit_astr(S, C);
     emit_anum(S, C);
+    emit_afbuf(S, C);
     emit_bytes(S, C);
     emit_kwbyte(S, C);
     emit_kzeros(S, C);

@@ -1,3 +1,46 @@
+## v0.78 — a `[f64]` is an array of doubles, `[v; n]` is a literal, and an arm need not be braced
+
+Twenty probe shapes, three disagreements. `let v = [1.0, 2.5]; println!("{}", v[0])` printed `1.0`
+from `karat run` and `4607182418800017408` from an image: the slot's kind was the integer array
+kind, so the reader loaded the double's bits and the printer wrote them as an integer.
+`KIND_ARR_F64` (7) is the element kind now — set by `arr_lit_f64` (answered by the `is_f64_at` that
+already knew `1.0`), by a declared `[f64]` in `ty_kind`, and by both `let` inference and the
+printer's fresh-buffer path. `{}` and `.join` convert first, through `LBL_AFBUF` (one `F2SH` per
+element into a `[str]` of the same length) and then `LBL_ASTR` or `LBL_JOIN`.
+
+`let mut a = [0; 3];` was `check 20`. The repeat form is one value and a *literal* count — `karat
+run` refuses an expression there in its own words — so `arr_repeat_count` scans the bracket at depth
+zero, skipping string bodies, and `array_repeat` emits `zeros(n)`, the value once, and one store per
+element.
+
+`match n { 1 => println!("one"), … }` was `check 70`: the arm parser demanded `{`. A `{` still
+starts a block; anything else is one statement from `one_stmt`, the dispatcher `compile_body` itself
+now uses — extracted so the two cannot drift — and a print statement in that position stops at the
+arm's `,` instead of demanding `;`.
+
+Running the same shapes through the `c` backend found two gaps in its own method table: `join` on a
+number array read every element as a `char*` (an access violation where the interpreter printed
+`312`), and `.len()` on an array was not implemented. `krt_join_i64` / `krt_join_f64` format each
+element with the routine `{}` uses, and `(Ty::Arr(_), "len")` is `arr.n`.
+
+Three labels carry the `[f64]` conversion, so `LBL_FIRST` moved **215 → 218**. The thirtieth
+example, `bootstrap/karatn/examples/arms.krt`, is the fixture: a `match` on a number, a `match` in a
+`for` with one braced and one unbraced arm, `[0; 3]` written and read, and a `[f64]` indexed,
+printed whole and joined — **39 B** of output, **13,312 B** of image, the same from stages 0, 1 and 2.
+
+The statement census had to learn the same rule. The Rust walker counts an arm body as a block, so
+an unbraced arm is one statement and one expression to `bootstrap/lexer --census` too — that was the
+one mismatch the batch found (`arms.krt`: 14 statements in `main` against 10), and it is 0 again.
+
+Measured, all twelve gates green plus `karatn`: `bootstrap/karatn.ps1` **135/135** — stage 0
+**664,576 B** (283 fn), fixpoint **801,792 B**, C route **704,443 B**; `karat check` 20 crates /
+**613 fn / 361 goals** (`karatn` 283 fn / 135 goals, **12,079 lines**); `diff` 61 files / **147,166
+tokens**, `shape` **1,046 items**, `census` **665 fn / 13,543 statements**, all 0 mismatches;
+`selfhost` 158,912 B and FNV-1a `1DC04031E6BEE7B9` unmoved, 4/4; `agree` 19/0, `native` 25/25
+(323,584 B), `proofs` 11 crates / 113 comparisons, `subset` 9/9 + 3 refused, `gui` 21/21, `run`
+6/6; `ladder` 7/7 — `karatc` 417,507 B, **412,496 B** of C for `karatn`, 452,632 B after one
+`cc -O2`, the 801,792 B image from stages 3 and 4, `karatc` as machine code at 292,864 B writing the
+same C.
 ## v0.77 — `[i64].join` prints each number, and a bracket is a string
 
 The next probe was nineteen shapes and two of them came out differently from `karat run`.

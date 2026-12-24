@@ -586,7 +586,11 @@ impl Walk {
             if self.is_p("{") {
                 self.block();
             } else {
-                // `Pat => expr`: one statement's worth of expression, ended by `,` or `}`.
+                // `Pat => expr` is one expression *statement* to the Rust walker, which parses
+                // every arm body as a block (`StC::stmt`'s `Stmt::Match` arm calls `block`), so
+                // it is one statement and one expression here, ended by `,` or `}`.
+                self.stmts = self.stmts + 1;
+                self.exprs = self.exprs + 1;
                 self.arm_expr();
             }
             if self.is_p(",") {

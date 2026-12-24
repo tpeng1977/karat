@@ -925,6 +925,31 @@ static char* krt_join(const char* const* xs, int64_t n, krt_str sep) {
     return p;
 }
 
+static void krt_f64_disp(char* b, size_t cap, double v);
+
+static char* krt_f64_join_str(double v) {
+    char b[96];
+    krt_f64_disp(b, sizeof b, v);
+    size_t l = strlen(b) + 1;
+    char* p = krt_alloc(l);
+    memcpy(p, b, l);
+    return p;
+}
+
+static char* krt_join_i64(const int64_t* xs, int64_t n, krt_str sep) {
+    if (n <= 0) return krt_alloc(1);
+    const char** ys = (const char**)krt_alloc(sizeof(char*) * (size_t)n);
+    for (int64_t i = 0; i < n; i++) ys[i] = krt_i64_str(xs[i]);
+    return krt_join(ys, n, sep);
+}
+
+static char* krt_join_f64(const double* xs, int64_t n, krt_str sep) {
+    if (n <= 0) return krt_alloc(1);
+    const char** ys = (const char**)krt_alloc(sizeof(char*) * (size_t)n);
+    for (int64_t i = 0; i < n; i++) ys[i] = krt_f64_join_str(xs[i]);
+    return krt_join(ys, n, sep);
+}
+
 /* align: 0 = default (numbers right, text left), 1 = left, 2 = right, 3 = centre */
 /* every printer comes in two forms: the plain one writes to stdout, and `_f` names the stream.
    `eprintln!` needs the second, because a compiler's diagnostics are not its output (`12 § 8.8`). */

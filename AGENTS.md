@@ -71,7 +71,7 @@ bootstrap/             compiler stages written in Karat and compiled by `karat b
 bootstrap/lexer/       the front end written in Karat: two stages, one crate, one exe
   src/main.krt         stage 0: a lexer whose census is diffed against `karat tokens` (385 lines)
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (493 lines)
-  src/census.krt       stage 2: the statement grammar, diffed against `karat census` (751 lines)
+  src/census.krt       stage 2: the statement grammar, diffed against `karat census` (755 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,515 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,598 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,079 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -116,7 +116,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (5,709 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (5,780 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -1652,3 +1652,34 @@ fixture is **20 shapes / 2,451 B** of source, a **21,504 B** image and **463 B**
 as machine code at **292,864 B** → the same 403,770 B of C out of it; `bootstrap/subset.ps1` 9/9
 crates compiled by `karatc` and identical to `karat run`, 3 refused by name; `bootstrap/gui.ps1`
 21/21.
+## Baseline, re-measured 2026-12-24, after a `[f64]` learned it held doubles
+
+Twenty probe shapes found three disagreements and one oracle that agreed with the wrong side.
+`[1.0, 2.5][0]` printed `4607182418800017408` from an image and `1.0` from `karat run`: the slot's
+kind was the integer array kind. `KIND_ARR_F64` (7) is the element kind now — from a literal whose
+first element is a double, from a declared `[f64]`, and from `let` — and `{}` / `.join` convert
+through `LBL_AFBUF` (one `F2SH` per element) before `LBL_ASTR` or `LBL_JOIN`; three labels, so
+`LBL_FIRST` moved **215 → 218**. `let mut a = [0; 3];` was `check 20`: `arr_repeat_count` scans for
+a literal count at depth zero, `array_repeat` writes `zeros(n)` and one store per element. `1 =>
+println!("one"),` was `check 70`: an arm body is a block or **one statement**, and that statement is
+`one_stmt` — `compile_body`'s own dispatcher, extracted so a statement form is added once. The same
+shapes found `.join` and `.len()` missing from the `c` backend's method table on `[T]`
+(`krt_join_i64` / `krt_join_f64`, `(Ty::Arr(_), "len") => arr.n`), and the Karat statement census
+counting an unbraced arm as no statement (`bootstrap/lexer/src/census.krt` now counts it the way
+`StC::stmt` does) — that was the batch's only mismatch, and it is 0 again.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, **613
+functions, 361 goals** (`karatn` 283 fn / 135 goals / **12,079 lines**); `diff` **61 files / 147,166
+tokens**, `shape` **1,046 items**, `census` **665 fn / 13,543 statements**, all 0 mismatches;
+`tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` 25/25 over
+323,584 B of image; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures;
+`bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4 —
+unmoved, because the C emitter was not touched; its runtime header was regenerated in the same
+change, which is what gate 1 checks. `bootstrap/karatn.ps1` **135/135** — the thirtieth example
+`arms.krt` is **13,312 B** of image and **39 B** of output from stages 0, 1 and 2 — with stage 0 at
+**664,576 B** (283 fn), the fixpoint at **801,792 B** identical from the pipe, an argument, the
+compiler's own `write_bytes` and the C route (**704,443 B** of exe). `bootstrap/ladder.ps1` **7/7** —
+`karatc` 417,507 B → **412,496 B** of C for `karatn` → one `cc -O2` → 452,632 B → the **801,792 B**
+image from stages 3 and 4 → `karatc` as machine code at **292,864 B** → the same 412,496 B of C out
+of it; `bootstrap/subset.ps1` 9/9 crates compiled by `karatc` and identical to `karat run`, 3 refused
+by name; `bootstrap/gui.ps1` 21/21.

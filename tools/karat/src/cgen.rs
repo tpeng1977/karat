@@ -3644,7 +3644,15 @@ impl Cg {
             (Ty::Str, "join") | (Ty::I64, "join") => {
                 return err("`join` is only implemented on an array literal")
             }
-            (Ty::Arr(_), "join") => format!("krt_join((const char* const*){}.p, {}.n, {})", r, r, a0),
+            (Ty::Arr(_), "len") => format!("{}.n", r),
+            (Ty::Arr(e), "join") => match &*e {
+                // A number array joins its decimals, not the addresses of its words: the
+                // elements are the same text `{}` prints, one allocation each and then the
+                // same joiner a `[str]` uses (`12 § 8.58`).
+                Ty::I64 => format!("krt_join_i64({}.p, {}.n, {})", r, r, a0),
+                Ty::F64 => format!("krt_join_f64({}.p, {}.n, {})", r, r, a0),
+                _ => format!("krt_join((const char* const*){}.p, {}.n, {})", r, r, a0),
+            },
             (_, other) => return err(format!("`{other}` is not a method the `c` backend implements")),
         })
     }
@@ -4998,6 +5006,31 @@ static char* krt_join(const char* const* xs, int64_t n, krt_str sep) {
     }
     p[at] = 0;
     return p;
+}
+
+static void krt_f64_disp(char* b, size_t cap, double v);
+
+static char* krt_f64_join_str(double v) {
+    char b[96];
+    krt_f64_disp(b, sizeof b, v);
+    size_t l = strlen(b) + 1;
+    char* p = krt_alloc(l);
+    memcpy(p, b, l);
+    return p;
+}
+
+static char* krt_join_i64(const int64_t* xs, int64_t n, krt_str sep) {
+    if (n <= 0) return krt_alloc(1);
+    const char** ys = (const char**)krt_alloc(sizeof(char*) * (size_t)n);
+    for (int64_t i = 0; i < n; i++) ys[i] = krt_i64_str(xs[i]);
+    return krt_join(ys, n, sep);
+}
+
+static char* krt_join_f64(const double* xs, int64_t n, krt_str sep) {
+    if (n <= 0) return krt_alloc(1);
+    const char** ys = (const char**)krt_alloc(sizeof(char*) * (size_t)n);
+    for (int64_t i = 0; i < n; i++) ys[i] = krt_f64_join_str(xs[i]);
+    return krt_join(ys, n, sep);
 }
 
 /* align: 0 = default (numbers right, text left), 1 = left, 2 = right, 3 = centre */

@@ -3309,6 +3309,56 @@ backend and not in the C emitter; `agree` 19 checks / 0; `native` 25/25 over 323
 6/6; `ladder` 7/7 — `karatc` 417,507 B, **403,770 B** of C for `karatn`, one `cc -O2` at 449,115 B,
 the **784,896 B** image, the same image from the compiler it is, `karatc` as machine code at
 **292,864 B**, the same 403,770 B of C out of it.
+### 8.58 A `[f64]` is an array of doubles, `[v; n]` is a literal, and an arm need not be braced
+
+Twenty new probe shapes, three disagreements.
+
+**A `[f64]` printed its bits.** `let v = [1.0, 2.5]; println!("{}", v[0])` prints `1.0` from
+`karat run` and printed `4607182418800017408` from an image: the slot's kind was `KIND_ARR`, whose
+elements are integers, so the reader loaded the word and the printer wrote it as one. The element
+kind is now its own word, `KIND_ARR_F64` (7) — set from a literal whose first element is a double
+(`arr_lit_f64`, answered by the `is_f64_at` that already knew about `1.0` and `x as f64`), and from
+a declared `[f64]` in `ty_kind`. `sym_arr` accepts it, so `push`, `len` and `x[i]` are the same
+lowering; `is_f64_at` answers for `v[i]`; and `{}` on a `[f64]` converts first — `LBL_AFBUF` is
+`LBL_JNUM`'s shape with `F2SH` as the converter, one `[str]` of the same length, and then either
+`LBL_ASTR` (for `{}`) or `LBL_JOIN` (for `.join`) over it. Three labels carry it, so `LBL_FIRST`
+moved **215 → 218**.
+
+**`[v; n]` was `check 20`.** The repeat form is one value and a literal count — `karat run` refuses
+an expression there in its own words — so `arr_repeat_count` scans the bracket at depth zero, skips
+string bodies (a `;` in `"a;b"` is not the separator), and `array_repeat` emits `zeros(n)`, the
+value once, and one store per element. `[1.5; 3]` is a `[f64]` by the rule above, because the first
+element answers for the literal.
+
+**A `match` arm had to be braced.** `1 => println!("one"),` is how the statement is written, and
+`karatn` demanded `{ … }` after every `=>`. The arm now accepts either: a `{` starts a block
+(`compile_body`), anything else is one statement from `one_stmt` — the dispatcher `compile_body`
+itself now uses, extracted so the two cannot drift — and a print statement in that position stops
+at the arm's `,` instead of demanding `;` (`stmt_print`'s `end` word).
+
+**Two gaps in the `c` backend's own method table** were found by running the same shapes through
+it: `join` on a number array was `krt_join` over `(const char* const*)`, so `[3, 1, 2].join("")`
+died in an image that `karat run` printed as `312`; and `.len()` on an array was not implemented at
+all. `krt_join_i64` / `krt_join_f64` format each element with the same routine `{}` uses and hand
+the result to the existing joiner, and `(Ty::Arr(_), "len")` is `arr.n`.
+
+**The gate.** `bootstrap/karatn/examples/arms.krt` — a `match` on a number, a `match` inside a `for`
+with one braced and one unbraced arm, `[0; 3]` written and read, and a `[f64]` indexed, printed
+whole and joined — is the thirtieth example: three compilers, one image, the same lines, expected
+values taken from `karat run` first. The statement census had to learn the same arm rule: `StC::stmt`
+counts an arm body as a `Block` reached from a statement, so `bootstrap/lexer --census` counts an
+unbraced arm as one statement and one expression too — it was the batch's only mismatch (14 vs 10
+in `main`) and it is 0 again.
+Measured: `bootstrap/karatn.ps1` **135/135** — `arms` is 13,312 B of image and 39 B of output from
+stages 0, 1 and 2; stage 0 **664,576 B** (283 fn); the fixpoint **801,792 B** identical from the
+pipe, an argument, the compiler's own `write_bytes` and the C route, which is **704,443 B** of exe
+writing the same image; `karat check` 20 crates / 22 files / **613 fn / 361 goals**; `diff` 61 files
+/ **147,166 tokens**; `shape` **1,046 items**; `census` **665 fn / 13,543 statements**, 0
+mismatches — the unbraced arm counted the way the Rust walker counts it; `selfhost` **158,912 B** and
+FNV-1a `1DC04031E6BEE7B9` unmoved, 4/4; `ladder` **7/7** — 417,507 B `karatc`, **412,496 B** of C for
+`karatn`, 452,632 B after one `cc -O2`, the 801,792 B image from stages 3 and 4, `karatc` as machine
+code at 292,864 B writing the same C; `proofs` 11 crates / 113 comparisons; `native` 25/25 over
+323,584 B; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21; `run` 6/6.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

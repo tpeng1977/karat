@@ -2380,3 +2380,34 @@ Four questions against the change that closed what the nineteen-shape probe foun
   2,072 → 2,451 B of source and 425 → 463 B of output, `karatn` 11,709 → 11,812 lines and 277 → 278
   fn, the crate totals 607 → 608 fn and 356 → 357 goals. `selfhost`'s 158,912 B and its FNV-1a do
   not move: this change touches the direct backend's runtime and parser, not the C emitter.
+## Pass 102 — v0.78: an element kind, a repeat literal, an arm without braces
+
+Five questions against the change that closed what the twenty-shape probe found.
+
+- **R102-01 — the array's element kind was one word for two element widths.** `KIND_ARR` meant
+  "integers" and every reader took it at its word, so a `[f64]` element printed as the integer its
+  bits are — the same defect class as `LBL_JOIN` in v0.77 and the same answer: a kind, not a branch
+  inside the printer. `KIND_ARR_F64` is set at three places that can know (a literal whose first
+  element is a double, a declared `[f64]`, a `let` that inferred one) and read at one (`is_f64_at`),
+  and the conversion is a routine of its own so that `{}` and `.join` cannot drift apart. `fixed`.
+- **R102-02 — `[v; n]` is a scan, and the scan has to know what it is not looking at.** A `;` inside
+  a string is not the separator, so `arr_repeat_count` skips quoted runs — the same rule
+  `rt_is_split` learned in v0.76, applied at the bracket rather than in a runtime helper. The count
+  must be a literal because `karat run` says so in one sentence; an expression there is refused with
+  the interpreter's own words rather than silently accepted by one engine. `fixed`.
+- **R102-03 — two parsers with the same arm grammar, or one dispatcher.** The arm body and the
+  function body are the same statement grammar; the first implementation would have been a second
+  copy of `compile_body`'s chain. `compile_body` was cut in two — the loop and `one_stmt` — so a
+  statement form added later is added once. The `end` word on `stmt_print` is the price: an arm's
+  print ends at `,` and a body's at `;`. `fixed`.
+- **R102-04 — the census is an oracle, so it has to be wrong in the same direction as the Rust
+  walker.** An unbraced arm is one statement to `StC::stmt` (an arm body is a `Block` reached from a
+  statement), and the Karat census had been skipping it as a bare expression; the batch caught it as
+  the only mismatch in 61 files. Counting it the way the walker counts it — not the way the source
+  reads — is the whole point of a second parser that shares no AST. `fixed`.
+- **R102-05 — the numbers moved, and what did not move is the audit.** stage 0 650,240 → 664,576 B,
+  fixpoint 784,896 → 801,792 B, C route 696,512 → 704,443 B, C for `karatn` 403,770 → 412,496 B,
+  stage 2 449,115 → 452,632 B, `karatn` 11,812 → 12,079 lines and 278 → 283 fn, the crate totals
+  608 → 613 fn and 357 → 361 goals, tokens 145,258 → 147,166, items 1,036 → 1,046, statements
+  13,354 → 13,543. `selfhost`'s 158,912 B and FNV-1a `1DC04031E6BEE7B9` do not move: the C emitter
+  was not touched, only its runtime header, regenerated in the same change. `kept`.

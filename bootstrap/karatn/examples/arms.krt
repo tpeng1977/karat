@@ -1,0 +1,19 @@
+fn main() {
+    let n = 2;
+    match n {
+        1 => println!("one"),
+        2 => println!("two"),
+        _ => println!("other"),
+    }
+    for i in 0..3 {
+        match i {
+            0 => { println!("z"); }
+            _ => println!("{}", i),
+        }
+    }
+    let mut a = [0; 3];
+    a[1] = 5;
+    println!("{} {} {}", a.len(), a[0], a[1]);
+    let v = [1.0, 2.5];
+    println!("{} {} {}", v[0], v, v.join("-"));
+}
