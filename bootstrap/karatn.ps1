@@ -210,10 +210,13 @@ $expected = @{
     # fields, a nested loop with `continue` outside and `break` inside, the four bit operators,
     # the three escapes, `.len()` twice, a comparison in a `let`, and two casts (`12 § 8.60`).
     'ops'     = "div -3 mod -1 div2 -3 mod2 1`nneg -3 -3`npick 7 9`ncmp 6 6`nloop 103`nbits 20 15 8 15`nesc [a`tb] [c\d] [e""f]`nlen 5 3`nbool true`ncast 3 -1`n"
+    # An ordinary program whose *image* is inspected by the section below: the import table is a
+    # table now, so the bytes have to carry two DLLs and eleven hint/name entries (`12 § 8.61`).
+    'imports' = "8 11`ndll 0`ndll 1`n"
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -239,6 +242,74 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', '
     }
     Say ($r.ExitCode -eq 0 -and $same) ("$name.exe printed $($got.Length) B, byte for byte")
 }
+
+# 4a. The import table, as a table (docs/12 § 8.61). Ten imports used to be ten hand-numbered slots
+#     plus two numbers written down in a comment — a hint/name block of 158 B and `OBJ_BASE = 40` —
+#     and an eleventh import from a second DLL would have meant two more numbers of the same kind.
+#     The table answers two questions (which DLL a slot comes from, and what the slot is called),
+#     and every offset, block size and descriptor is a prefix sum over it. What is checked here is
+#     the *image*, not the compiler: `imports.krt` is an ordinary program whose image must carry
+#     two descriptors, eleven hint/name entries in slot order, and a zero terminator after each
+#     DLL's run of ILT slots and after each run in the IAT.
+function Raw([byte[]]$img, [int]$rva) {
+    $pe = [BitConverter]::ToInt32($img, 0x3C)
+    $n = [BitConverter]::ToUInt16($img, $pe + 6)
+    $t = $pe + 24 + 240
+    for ($i = 0; $i -lt $n; $i++) {
+        $o = $t + $i * 40
+        $va = [BitConverter]::ToInt32($img, $o + 12)
+        $vs = [BitConverter]::ToInt32($img, $o + 8)
+        $raw = [BitConverter]::ToInt32($img, $o + 20)
+        if ($rva -ge $va -and $rva -lt $va + $vs) { return $raw + ($rva - $va) }
+    }
+    -1
+}
+function PeName([byte[]]$img, [int]$off) {
+    $s = ''
+    for ($k = 0; $k -lt 64; $k++) {
+        $ch = $img[$off + $k]
+        if ($ch -eq 0) { break }
+        $s += [char]$ch
+    }
+    $s
+}
+$impImg = Read-Bytes (Compile $stage0 (Join-Path $crate 'examples\imports.krt') 'imports')
+$impPe = [BitConverter]::ToInt32($impImg, 0x3C)
+$impDirRva = [BitConverter]::ToInt32($impImg, $impPe + 24 + 120)
+$impDirSize = [BitConverter]::ToInt32($impImg, $impPe + 24 + 124)
+$impDesc = Raw $impImg $impDirRva
+$impTerm = $true
+for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 40 + $k] -ne 0) { $impTerm = $false } }
+Say (($impDirSize -eq 60) -and $impTerm) ("import table: two descriptors and a 20-byte terminator, $impDirSize B")
+
+$dllWant = @('kernel32.dll', 'user32.dll')
+$slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadFile', 'CreateFileA',
+              'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'GetSystemMetrics')
+$dllOk = $true; $rowOk = $true; $hintOk = $true
+$slot = 0
+for ($d = 0; $d -lt 2; $d++) {
+    $do = $impDesc + $d * 20
+    $iltRva = [BitConverter]::ToInt32($impImg, $do)
+    $dllRva = [BitConverter]::ToInt32($impImg, $do + 12)
+    $iatRva = [BitConverter]::ToInt32($impImg, $do + 16)
+    if ((PeName $impImg (Raw $impImg $dllRva)) -ne $dllWant[$d]) { $dllOk = $false }
+    $q = Raw $impImg $iltRva
+    $ia = Raw $impImg $iatRva
+    $n = 0
+    while ($true) {
+        $e = [BitConverter]::ToInt64($impImg, $q + $n * 8)
+        if ($e -eq 0) { break }
+        $h = Raw $impImg ([int]$e)
+        if ([BitConverter]::ToUInt16($impImg, $h) -ne 0) { $hintOk = $false }
+        if ((PeName $impImg ($h + 2)) -ne $slotWant[$slot]) { $rowOk = $false }
+        if ([BitConverter]::ToInt64($impImg, $ia + $n * 8) -ne $e) { $rowOk = $false }
+        $slot += 1
+        $n += 1
+    }
+}
+Say ($dllOk) 'each descriptor names its own DLL: kernel32.dll and user32.dll'
+Say (($rowOk -and $slot -eq 11)) 'eleven hint/name entries in slot order, each ILT slot mirrored in the IAT'
+Say ($hintOk) 'every entry begins with the ordinal 0 and ends with a NUL'
 
 # 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one
 #     translation unit, dependencies first — the form `karatc` takes and every crate outside

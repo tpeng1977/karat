@@ -1,3 +1,40 @@
+## v0.81 — the import table, as a table
+
+Ten imports were ten hand-numbered slots and five numbers written down beside them — `OBJ_BASE = 40`,
+`ILT_SIZE = 96`, `HN_SIZE = 158` with its sum spelled out in a comment, `DLL_SIZE = 13` — and an
+eleventh import from a *second* DLL would have meant a second descriptor, a second DLL name and a
+hand-checked offset for every entry after the insertion point. The table now answers two questions —
+which DLL a slot comes from, and what that slot is called — and every number is a prefix sum over
+those answers: `obj_base() = (NDLL + 1) * 20`, `dll_ilt_off(d)` (each DLL gets its own contiguous
+ILT run, its own zero terminator, and the IAT the same offset), `slot_off(idx)` (what `FIX_IAT`
+patches — `call_iat` still takes a slot number, so no call site changed), `hn_off(idx)` (an even
+offset, a two-byte ordinal, the name, its NUL) and `dll_name_off(d)`.
+
+Two measured facts came out of writing it down. The old table was **two bytes wrong**:
+`VirtualAlloc`'s entry needs 16 bytes and had 14, and it worked only because the next entry's
+two-byte hint supplied the missing NUL. And the plan in `00 § Open` predicted `OBJ_BASE` would become
+64 for two DLLs; the arithmetic says **60**, because two descriptors and a terminator is three rows
+of twenty — which is the argument for making it a formula.
+
+The second DLL is `user32.dll` with `GetSystemMetrics`, the metric layer 2 of the `ui` work will ask
+for first. It has no call site yet, and the gate is structural and says so: `bootstrap/karatn.ps1`
+section 4a reads `bootstrap/karatn/examples/imports.krt`'s image and asserts two descriptors followed
+by twenty zero bytes, both DLL names, eleven hint/name entries in slot order, every ILT slot mirrored
+in the IAT, and ordinal 0 plus a NUL on every entry. Parity is impossible there — `karat run` has no
+Win32 face — so the loader is the second opinion: an image naming an export its DLL does not have
+does not start, and all 33 output fixtures run.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **148/148** (`imports` is 11,776 B of
+image and 17 B of output); stage 0 **666,112 B** (297 fn, 661,033 B of x86-64, 134 strings); the
+fixpoint **802,816 B**, identical from the pipe, an argument, the compiler's own `write_bytes` and the
+C route, which is **704,506 B** of exe; `diff` 64 files / **148,362 tokens**; `shape` **1,068
+items**; `census` **686 fn / 13,687 statements**, 0 mismatches; `karat check` 20 crates / 22 files /
+**627 fn / 369 goals**; `selfhost` **158,912 B** and FNV-1a `1DC04031E6BEE7B9` unmoved, 4/4;
+`ladder` **7/7** — 417,507 B `karatc`, **416,602 B** of C for `karatn`, 452,281 B after one
+`cc -O2`, the 802,816 B image from stages 3 and 4, `karatc` as machine code at 292,864 B; `native`
+25/25 over 323,584 B; `proofs` 11 crates / 113 comparisons; `agree` 19/0; `subset` 9/9 + 3 refused;
+`gui` 21/21; `run` 6/6; `bench` four kernels inside their ceilings. `gui-demo` is still refused by
+name: this is layer 1 of five, and `docs/00 § Open` now says so instead of describing it as planned.
 ## v0.80 — ten shapes a probe batch did not have to fix, and the ones it recorded
 
 No compiler code changed. The batch asked the two engines ten shapes that are easy to get wrong

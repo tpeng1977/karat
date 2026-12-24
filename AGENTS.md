@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,183 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,292 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1731,3 +1731,34 @@ image size is where v0.79 left it: stage 0 **668,160 B**, the fixpoint **805,376
 `1DC04031E6BEE7B9`, `ladder` 7/7; `agree` 19/0, `native` 25/25 (323,584 B), `proofs` 11 crates /
 113 comparisons, `subset` 9/9 + 3 refused, `gui` 21/21, `tests/run.ps1` 6/6, `tests/bench.ps1` inside
 every ceiling.
+## Baseline, re-measured 2026-12-24, after the import table became a table
+
+`karatn`'s PE writer no longer describes its imports with numbers written down by hand. It has a
+table — `imp_dll(idx)`, `imp_name(idx)`, `dll_file(d)` — and five prefix sums over it:
+`obj_base() = (NDLL + 1) * 20`, `dll_ilt_off(d)`, `slot_off(idx)`, `hn_off(idx)`, `dll_name_off(d)`.
+`OBJ_BASE`, `ILT_SIZE`, `HN_SIZE` and `DLL_SIZE` are gone as constants. Two measured facts: the old
+table was two bytes wrong (`VirtualAlloc`'s entry needs 16 bytes and had 14, and only worked because
+the next entry's hint 0 supplied the missing NUL), and the plan's `OBJ_BASE = 64` was wrong where
+the arithmetic's 60 was right. `NDLL = 2` now: kernel32's ten, plus `user32!GetSystemMetrics`, the
+first import in this tree from another DLL. `docs/00 § Open` records layer 1 as landed; layers 2
+(ABI data, message loop), 3 (callback), 4 (canvas) and the DIB remain, and `gui-demo`, `gui-app`
+and `raytracer` are still refused by module name with exit 65.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 627 fn /
+369 goals**; `diff` **64 files / 148,362 tokens / 0 mismatches**; `shape` **1,068 items**; `census`
+**686 fn / 13,687 statements**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures;
+`tests/native.ps1` 25/25 over 323,584 B; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons /
+0 failures; `tests/bench.ps1` four kernels inside every ceiling; `bootstrap/selfhost.ps1` the C
+fixpoint at **158,912 B** (`1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused;
+`bootstrap/gui.ps1` 21/21; `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc`, **416,602 B** of C
+for `karatn`, 452,281 B after one `cc -O2`, the 802,816 B image from stages 3 and 4, `karatc` as
+machine code at 292,864 B.
+
+`bootstrap/karatn.ps1` **148/148**: stage 0 **666,112 B** (297 fn, 661,033 B of x86-64, 134 strings),
+the fixpoint **802,816 B** identical from the pipe, an argument, the compiler's own `write_bytes`
+and the C route (**704,506 B** of exe), 33 output fixtures byte for byte, and section 4a — the import
+table read out of `imports.krt`'s image: two descriptors and their terminator, both DLL names, eleven
+hint/name entries in slot order, every ILT slot mirrored in the IAT, ordinal 0 and a NUL on each.
+The image is 2,560 B smaller than v0.80's while the source is 13 functions larger, because thirty
+hand-written emit calls in `build()` became three loops; `.text` is 795,136 B raw and `.rdata`
+begins at 796,160.

@@ -3435,6 +3435,62 @@ items**; `census` **672 fn / 13,646 statements**, 0 mismatches; `karat check` 20
 why the census rose by three functions and the check did not; stage 0 668,160 B, the fixpoint
 805,376 B and the C route 705,467 B are unmoved, because no compiler code changed.
 
+### 8.61 The import table, as a table
+
+`karatn`'s PE writer had ten imports and five numbers that described them, every one written by
+hand: `OBJ_BASE = 40` (the descriptor and its terminator), `ILT_SIZE = 96`, `HN_SIZE = 158` with the
+sum `16 + 12 + 14 + 14 + 12 + 14 + 14 + 18 + 17 + 26` in the comment beside it, `DLL_SIZE = 13`, then
+ten `h64` lines for the ILT, the same ten for the IAT, and ten `h16` + `wstr` pairs for the
+hint/name block. An eleventh import from a *second* DLL would have meant a second descriptor, a
+second DLL name, three more numbers and a hand-checked offset for every entry after the insertion
+point — and the numbers that were already there had drifted: `VirtualAlloc` is twelve letters, so
+its entry needs `2 + 12 + 1 = 15` bytes rounded up to 16, and the table gave it 14. It worked only
+because the next entry's two-byte hint is zero, which supplied the missing NUL. A hand-written
+table that is two bytes wrong and incidentally correct is a table nobody can add a row to.
+
+The table answers two questions — which DLL a slot comes from (`imp_dll`) and what that slot is
+called (`imp_name`) — and everything else is a prefix sum over the answers:
+
+- `obj_base() = (NDLL + 1) * 20`, so the descriptors and their terminator are counted, not
+  remembered. (The plan in `00 § Open` predicted 64 bytes for two DLLs; the arithmetic says 60 —
+  two descriptors and one terminator is three twenty-byte rows. That is the whole argument for
+  making it a formula.)
+- `dll_ilt_off(d)` sums `(dll_count(i) + 1) * 8` over the DLLs before `d`: each DLL gets its own
+  contiguous run of ILT slots and its own zero terminator, and the IAT has the same shape, so one
+  offset serves both.
+- `slot_off(idx)` turns a slot *number* into a place inside its DLL's run — which is what `FIX_IAT`
+  patches now, `iat + slot_off(arg)`; `call_iat` still takes the number, so not one call site
+  changed.
+- `hn_off(idx)` sums `align(2 + len(name) + 1, 2)`: an even offset, a two-byte ordinal, the name,
+  its NUL. No gap and no overlap left for a rename to break.
+- `dll_name_off(d)` sums `len(name) + 1` over the DLLs before `d`.
+
+`NDLL = 2`, `NK32 = 10`, `NIMP = 11`: kernel32's ten, and — the first import in this tree from
+another DLL — `user32!GetSystemMetrics`, the metric `ui` asks for first when it needs a screen
+(layer 2 of `§ 8.25`). The layout that falls out is descriptors 60 B at `.rdata` 0, strings from 60,
+ILT 104, IAT 104, hint/name 178, DLL names 24; the import directory entry is `obj_base()` and its
+size is `(NDLL + 1) * 20`.
+
+**The gate.** `bootstrap/karatn/examples/imports.krt` is an ordinary eight-line program — a `.len()`
+on a `str`, an `11`, and a two-iteration loop — and section 4a of `bootstrap/karatn.ps1` reads its
+*image*: two import descriptors followed by twenty zero bytes, `kernel32.dll` then `user32.dll`,
+eleven hint/name entries whose names match the slot list in order, every ILT slot mirrored in the
+IAT, and every entry starting with ordinal 0 and ending with a NUL. That is a structural assertion
+and not a parity check, and the section says so: nothing in `karat run` has a Win32 face, so there
+is no interpreter answer to compare against. The second opinion is the loader — an image naming an
+export its DLL does not have does not start, and all 33 output fixtures are run — and the names
+themselves, which are asserted byte for byte rather than trusted to the compiler that wrote them.
+
+Measured: `bootstrap/karatn.ps1` **148/148** — `imports` is 11,776 B of image and 17 B of output;
+stage 0 **666,112 B** (297 fn, 661,033 B of x86-64, 134 strings); the fixpoint **802,816 B**,
+identical from the pipe, from an argument, from the compiler's own `write_bytes` and from the C
+route, which is **704,506 B** of exe; `diff` 64 files / **148,362 tokens**; `shape` **1,068 items**;
+`census` **686 fn / 13,687 statements**, 0 mismatches; `karat check` 20 crates / 22 files / **627 fn
+/ 369 goals**; `selfhost` **158,912 B** and FNV-1a `1DC04031E6BEE7B9` unmoved, 4/4; `ladder` **7/7**
+— 417,507 B `karatc`, **416,602 B** of C for `karatn`, 452,281 B after one `cc -O2`, the 802,816 B
+image from stages 3 and 4, `karatc` as machine code at 292,864 B; `native` 25/25 over 323,584 B;
+`proofs` 11 crates / 113 comparisons; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21; `run`
+6/6; `bench` four kernels inside their ceilings.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

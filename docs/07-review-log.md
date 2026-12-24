@@ -2469,3 +2469,42 @@ Three questions, and the first one is the one this project rarely gets to ask.
   1,055 items, while `karat check` stays at 614 fn / 363 goals and every image size stays where it
   was: no compiler code changed. Recording both numbers is how the next reader tells a fixture from
   a feature. `kept`.
+## Pass 105 — v0.81: a table where there were five numbers
+
+Four questions about a change whose whole point is that a number stopped being written down.
+
+- **R105-01 — a hand-written table is wrong before it is extended, and the wrongness is invisible
+  when the next field is zero.** `VirtualAlloc` is twelve letters, so its hint/name entry needs
+  `2 + 12 + 1 = 15` bytes rounded up to 16; the table gave it 14. It worked, for two years of
+  deliveries, because the next entry begins with a two-byte ordinal of zero, which supplied the
+  missing NUL. Nothing failed, so nothing was measured. `fixed` — and the reason it is `fixed`
+  rather than `kept` is that the fix is not a corrected constant: `hn_off(idx)` is a prefix sum, so
+  the entry cannot be the wrong size and the block cannot be the wrong total. A constant corrected
+  by hand would have been `kept` with a note, because the next row would have broken it again.
+- **R105-02 — the plan's number was wrong and the formula's number was right, which is the
+  argument for the formula.** `00 § Open` predicted `OBJ_BASE` would become 64 for two DLLs. Two
+  descriptors and a terminator is three rows of twenty, so it is 60. The plan was written before
+  the code precisely so the discrepancy could be noticed and named, and what it demonstrates is the
+  thing it was meant to: a number derived from a layout agrees with the layout, and a number chosen
+  from a mental picture does not. `fixed` — the document now records both numbers.
+- **R105-03 — where parity is impossible, the gate has to say what it is instead.** `user32` has no
+  face in `karat run`, so `GetSystemMetrics` cannot be made to print the interpreter's line. The
+  gate therefore asserts the *bytes*: two descriptors and a terminator, both DLL names, eleven
+  names in slot order, every ILT slot mirrored in the IAT, ordinal 0 and a NUL on each entry. That
+  is weaker than parity in one sense and stronger in another — it is the only check in this tree
+  that reads the import table at all — and the second opinion is the loader, because an image that
+  names an export its DLL does not have does not start, and every fixture is run. `kept`, with the
+  sentence "this is a structural assertion, not a parity check" written into the gate's comment so
+  a later reader cannot mistake the one for the other.
+- **R105-04 — the numbers moved in the way the shape of the change predicts.** stage 0 668,160 →
+  666,112 B (284 → 297 fn), fixpoint 805,376 → 802,816 B, C route 705,467 → 704,506 B, C for
+  `karatn` 416,069 → 416,602 B, `karatn` 12,183 → 12,292 lines and 137 → 143 goals, crate totals
+  614 → 627 fn and 363 → 369 goals, tokens 148,220 → 148,362, items 1,055 → 1,068, statements
+  13,646 → 13,687. `karatc` as machine code stays at 292,864 B and `selfhost` at 158,912 B with FNV-1a
+  `1DC04031E6BEE7B9` unmoved, because no C emitter was touched. The fixpoint is **2,560 B smaller**
+  while the compiler is 13 functions larger, and that is the shape of what a table replaces: the
+  ILT, the IAT and the hint/name block were thirty `h64`/`h16`+`wstr` calls written out in `build()`
+  and are three loops now. `.text` is 795,136 B raw (794,665 B of code, ending on a 512-byte
+  boundary and `.rdata` beginning at 796,160), so a code change of a few thousand bytes moves the
+  whole `.rdata` by whole 512-byte pages — which is why an image can shrink while the source grows.
+  `kept`.
