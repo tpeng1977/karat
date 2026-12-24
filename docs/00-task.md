@@ -320,8 +320,62 @@ a trigger is a worry.
 
 ## Open
 
-Blocked work goes here, in the shape `AGENTS.md` prescribes. Empty is the current state, and
-an entry here is not a failure — a silent workaround is.
+Blocked work goes here, in the shape `AGENTS.md` prescribes. There is one open item below (the no-C `ui` direct backend). An entry here is not a failure — a silent workaround is.
+
+### Open — karatn draws without C: the direct `ui`/GDI backend
+
+**Facts at v0.72 (`f70266d`).** `karatn` refuses every crate that imports `ui` by name:
+`uses_ui` scans line starts (`bootstrap/karatn/src/main.krt`, around line 11265) and the driver
+prints one sentence and exits 65 (around line 11372); the rationale is `docs/12 § 8.25`. The C
+route already draws the same crates: `docs/12 § 8.23` (the C window host linked with
+`-lgdi32 -luser32`) and `§ 8.24` (the host lowered through `karatc`), and `bootstrap/gui.ps1`
+compares `--frames 6 --shot --every 2` output with `[Linq.Enumerable]::SequenceEqual` — three PNG
+frames byte-identical between `karat build` and `karat run`, plus a `karatc` leg (21/21 at v0.72).
+The direct PE writer currently emits one import descriptor for `kernel32.dll` with ten functions
+(`build()` and the ILT/IAT/hint-name/DLL blobs; `call_iat(S, C, idx)` dispatches by hard-coded
+slot and `FIX_IAT` patches the IAT RVA). `tools/karat/src/ui.rs` is the data-driven Win32 reference
+(two `#[link]` blocks, about forty `user32`/`gdi32` externs) and `tools/karat/src/png.rs` is the
+deterministic stored-deflate PNG writer (CRC32/Adler32).
+
+**Why it is one task and not a missing method.** A window needs layers that only produce a frame
+together:
+
+1. **Import table** — more than one DLL descriptor (`user32.dll`, `gdi32.dll`) and a
+   name-to-IAT-slot table in place of the ten hand-numbered slots; hint/name RVAs and paired
+   ILT/IAT entries stay aligned.
+2. **ABI data** — `WNDCLASSW`/`MSG`/`PAINTSTRUCT`/`BITMAPINFO`/`RECT` layouts, UTF-16 strings, and
+   the Win64 calling convention (rcx/rdx/r8/r9 plus shadow space), which the subset already follows.
+3. **Callback bridge** — user32 calls back into a Karat `wnd_proc`; its address is taken as an
+   immediate (a `lea` of a function label) with a correct prologue/epilogue for the callback shape.
+4. **Canvas lowering** — the `ui` methods (`Color`, `Rect`, fills, text, `on_draw`) lower to the GDI
+   calls the C host uses. `vendor/ui/src/lib.krt` still carries tuples/lifetimes/
+   `Fn(&mut Canvas)` and is a runtime native module rather than an executable Karat unit (the
+   `gui-app` manifest `[deps]` was emptied at v0.70 for this reason).
+5. **Headless frame** — for `--shot`, a 32-bit DIB section and the same PNG encoding, so no visible
+   window or human is required and the result is byte-comparable.
+
+**Options.**
+
+- **A (default first slice): headless pixels, no window.** Layers 1, 2 (bitmap/rect only), the
+  `gdi32` subset needed to fill a DIB, a Karat port of the stored-deflate PNG writer, and the
+  smallest canvas path. Acceptance is measured, not visual: a new
+  `bootstrap/karatn/examples/` shot program whose PNG is byte-identical to the same program under
+  `karat run` (rule 9: take the expected bytes from the interpreter first), wired into
+  `bootstrap/karatn.ps1`; then grow it toward `gui-demo`'s frames and add a `karatn` leg to
+  `bootstrap/gui.ps1`. The karatn stage0/fixpoint/C-route sizes and the `ladder.ps1`/`selfhost.ps1`
+  hashes move with the code and are re-recorded in the same commit (`docs/00`, `docs/12`,
+  `CHANGELOG.md`, `docs/07-review-log.md`, `AGENTS.md`).
+- **B: interactive window.** Layers 1–4 plus the message loop and input. Its acceptance is a live
+  window and cannot be reduced to byte comparison on a headless gate, so it needs a recorded
+  desktop check in addition to A.
+- **C: keep the named refusal** and spend the session on Rust `karat native` ↔ `karatn` subset
+  parity (struct/`f64`/array literals/`format`), tracked as its own item.
+
+**Blocked by:** nothing technical — a scope choice between A, B and C. On the next "continue" with
+no redirect, proceed with A. Until any layer lands, `uses_ui` stays an explicit exit-65 refusal
+pointing at `docs/12 § 8.25`: do not delete `req`/`ens`, do not add `admit`, and do not let the
+parser answer a `ui` import with a `check NN` byte offset. The language-level refusals
+(`gpu-kernel`, `net-service`, `hello-os`) are a separate decision and are unchanged.
 
 ### Closed in v0.39.1 — a `const` is an item, wherever it is written
 
