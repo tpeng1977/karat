@@ -1464,6 +1464,78 @@ fn x_store(S: [i64], C: [i64], off: i64, r: i64) {
     tb(S, C, 0 - off);
 }
 
+/// `fld qword [rbp - off]` — push a double, **widened to the FPU's 64-bit mantissa**. This is the
+/// one place in the compiler that leaves SSE on purpose: a decimal with a fixed number of places
+/// has to be rounded from the value the bits actually name, and 53 bits is not enough to tell
+/// `91.895 * 100` from `9189.5` — the product is `9189.4999999999996`, and `cvtsd2si` never sees
+/// the difference, so `{:.2}` came out `91.90` where the interpreter prints `91.89` (`12 § 8.55`).
+///
+/// `off` is a **`disp8`**: 1..128 and no more, because the byte written is `0 - off` and a value
+/// past 128 wraps to a *positive* displacement — `x_store(.., 160, ..)` writes at `[rbp + 96]`,
+/// above the frame, over the caller's return address. That is not a theory; it is how this
+/// routine's first draft crashed on `{}` with a double in it.
+fn x_fld(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 221);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+}
+
+/// `fmul qword [rbp - off]` — `st0 *= 10.0`, in the same 64-bit mantissa the `fld` used.
+fn x_fmul(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 220);
+    tb(S, C, 77);
+    tb(S, C, 0 - off);
+}
+
+/// `fistp qword [rbp - off]` — pop `st0` into an integer, rounded by the control word (nearest,
+/// ties to even, which is what Rust's own formatting does). It also pops, so the FPU stack is
+/// empty at the exit of every routine that uses it.
+fn x_fistp(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 223);
+    tb(S, C, 125);
+    tb(S, C, 0 - off);
+}
+
+/// `fnstcw word [rbp - off]` — the control word as it stands, so the routine can put it back.
+fn x_fnstcw(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 217);
+    tb(S, C, 125);
+    tb(S, C, 0 - off);
+}
+
+/// `fldcw word [rbp - off]` — install a control word. Windows hands a process `0x027F`, whose
+/// precision control is **double** (53 bits), so an x87 `fmul` there would round exactly like
+/// `mulsd` and buy nothing: `x_f2s_extended` raises the field to 11 first (`12 § 8.55`).
+fn x_fldcw(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 217);
+    tb(S, C, 109);
+    tb(S, C, 0 - off);
+}
+
+/// `mov ax, [rbp - off]` — sixteen bits, because a control word is one.
+fn x_load16_ax(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 102);
+    tb(S, C, 139);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+}
+
+/// `mov [rbp - off], ax`
+fn x_store16(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 102);
+    tb(S, C, 137);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+}
+
+/// `or ax, v` — the one immediate form the control word needs.
+fn x_or16_ax(S: [i64], C: [i64], v: i64) {
+    tb(S, C, 102);
+    tb(S, C, 13);
+    tb(S, C, v & 255);
+    tb(S, C, (v >> 8) & 255);
+}
+
 /// `lea r, [rbp - off]` — an address, which is how a `&written` reaches `ReadFile`.
 fn x_lea_rbp(S: [i64], C: [i64], r: i64, off: i64) {
     rexw(S, C, r, 5);
@@ -2491,22 +2563,28 @@ fn emit_kfix(S: [i64], C: [i64]) {
     tb(S, C, 186);
     tb(S, C, 240);
     tb(S, C, 63);                    // btr rax, 63 — the same double without its sign
-    x_movq_x(S, C, 0, R_AX);
-    mov64(S, C, F64_ONE);
-    x_movq_x(S, C, 1, R_AX);         // xmm1 = 1.0, then 10^N
+    // The same x87 scale-and-round as `emit_f2s`, for the same reason: `{:.2}` on `91.895` is a
+    // tie in 53 bits and not one in 64, and the interpreter prints `91.89` (`12 § 8.55`).
+    x_store(S, C, 120, R_AX);        // |v|
     mov64(S, C, F64_TEN);
-    x_movq_x(S, C, 2, R_AX);         // xmm2 = 10.0, the multiplier
+    x_store(S, C, 128, R_AX);        // 10.0
+    x_fnstcw(S, C, 84);              // the slot pair sits between the text and the digits
+    x_load16_ax(S, C, 84);
+    x_or16_ax(S, C, 768);            // PC = 11
+    x_store16(S, C, 86);
+    x_fldcw(S, C, 86);
+    x_fld(S, C, 120);
     x_load(S, C, R_CX, 16);
     mark(S, LBL_KF_MUL);
     x_test(S, C, R_CX, R_CX);
     jz_l(S, C, LBL_KF_SCL);
-    x_dop(S, C, 1, 2, 89);           // mulsd xmm1, xmm2
+    x_fmul(S, C, 128);               // st0 *= 10
     x_dec(S, C, R_CX);
     jmp_l(S, C, LBL_KF_MUL);
     mark(S, LBL_KF_SCL);
-    x_dop(S, C, 0, 1, 89);           // |v| * 10^N
-    x_cvt_d2i(S, C, R_AX, 0);
-    x_store(S, C, 40, R_AX);         // the scaled integer
+    x_fistp(S, C, 40);               // the scaled integer, rounded once, from 64 bits
+    x_fldcw(S, C, 84);               // the process's own control word, back
+    x_load(S, C, R_AX, 40);
     x_lea_rsp(S, C, R_11, 64);       // B — the digit buffer
     x_mov(S, C, R_8, R_11);
     x_load(S, C, R_9, 16);           // N
@@ -2710,21 +2788,34 @@ fn emit_f2s(S: [i64], C: [i64]) {
     tb(S, C, 186);
     tb(S, C, 240);
     tb(S, C, 63);                    // btr rax, 63 — |v|
-    x_movq_x(S, C, 0, R_AX);
-    mov64(S, C, F64_ONE);
-    x_movq_x(S, C, 1, R_AX);         // xmm1 = 1.0, then 10^N
+    // The scale and the rounding happen in x87, not in SSE: `|v| * 10^N` rounded to a 64-bit
+    // mantissa keeps the digits a fixed-point print has to decide on, and the FPU's own
+    // nearest-even rounding of the product is the same rule `format!("{:.N}")` applies to the
+    // exact value (`12 § 8.55`).
+    x_store(S, C, 120, R_AX);        // |v|, exactly, as a double
     mov64(S, C, F64_TEN);
-    x_movq_x(S, C, 2, R_AX);         // xmm2 = 10.0
+    x_store(S, C, 112, R_AX);        // 10.0
+    // Windows starts a process with control word 0x027F — precision control **double** — so the
+    // multiplies below would round to 53 bits and the whole reason for leaving SSE would be gone.
+    // Raise the field to extended for the two instructions that need it, and put the process's own
+    // word back before returning, because every other float in the image runs under it.
+    x_fnstcw(S, C, 126);
+    x_load16_ax(S, C, 126);
+    x_or16_ax(S, C, 768);            // PC = 11: a 64-bit mantissa
+    x_store16(S, C, 128);
+    x_fldcw(S, C, 128);
+    x_fld(S, C, 120);                // st0 = |v|
     x_load(S, C, R_CX, 16);
     mark(S, LBL_F2S_MUL);
     x_test(S, C, R_CX, R_CX);
     jz_l(S, C, LBL_F2S_SCL);
-    x_dop(S, C, 1, 2, 89);           // mulsd xmm1, xmm2
+    x_fmul(S, C, 112);               // st0 *= 10
     x_dec(S, C, R_CX);
     x_jmp(S, C, LBL_F2S_MUL);
     mark(S, LBL_F2S_SCL);
-    x_dop(S, C, 0, 1, 89);           // |v| * 10^N
-    x_cvt_d2i(S, C, R_AX, 0);        // nearest even
+    x_fistp(S, C, 32);               // the mantissa, rounded once, from 64 bits
+    x_fldcw(S, C, 126);              // the process's control word, back in place
+    x_load(S, C, R_AX, 32);
     x_lea_rsp(S, C, R_9, 96);        // rbp - 80: below every local, inside the frame
     x_mov(S, C, R_8, R_9);
     x_test(S, C, R_AX, R_AX);

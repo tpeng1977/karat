@@ -2270,3 +2270,30 @@ and what `+224` costs a reader.
   65 with `docs/12 § 8.25` in the sentence. What v0.73 removes from that item is the *encoding*
   half of a headless frame; the device context, the font, the display list and the message loop are
   still missing, and no document may describe a window as working on `karatn`.
+
+## Pass 98 — v0.74: a fixed-point print, and the control word that outranked the x87
+
+- **R98-01 — the wrong answer was a correct answer about a different number.** `91.895` is stored as
+  91.89499999999999602…, and `format!("{:.2}")` rounds *that*; multiplying in `double` first lands on
+  exactly 9189.5, and ties-to-even then answers 9190. `fixed` — the print now scales in the x87,
+  whose 64-bit significand sees the difference, and the fixture's line is compared against the
+  interpreter byte for byte.
+- **R98-02 — x87 was not enough, and the reason is inherited state.** The first build printed 9190
+  again; `info float` showed `0x027F`, precision control = double. Any precision work done in this
+  backend must set the control word and restore it, because the value belongs to the process and
+  every `f64` the caller prints afterwards inherits whatever is left behind. `kept` — this is a rule
+  now, not a fix.
+- **R98-03 — the `disp8` that overwrote a return address.** Slot 160 was written as `0x60`, i.e.
+  `[rbp+96]`, and the frame's caller died at `ret`. The bug is in the encoder's willingness to accept
+  any offset, so the constraint (1..128) is in the doc comment of `x_fld` where the next encoder will
+  read it, not only in the call sites that happen to be right today.
+- **R98-04 — the fixture is a formatting file, and that is deliberate.** Every previous fixture in
+  `bootstrap/karatn/examples` exercises a *construct*; this one exercises the printer, because the
+  printer is where two engines silently disagree — `{}` on `1.0`, `-0.000` from `{:.3}` on a negated
+  zero, a struct's `Debug`, `join`, `repeat`, `parse`, `{{ }}`. Sixteen lines, 303 bytes, taken from
+  `karat run` before the image existed (rule 9).
+- **R98-05 — what this does not do.** No `EndsWith`, no exponent form, no locale, no rounding other
+  than half-to-even at the last place: the printer's contract is the interpreter's `{}`/`{:.N}` text
+  and nothing wider. And the numbers in every document moved by exactly the eight encoders and the
+  two rewritten sites: stage 0 636,928 → 640,000 B, fixpoint 768,512 → 772,608 B, the C route
+  685,877 → 688,782 B.

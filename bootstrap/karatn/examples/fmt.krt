@@ -1,0 +1,30 @@
+//! fmt.krt — the places a fixed-point print decides a digit by one bit.
+//!
+//! `{:.N}` and `to_fixed(N)` have to round from the value the *bits* name, not from a product
+//! rounded to 53 bits: `91.895` is `91.89499999999999602…`, so two places is `91.89`, and a
+//! `mulsd`-and-round pipeline says `91.90` because `91.895 * 100` rounds to exactly `9189.5`
+//! in double precision. The x87 path in `12 § 8.55` is why this file exists, and every line here
+//! is printed by `karat run` first and compared byte for byte afterwards.
+
+struct P { pub x: i64, pub y: i64 }
+
+fn main() {
+    println!("[{}] [{:>8}] [{:<8}] [{:.3}]", 42, 42, 42, 3.14159);
+    println!("[{:>8}] [{:<8}] [{:.2}]", "ab", "ab", 91.895);
+    println!("neg [{}] [{:>6}] [{:.3}]", -7, -7, -0.0004);
+    let big = 9223372036854775807;
+    let small = 0 - big - 1;
+    println!("big [{}] [{}]", big, small);
+    println!("dbl [{}] [{}] [{}] [{}]", 1.0, 0.0, 100.0, -2.5);
+    println!("tiny [{}] [{}]", 0.000001, 1234567890.5);
+    let p = P { x: 1, y: -2 };
+    println!("struct {}", p);
+    println!("braces {{ }} [{}]", 5);
+    let xs = ["a", "b", "c"];
+    println!("join {}", xs.join("-"));
+    println!("repeat {}", "xy".repeat(3));
+    println!("fixed {} {}", 3.14159.to_fixed(2), (0.0 - 1.5).to_fixed(1));
+    println!("empty [{}]", "");
+    let n = "123".parse();
+    println!("parse {}", n);
+}

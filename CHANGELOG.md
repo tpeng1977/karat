@@ -1,3 +1,33 @@
+## v0.74 — a fixed-point print that rounds the exact value, in the x87
+
+`{:.2}` on `91.895` printed `91.89` from `karat run` and `91.90` from an image. Rust's
+`format!("{:.2}")` rounds the exact value, which is 91.89499999999999602…, down to 9189; the image
+multiplied by 100 in `double`, and that product rounds to exactly 9189.5, so round-half-to-even
+answered 9190. The rounding mode was never wrong — the intermediate was 53 bits wide.
+
+The fix is the x87, and then the control word it inherits: a Windows process starts with `FNSTCW`
+reading `0x027F` (precision control = double), so `FLD`/`FMUL`/`FISTP` alone still rounded at 53
+bits. The printer now saves the word, `OR AX, 0x300` for the 64-bit significand, loads it, scales and
+rounds, and restores it — because the control word is process state and a printer that leaves it
+extended changes every `f64` in its caller. Eight encoders carry the sequence (`x_fld`, `x_fmul`,
+`x_fistp`, `x_fnstcw`, `x_fldcw`, and the `0x66`-prefixed `x_load16_ax`/`x_store16`/`x_or16_ax`), at
+both sites that scale — `LBL_F2S` and `LBL_KFIX`, the second of which `to_fixed` shares.
+
+One bug on the way: `x_store`'s `disp8` is written unsigned, so scratch slot 160 became `[rbp+96]`
+and overwrote the caller's return address. The first build exited `0xC0000005` at a `ret` whose
+`[rsp]` had become `10.0`. Slots are 1..128 and the doc comment says so.
+
+`bootstrap/karatn/examples/fmt.krt` is 16 `println!` shapes whose 303 bytes came from `karat run`
+before the image existed (rule 9); `bootstrap/karatn.ps1` grew three checks and is **132/132**.
+
+Measured: `bootstrap/karatn.ps1` **132/132** — stage 0 **640,000 B**, fixpoint **772,608 B**, C
+route **688,782 B**; `bootstrap/ladder.ps1` **7/7** (**397,198 B** of C for `karatn`, **446,504 B**
+stage 2, `karatc` **240,640 B** as machine code from `karat native` and **292,352 B** from
+`karatn`); `karat check` 20 crates / 22 files / **607 fn / 356 goals** (`karatn` **11,598 lines** /
+277 fn); `diff`/`shape`/`census` **60 files / 143,765 tokens / 1,029 items / 658 functions /
+13,196 statements / 0 mismatches**; `selfhost` C fixpoint **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`) 4/4; `agree` 19/0, `native` 25/25, `proofs -Fuzz 30` 113 comparisons / 0
+failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
 ## v0.73 — a PNG written by the compiler with no C, and the `>>` that printed as a word
 
 The offscreen half of `ui` is two pieces in Rust: the frame as pixels and the pixels as a file.

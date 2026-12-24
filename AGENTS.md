@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,507 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,598 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1533,3 +1533,36 @@ every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a
 `karatn`, a **445,598 B** stage 2, and `karatc` as **240,640 B** of machine code from `karat native`
 or **292,352 B** from `karatn`, both writing that same C. `uses_ui` is unchanged; the drawing half
 of `00 § Open` — the DIB, the font and the message loop — is what remains.
+
+## Baseline, re-measured 2026-12-24, after `{:.2}` learned to round the exact value
+
+`{:.2}` on `91.895` printed `91.89` from `karat run` and `91.90` from an image, and both were correct
+about different numbers: the double is 91.89499999999999602…, multiplying it by 100 in `double`
+lands on exactly 9189.5, and ties-to-even answers 9190. The print now scales in the x87, and it has
+to set the control word first — a Windows process starts at `0x027F` (precision control = double), so
+`FLD`/`FMUL`/`FISTP` alone still rounded at 53 bits; `x_fnstcw`/`x_fldcw` with `OR AX, 0x300` around
+the scale, restored immediately because the control word is process state. Eight encoders
+(`x_fld`, `x_fmul`, `x_fistp`, `x_fnstcw`, `x_fldcw`, `x_load16_ax`, `x_store16`, `x_or16_ax`) serve
+two sites, `LBL_F2S` and `LBL_KFIX`, the second shared with `to_fixed`. One bug on the way: `x_store`'s
+`disp8` byte is unsigned, so scratch slot 160 became `[rbp+96]` and overwrote the caller's return
+address (`0xC0000005` at a `ret` whose `[rsp]` was `10.0`); slots are 1..128 and `x_fld`'s doc says
+so. `bootstrap/karatn/examples/fmt.krt` is 16 `println!` shapes, 303 bytes taken from `karat run`
+first (`12 § 8.55`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, **607
+functions**, 356 goals (`karatn` **277 fn** / 130 goals, **11,598 lines**); `diff`/`shape`/`census`
+**60 files / 143,765 tokens / 1,029 items / 658 functions / 13,196 statements / 0 mismatches**;
+`tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` **25/25** over
+323,584 B; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1`
+four kernels inside their ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B**
+(`stage2.c == stage1.c`, FNV-1a `1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused
+by name; `bootstrap/gui.ps1` 21/21.
+
+`bootstrap/karatn.ps1` **132/132** — stage 0 at **640,000 B** (native, 277 fn, 635,052 B of x86-64),
+the fixpoint at **772,608 B** from the pipe, from an argument, from the compiler's own file write and
+from the C route (**688,782 B** of exe), and the three new checks: `fmt.krt` the same image from
+stages 0, 1 and 2 (16,896 B), a PE32+ with the console subsystem, and its 303 bytes byte for byte,
+`[      ab] [ab      ] [91.89]` among them. `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc` →
+**397,198 B** of C for `karatn` → one `cc -O2` → 446,504 B → a 772,608 B image → the same 772,608 B
+from the compiler that image is → 240,640 B `karatc` as machine code → the same 397,198 B of C out
+of it.
