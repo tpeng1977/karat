@@ -815,7 +815,22 @@ impl<'a> Gen<'a> {
             },
             Expr::Field(_, _) | Expr::StructLit(_, _) => Err(Refused::new("a struct")),
             Expr::Array(_) => Err(Refused::new("an array literal")),
-            Expr::Method(_, _, _) => Err(Refused::new("a method call")),
+            // `.len()` and the builtin `len(x)` are the same load off the object's length word
+            // (`12 § 8.63`): `[u64 length][…]` for a `str`, `[i64 count][…]` for a `[i64]`, and
+            // a `bytes` is the same shape as a string. The receiver's own type decides whether
+            // the load means anything, so `.len()` on an `i64` is refused here rather than
+            // compiled into a read of whatever the number happened to be.
+            Expr::Method(recv, name, args) => {
+                if name == "len" && args.is_empty() {
+                    return match self.ty_of(recv)? {
+                        Ty::Str | Ty::Arr => Ok(Ty::Int),
+                        _ => Err(Refused::new(
+                            "`.len()` on something that is not a `str`, a `[i64]` or a `bytes`",
+                        )),
+                    };
+                }
+                Err(Refused::new(format!("the method `{name}`")))
+            }
             Expr::Closure(_, _) => Err(Refused::new("a closure")),
             Expr::Cast(_, _) => Err(Refused::new("an `as` cast")),
             Expr::Range(_, _, _) => Err(Refused::new("a range in value position")),
@@ -1002,6 +1017,27 @@ impl<'a> Gen<'a> {
                 Ok(Ty::Int)
             }
             Expr::Macro(name, args) => self.macro_call(name, args),
+            // `.len()` is the builtin `len` spelled as a method, and it is one load: the word
+            // in front of the bytes or the elements (`12 § 8.63`). Everything else a method can
+            // be is refused by *name*, because "a method call" told a reader nothing: the two
+            // that were missing here were found by writing `.len()` in this compiler's own
+            // source and reading the refusal.
+            Expr::Method(recv, name, args) => {
+                if name != "len" {
+                    return Err(Refused::new(format!("the method `{name}`")));
+                }
+                if !args.is_empty() {
+                    return Err(Refused::new("`.len()` with an argument"));
+                }
+                let t = self.expr(recv)?;
+                if t != Ty::Str && t != Ty::Arr {
+                    return Err(Refused::new(
+                        "`.len()` on something that is not a `str`, a `[i64]` or a `bytes`",
+                    ));
+                }
+                self.em.mov_r_indirect(RAX, RAX); // `[obj]` is the length word
+                Ok(Ty::Int)
+            }
             other => {
                 let _ = other;
                 Err(Refused::new("this expression form"))

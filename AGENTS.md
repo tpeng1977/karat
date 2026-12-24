@@ -107,7 +107,7 @@ tests/native.ps1       the eighth gate: for every crate under tests/native, inte
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
-  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,605 lines)
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,613 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
   src/native.rs        the direct backend: AST -> x86-64 -> PE32+, with a runtime made of
@@ -116,7 +116,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (5,780 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (5,786 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -1762,3 +1762,37 @@ hint/name entries in slot order, every ILT slot mirrored in the IAT, ordinal 0 a
 The image is 2,560 B smaller than v0.80's while the source is 13 functions larger, because thirty
 hand-written emit calls in `build()` became three loops; `.text` is 795,136 B raw and `.rdata`
 begins at 796,160.
+
+## Baseline, re-measured 2026-12-24, after `.len()` became a method in the Rust direct backend
+
+`12 § 8.62`. `karat native` had one branch for every method call — `a method call` — so `s.len()`
+did not compile there while `len(s)` did, and the two `nm.len()` calls that went into
+`bootstrap/karatn` during v0.81 had to be rewritten as `len(nm)`: the Karat-written compiler
+accepting a form the Rust one refused, which is the inversion `12 § 8.25` names. `.len()` is now
+`mov rax, [rax]` on a receiver whose declared type is `str`, `[i64]` or `bytes` (one length word in
+front of the data, the same load the builtin lowers to), refused at the call site on an `i64`, and
+every other method is refused *by name* (``the method `push` ``) instead of as "a method call".
+Writing the fixture found the other half: `b.len()` on a `bytes` was refused by the `c` backend and
+by the interpreter while `karatn` had answered it since v0.76 — so `cgen` gained
+`(Ty::Bytes, "len") => krt_bytes_len(..)` and the interpreter a `Value::Bytes` arm, and
+`tests/native/n26-strlen` puts a NUL in front of the buffer with `set_byte(b, 0, 0)` before asking,
+so a `strlen` answer would be `0` where the count is `16`.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 627 fn /
+369 goals**; `diff` **64 files / 148,362 tokens / 0**; `shape` **1,068 items / 0**; `census` **686
+fn / 13,687 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1` **19 checks / 0 failures**;
+`tests/native.ps1` **26/26** over **328,704 B** of image (`n26-strlen` 5,120 B, 3 fns, 3,020 B of
+x86-64, 19 strings); `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures;
+`tests/bench.ps1` four kernels inside every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at
+**158,912 B** (`1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused;
+`bootstrap/gui.ps1` 21/21; `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc`, **416,602 B** of C
+for `karatn`, 452,281 B after one `cc -O2`, the 802,816 B image from stages 3 and 4, `karatc` as
+machine code at 292,864 B, and stage 0b at 240,640 B of machine code writing the same 416,602 B of
+C.
+
+`bootstrap/karatn.ps1` **148/148**: stage 0 **666,112 B** (297 fn, 661,033 B of x86-64, 134
+strings), the fixpoint **802,816 B** identical from the pipe, an argument, the compiler's own
+`write_bytes` and the C route (**704,506 B** of exe). The images did not move at all: `.len()` cost
+nothing anywhere it was not used, which is what an added arm of a match is supposed to cost.
+`tools/karat/src/native.rs` is 3,347 lines and `interp.rs` 1,613; `11 § 2`'s file-size table
+and this file's repo map are re-measured in the same change (`07` Pass 106, R106-05).

@@ -26,13 +26,14 @@ crate dir ─▶ Karat.toml ─▶ .krt files ─▶ lex ─▶ parse ─▶ Pro
 | File | Lines | What it owns |
 |---|---|---|
 | `src/lex.rs` | 262 | tokens: multi-char operators, `0x`/`0b`/`0o`, `_`, exponents, suffixes, escapes, nested `/* */` |
-| `src/parse.rs` | 978 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
-| `src/interp.rs` | 1,371 | values, environments, statements, calls, builtins, methods, `ui` bridge |
+| `src/parse.rs` | 1,179 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
+| `src/interp.rs` | 1,613 | values, environments, statements, calls, builtins, methods, `ui` bridge |
 | `src/ui.rs` | 675 | display list `Cmd`, Win32/GDI host, offscreen renderer |
 | `src/png.rs` | 92 | PNG encoder: CRC-32, Adler-32, stored deflate — no crate for it |
-| `src/cgen.rs` | 2,789 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
+| `src/cgen.rs` | 5,786 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
+| `src/native.rs` | 3,347 | the direct backend (`12 § 8.9`): AST to x86-64 to PE32+, with a runtime made of instructions — no C, no `cc`, no assembler, three `kernel32` calls |
 
-Measured on this checkout: `cargo build --release -j4` in ~7 s, `karat.exe` 839 KB, zero
+Measured on this checkout: `cargo build --release -j4` in ~7 s, `karat.exe` 1,155 KB, zero
 dependencies (`AGENTS.md` rule 5 still holds — `tools/karat` is std-only, and the window host
 reaches `user32`/`gdi32` through `extern "system"` declarations it writes itself).
 

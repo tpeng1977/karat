@@ -3645,6 +3645,12 @@ impl Cg {
                 return err("`join` is only implemented on an array literal")
             }
             (Ty::Arr(_), "len") => format!("{}.n", r),
+            // A `bytes` counts its own count word, not `strlen`, for the reason `8 § 19` gives:
+            // a buffer holds NUL bytes and `strlen` would stop at the first one. The builtin
+            // `len(b)` already took this route (`krt_bytes_len`); `.len()` is the same question
+            // spelled as a method, and it refused here while the interpreter and the direct
+            // backend both answered (`12 § 8.62`).
+            (Ty::Bytes, "len") => format!("krt_bytes_len({})", r),
             (Ty::Arr(e), "join") => match &*e {
                 // A number array joins its decimals, not the addresses of its words: the
                 // elements are the same text `{}` prints, one allocation each and then the

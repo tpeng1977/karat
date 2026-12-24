@@ -894,7 +894,7 @@ how long it took.
 | `print!`/`println!`/`eprintln!` with `{}`, literal or `const` format string, `{{`/`}}` | yes | yes |
 | `str` values: literals, parameters, returns, `==`/`!=` by content, `+` on two of them, `{}` of any of them | yes | yes; `rt_cat` allocates one object whose length word is the sum and copies both bodies, which is also the operator that made `bootstrap/karatc` buildable again once it read a unit (`src = src + one`, § 8.24) |
 | `[i64]`: `zeros(n)`, `a[i]`, `a[i] = v`, `a[i] op= v` for all five operators, as a parameter and a return type | yes | yes; the compound form reads through the same bounds check as `a[i]`, applies `rt_add`/`rt_sub`/`rt_mul`/`rt_div`/`rt_rem`, and stores through `rt_store`, so an index off the end traps before anything is written |
-| `len` of a `str` or a `[i64]`, `byte_at` with its `0` outside the string | yes | yes |
+| `len(x)` for a `str`, a `[i64]` or a `bytes`, the same question spelled `.len()`, `byte_at` with its `0` outside the string | yes | yes; one load of the length word in front of the data, and the receiver's *declared* type is what makes that word a length, so `.len()` on an `i64` is refused at the call site rather than compiled into a read of whatever the number was (§ 8.62) |
 | `read_file(path)` | yes | yes, through `CreateFileA`/`ReadFile` on a `VirtualAlloc` buffer |
 | `read_stdin()` | yes | yes, `GetStdHandle(-10)` + `ReadFile`, one megabyte and a short read is the length |
 | `write_file(path, s)`, the byte count or `0` | yes | yes, `CreateFileA`/`WriteFile`/`CloseHandle`; a path that will not open is `0`, not a trap |
@@ -906,7 +906,7 @@ how long it took.
 | `write_byte(b)`, the low eight bits, one raw byte to stdout | yes | yes; `rt_write` with a length of one. It is the only way a program can produce bytes that are not UTF-8, and it is what a code generator writes an image with (`07` Pass 36) |
 | integer overflow, division by zero, `MIN / -1` | trap, exit 1 | same text, same status |
 | an index outside a table | trap, exit 70, `E-0700` | same text, same status |
-| `f64`, arrays of anything but `i64`, literals with `[1, 2]`, `push`/`pop`, structs, methods, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) |
+| `f64`, arrays of anything but `i64`, literals with `[1, 2]`, `push`/`pop`, structs, methods other than `.len()`, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) — and the refusal names the method (``the method `push` ``) rather than calling every method "a method call", which is what it said until v0.82 (§ 8.62) |
 | `ui`, `asm!` | yes | refused by name |
 | `rand`, `cores`, `par_run`, `gpu_run` | yes | refused by name (a runtime library, not a construct) |
 
@@ -3491,6 +3491,63 @@ route, which is **704,506 B** of exe; `diff` 64 files / **148,362 tokens**; `sha
 image from stages 3 and 4, `karatc` as machine code at 292,864 B; `native` 25/25 over 323,584 B;
 `proofs` 11 crates / 113 comparisons; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21; `run`
 6/6; `bench` four kernels inside their ceilings.
+### 8.62 `.len()` as a method, in every engine
+
+`.len()` did not exist in the Rust direct backend, and the way it was found is the way the best
+gaps in this tree are found: by writing the compiler. During v0.81 two `nm.len()` calls went into
+`bootstrap/karatn`'s own source, `karat native bootstrap/karatn` answered
+`error[E-0001]: direct backend: this expression form is not in the direct subset yet`, and the two
+lines were rewritten as `len(nm)` to get the gate open. That is the inversion `§ 8.25` names, one
+level down and this time measured: the *Karat-written* compiler accepted a form the *Rust* one
+refused — and the form is not exotic. `§ 4`'s list of "methods the backend knows" begins with
+`len`; the interpreter has answered `s.len()` on a `str` and `a.len()` on an array for longer than
+`tests/native` has existed; and `karatn` has answered `.len()` on a `str`, a `[i64]`, a `[str]`, a
+struct array and a `bytes` since v0.76 (`§ 8.55`), including the `a[i].len()` a census
+walks an array with.
+
+**One load, and the receiver's type is what makes it a length.** A `str` is `[u64 length][bytes…]`,
+a `[i64]` is `[i64 count][elements…]`, and a `bytes` is the string's shape with bytes in it
+(`01 § 19`). So `.len()` is `mov rax, [rax]` on a value that already points at the count — the same
+instruction the builtin `len(x)` lowers to, which is why the two spellings are one code path rather
+than two. The load only means "length" if the receiver *is* one of the three, so `Expr::Method` is
+refused at the call site when the receiver's type is `i64`/`bool`/unit:
+``.len()` on something that is not a `str`, a `[i64]` or a `bytes` ``. Emitting the load anyway
+would read whatever the number happened to be and print it as a length, which is the class of
+miscompile this backend exists to refuse.
+
+**A method it does not know is now refused by name.** The old message was `a method call` — the
+same four words for `push`, `split`, `to_fixed` and a struct's own method, so the one thing a
+reader needed (which method) was the one thing it did not say. It says ``the method `push` `` now,
+which is how a refusal is supposed to read (`§ 4`: "a refusal names the construct, not just the
+line").
+
+**The other two engines disagreed, and the layout says they were the outliers.** `b.len()` on a
+`bytes` was refused by the `c` backend — `` `len` is not a method the `c` backend implements `` —
+because its method table keys on `Ty::Arr(_)` while a `bytes` is `Ty::Bytes`, a separate type with
+its own runtime constructor; and refused by the interpreter,
+``error: runtime: bytes has no method `len` ``. `karatn` had answered it since v0.76, and the
+direct backend answers it for a reason it cannot escape: a `bytes` and a `[i64]` are the same value
+shape there — one count word followed by data — which is the whole argument of `§ 8.21`. Two
+answers against two is not a tie to settle by vote, and the layout decides: the `c` backend gained
+`(Ty::Bytes, "len") => krt_bytes_len(..)` — the function the builtin `len(b)` already used — and
+the interpreter gained a `Value::Bytes` arm. What matters is that the count is not `strlen`: a
+buffer holds NUL bytes, and the fixture puts one in front before asking.
+
+**The gate.** `tests/native/n26-strlen` prints nine lines and asks for `len` in every shape a
+program reaches it: a literal, a `let`, a parameter, a call result, an empty string, two strings
+added, an array from `zeros`, a buffer from `bytes` with `set_byte(b, 0, 0)` in front of its data,
+and one expression that adds two lengths. The expectation was written from the spec first — the
+nine lines in the order they are printed — and `karat run` then agreed line for line; the `16 16`
+line is the one that would have failed if the buffer's length had been measured with `strlen`, and
+the `10 6` line is `a.len()` in a `while` whose `decreases` clause is itself a method call.
+
+**Measured.** `tests/native.ps1` **26/26** over **328,704 B** of image (up 5,120 B: `n26-strlen`
+itself, 5,120 B, 3 fns, 3,020 B of x86-64, 19 strings); `karat check tests/native/n26-strlen
+--deny-warnings` is 0 errors; `karat build tests/native/n26-strlen --run` prints the same nine
+lines through C; and `karat native bootstrap/karatn` is unchanged at 666,112 B with the fixpoint at
+802,816 B — `.len()` cost nothing anywhere it was not used, which is what an added arm of a match
+is supposed to cost.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -1,3 +1,35 @@
+## v0.82 — `.len()` as a method, in every engine
+
+`karat native` refused *every* method call with one phrase, `a method call`, so `s.len()` did not
+compile in the Rust direct backend while `len(s)` did. Found the way the useful gaps here are found:
+by writing the compiler. During v0.81 two `nm.len()` calls went into `bootstrap/karatn`'s own source,
+`karat native bootstrap/karatn` answered `error[E-0001]: direct backend: this expression form is not
+in the direct subset yet`, and the lines were rewritten as `len(nm)` to open the gate.
+
+A `str` is `[u64 length][bytes…]`, a `[i64]` is `[i64 count][elements…]`, and a `bytes` is the
+string's shape with bytes in it, so `.len()` is one load of the word in front of the data — the same
+instruction the builtin lowers to. The load means "length" only when the receiver's declared type
+says so, which is why `.len()` on an `i64` is refused at the call site (`12 § 8.62`), and every
+other method is now refused *by name* — ``the method `push` `` — instead of as "a method call".
+
+Writing the fixture found two engines out of step. `b.len()` on a `bytes` was refused by the `c`
+backend (`len` is not a method it implements, because its table keys on `Ty::Arr(_)` while a `bytes`
+is `Ty::Bytes`) and by the interpreter, while `karatn` had answered it since v0.76 and the direct
+backend — which cannot tell a `bytes` from a `[i64]` and answered `16` — gave what the layout says.
+So the `c` backend
+gained `(Ty::Bytes, "len") => krt_bytes_len(..)`, the function the builtin `len(b)` already used, and
+the interpreter gained a `Value::Bytes` arm. The fixture puts a NUL in front of the buffer with
+`set_byte(b, 0, 0)` before asking, so an answer from `strlen` would be 0.
+
+`tests/native/n26-strlen` prints nine lines — literal, `let`, parameter, call result, empty string,
+two strings added, an array from `zeros`, a buffer from `bytes`, two lengths added — and its
+expectation was written from the spec before the tool ran. Measured, all fourteen gates green:
+`tests/native.ps1` **26/26** over **328,704 B** of image (`n26-strlen` 5,120 B, 3 fns, 3,020 B of
+x86-64, 19 strings); `bootstrap/karatn.ps1` **148/148**; stage 0 unchanged at **666,112 B** and the
+fixpoint at **802,816 B**; `diff` 64 files / 148,362 tokens; `shape` 1,068 items; `census` 686
+functions / 13,687 statements; `selfhost` 158,912 B / FNV-1a `1DC04031E6BEE7B9`; `ladder` 7/7;
+`proofs` 11 crates; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21; `run` 6/6; `bench` four
+kernels inside their ceilings.
 ## v0.81 — the import table, as a table
 
 Ten imports were ten hand-numbered slots and five numbers written down beside them — `OBJ_BASE = 40`,

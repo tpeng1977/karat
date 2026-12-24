@@ -2508,3 +2508,53 @@ Four questions about a change whose whole point is that a number stopped being w
   boundary and `.rdata` beginning at 796,160), so a code change of a few thousand bytes moves the
   whole `.rdata` by whole 512-byte pages — which is why an image can shrink while the source grows.
   `kept`.
+## Pass 106 — v0.82: `.len()` in every engine, and three answers for one word
+
+- **R106-01 — the backend that refused every method had refused the one method `§ 4` lists first.**
+  `12 § 8.8`'s table row said "structs, methods, closures" and the Rust direct backend put those
+  words into one branch: `Expr::Method(_, _, _) => Refused::new("a method call")`. `§ 4`'s list of
+  methods the `c` backend knows begins with `len`; the interpreter has answered `s.len()` and
+  `a.len()` for longer than `tests/native` has existed; `karatn` reads `a[i].len()`. So the direct
+  backend was the only engine in the tree that could not compile a `str` length written as a
+  method, and this section's own inversion (`§ 8.25`) is exactly that: the Karat-written compiler
+  accepts forms the Rust one refuses. Found by writing `.len()` in `bootstrap/karatn`'s source and
+  reading the refusal, then working around it with `len(...)`. `fixed` — one arm, both in `ty_of`
+  and in `expr`, and `n26-strlen` is the check.
+  
+- **R106-02 — two engines answered and two refused, and the layout decided.** `b.len()` on a
+  `bytes` was refused by the `c` backend (its table keys on `Ty::Arr(_)`; a `bytes` is
+  `Ty::Bytes`) and by the interpreter (`bytes has no method `len` `, as it stood before this change), and accepted by the direct
+  backend, which cannot distinguish a `bytes` from a `[i64]` because they are the same value shape.
+  `karatn` had answered it since v0.76, so it was not two refusals against one acceptance but two
+  against two — and the argument that decides is the layout (`01 § 19`): a byte buffer counts its own
+  count word, and `len(b)` has always meant that.
+  Fixing it *upward* — `(Ty::Bytes, "len") => krt_bytes_len(..)`, the function the builtin already
+  used, plus a `Value::Bytes` arm in the interpreter — makes the one load the answer everywhere.
+  `fixed`, and the fixture puts `set_byte(b, 0, 0)` in front of the buffer first, so a `strlen`
+  that stopped at the NUL would print `0` where the count is `16`.
+  
+- **R106-03 — a refusal that names nothing is a refusal a reader has to bisect.** The old message
+  was the same four words for `push`, `split`, `to_fixed` and a struct method. `§ 4` says "a refusal
+  names the construct, not just the line", and the direct backend was not doing it. It says
+  ``the method `push` `` now, and `.len()` on an `i64` says what it needs rather than what it got.
+  `fixed`.
+  
+- **R106-04 — the doc that makes `.len()` legal on a buffer is `12`, not `01`.** `01 § 19` names
+  `len(b)`, `byte_at`, `set_byte`, `write_bytes`, `read_bytes` and never a method on a buffer;
+  `01` has no method table at all. So the sentence that a `bytes` answers `.len()` had to be
+  written where the method tables live — `12 § 8.62` and the `8.8` row — and `01` left alone
+  rather than given a new normative claim in passing. `kept`, and recorded here because the next
+  method added to three engines will raise the same question: `01` is normative for programs, `12`
+  for what the backends lower, and a method that exists only to make one backend total belongs in
+  `12` with the parity row that proves it.
+  
+- **R106-05 — `11 § 2`'s file-size table had three wrong rows and was missing the file the
+  backend lives in.** Measured `wc -l` on this checkout: `parse.rs` 978 listed / 1,179 actual,
+  `interp.rs` 1,371 / 1,613, `cgen.rs` 2,789 / 5,786 — the `c` backend had doubled since the row
+  was written — while `lex.rs` 262, `ui.rs` 675 and `png.rs` 92 were right, and `native.rs` (3,347
+  lines) was not a row at all. The same section's "`karat.exe` 839 KB" is also from another
+  checkout: 1,155 KB here. `fixed` in the same change — all six rows re-measured, `native.rs`
+  added, the binary re-measured, and `AGENTS.md`'s repo map given the same five counts (262 /
+  1,613 / 675 / 92 / 5,786, with `native.rs` at 3,347) — because a table corrected where it was
+  noticed and left wrong where it was not is the failure this item is about. The measure is
+  `wc -l`, the one `bootstrap/karatn`'s own row already uses.

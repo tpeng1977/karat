@@ -1,0 +1,49 @@
+//! `.len()` — the method spelling of the builtin `len` — on a `str`, on a `[i64]` and on a `bytes`.
+//!
+//! `12 § 4` lists `len` among the methods the `c` backend knows, and the interpreter has had it
+//! on a `str` and an array for longer than this file has existed; the Rust *direct* backend
+//! refused every method with one word, "a method call", so `s.len()` was not compilable there
+//! while `len(s)` was. That was found by writing `.len()` in `bootstrap/karatn`'s own source
+//! during v0.81 and reading `error[E-0001]: direct backend: this expression form is not in the
+//! direct subset yet`, then working around it with `len(...)`.
+//!
+//! A `str` is `[u64 length][bytes…]`, a `[i64]` is `[i64 count][elements…]`, and a `bytes` is the
+//! same shape as a string, so `.len()` is one load of the word in front of the data in all three
+//! (`12 § 8.62`). The receiver's declared type is what makes that load mean a length, which is
+//! why `.len()` on an `i64` is still refused at the call site rather than compiled into a read
+//! of whatever the number happened to be.
+//!
+//! The cases that matter: a literal, a `let`, a parameter, a call result, an empty string, an
+//! addition of two strings, an array laid out by `zeros`, a buffer laid out by `bytes` — where
+//! `.len()` has to be the count and not `strlen`, since a buffer's first byte may be a NUL — and
+//! one expression that adds two lengths, because the result of `.len()` is an `i64` like any
+//! other.
+
+fn width(s: str) -> i64 {
+    s.len()
+}
+
+fn nothing() -> str {
+    ""
+}
+
+fn main() {
+    let s = "hello";
+    println!("{}", s.len());
+    let a = zeros(6);
+    println!("{}", a.len());
+    println!("{} {}", width("abcd"), nothing().len());
+    let t = "a" + "bc";
+    println!("{}", t.len());
+    println!("{}", s.len() + a.len());
+    println!("{}", "".len());
+    let b = bytes(16);
+    set_byte(b, 0, 0);
+    println!("{} {}", b.len(), len(b));
+    let mut i = 0;
+    while i < a.len() invariant { i >= 0 } decreases { a.len() - i } {
+        a[i] = i * 2;
+        i += 1;
+    }
+    println!("{} {}", a[5], a.len());
+}

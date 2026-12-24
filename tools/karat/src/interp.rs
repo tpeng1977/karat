@@ -1163,6 +1163,14 @@ impl Interp {
                     .map_err(|_| Ctl::Err(format!("`{s}` is not an integer"))),
                 other => err(format!("strings have no method `{other}`")),
             },
+            Value::Bytes(b) => match name {
+                // `.len()` is `len(b)` under another name: a byte buffer counts its own count
+                // word, and the builtin has answered this since `01 § 19` was written. The
+                // method spelling was the one gap — it is now three engines' answer, not two
+                // (`12 § 8.62`).
+                "len" => Ok(Value::Int(b.borrow().len() as i64)),
+                other => err(format!("bytes has no method `{other}`")),
+            },
             Value::Int(n) => match name {
                 "to_string" => Ok(Value::Str(Rc::new(n.to_string()))),
                 "abs" => Ok(Value::Int(n.abs())),
