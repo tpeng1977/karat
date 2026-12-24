@@ -162,6 +162,67 @@ if (-not (Test-Path $karatc)) {
     $checks += 1
 }
 
+Write-Host "== 6. gui-app: the smallest window, three engines, two frames"
+# `examples/gui-app` is written with a *sized* literal — `0xff5f57u32` — and that one token is how
+# v0.70 found two readers that could not read it: `karatc` copied the `32` of `u32` into the hex
+# digits and wrote `0xff5f5732`, and the evaluator handed the name `u32` to the module loader,
+# which parsed `vendor/ui/src/lib.krt` and stopped at a tuple (`12 § 8.51`). The manifest used to
+# name `ui` as a dependency, which is what made every engine parse that file; `ui` is a native
+# module (`12 § 8.23`), and the crate now says so.
+$crate = Join-Path $root 'examples/gui-app'
+$log = Join-Path $work 'gui-app.build.log'
+& $karat build $crate *> $log
+Say ($LASTEXITCODE -eq 0) "karat build gui-app$(if ($LASTEXITCODE -ne 0) { ' — ' + ((Get-Content $log | Select-String 'error' | Select-Object -First 1)) })"
+$checks += 1
+$exe = Join-Path $crate 'target/c/gui-app.exe'
+$gaRun = Join-Path $work 'ga-run'
+$gaBuild = Join-Path $work 'ga-build'
+$gaKaratc = Join-Path $work 'ga-karatc'
+$p = Start-Process -FilePath $karat -ArgumentList @('run', $crate, '--frames', '4', '--shot', $gaRun, '--every', '2') `
+    -RedirectStandardOutput (Join-Path $work 'ga-run.txt') -RedirectStandardError (Join-Path $work 'ga-run.err') -NoNewWindow -PassThru
+$p.WaitForExit()
+Say ($p.ExitCode -eq 0) "the evaluator drew 2 frames of gui-app"
+$checks += 1
+$p = Start-Process -FilePath $exe -ArgumentList @('--frames', '4', '--shot', $gaBuild, '--every', '2') `
+    -RedirectStandardOutput (Join-Path $work 'ga-build.txt') -RedirectStandardError (Join-Path $work 'ga-build.err') -NoNewWindow -PassThru
+$p.WaitForExit()
+Say ($p.ExitCode -eq 0) "the karat-build binary drew 2 frames of gui-app"
+$checks += 1
+$gaSame = 0
+$gaRunPngs = @(Get-ChildItem $gaRun -Filter 'frame_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+$gaBuildPngs = @(Get-ChildItem $gaBuild -Filter 'frame_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+if ($gaRunPngs.Count -eq 2 -and $gaBuildPngs.Count -eq 2) {
+    for ($i = 0; $i -lt 2; $i++) {
+        if ($gaRunPngs[$i].Name -eq $gaBuildPngs[$i].Name -and (Same-Bytes $gaRunPngs[$i].FullName $gaBuildPngs[$i].FullName)) { $gaSame++ }
+    }
+}
+Say ($gaSame -eq 2) "2/2 gui-app frames identical between karat run and the c backend"
+$checks += 1
+if (Test-Path $karatc) {
+    $c = Join-Path $work 'gui-app.karatc.c'
+    $e = Join-Path $work 'gui-app.karatc.exe'
+    $p = Start-Process -FilePath $karatc -ArgumentList @((Join-Path $crate 'src/main.krt')) -RedirectStandardOutput $c `
+        -RedirectStandardError (Join-Path $work 'ga-karatc.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    Say ($p.ExitCode -eq 0) "karatc accepted gui-app$(if ($p.ExitCode -ne 0) { ' — ' + ((Get-Content (Join-Path $work 'ga-karatc.err') | Select-Object -First 1)) })"
+    $checks += 1
+    & cc -std=c11 -O2 -I (Join-Path $root 'bootstrap/karatc') $c -o $e -lgdi32 -luser32 *> (Join-Path $work 'ga-karatc.cc.log')
+    Say ($LASTEXITCODE -eq 0) "cc linked the C karatc wrote for gui-app$(if ($LASTEXITCODE -ne 0) { ' — ' + ((Get-Content (Join-Path $work 'ga-karatc.cc.log') | Select-Object -First 1)) })"
+    $checks += 1
+    $p = Start-Process -FilePath $e -ArgumentList @('--frames', '4', '--shot', $gaKaratc, '--every', '2') `
+        -RedirectStandardOutput (Join-Path $work 'ga-karatc.txt') -RedirectStandardError (Join-Path $work 'ga-karatc-run.err') -NoNewWindow -PassThru
+    $p.WaitForExit()
+    $gaKSame = 0
+    $gaKPngs = @(Get-ChildItem $gaKaratc -Filter 'frame_*.png' -ErrorAction SilentlyContinue | Sort-Object Name)
+    if ($gaKPngs.Count -eq 2 -and $gaRunPngs.Count -eq 2) {
+        for ($i = 0; $i -lt 2; $i++) {
+            if ($gaKPngs[$i].Name -eq $gaRunPngs[$i].Name -and (Same-Bytes $gaKPngs[$i].FullName $gaRunPngs[$i].FullName)) { $gaKSame++ }
+        }
+    }
+    Say ($gaKSame -eq 2) "2/2 gui-app frames identical from karatc's binary — a sized literal read right"
+    $checks += 1
+}
+
 Write-Host ""
 if ($bad -eq 0) {
     Write-Host "gui: $checks/$checks — a compiled binary and the evaluator drew the same bytes"

@@ -1,0 +1,26 @@
+//! A numeric literal with a type suffix — `42u32`, `0xff5f57u32`, `100usize` — is the digits and
+//! a width. The language has them (`01 § 3`), `karat run` and `karat build` read them, and both
+//! direct paths did not: `karatn` stopped after the digits and asked for a `;` at the `u`
+//! (`check 32`), and `karatc` copied the `32` of `u32` into a hex literal and wrote `0xff5f5732`
+//! (`12 § 8.51`). `examples/gui-app` is written with `0xff5f57u32`, which is how both were found:
+//! that crate had never run on any engine.
+//!
+//! The cases that matter are the radix (`0x` with a suffix, where `f` and `b` are digits and `u`
+//! is not), a suffix in a `let`, and a suffix on the right of an operator, where the parse has to
+//! resume on the operand rather than on the suffix.
+//!
+//! Three forms a reader might expect here are deliberately absent, because they are *other* gaps
+//! with their own rows in `12 § 8.8` and a fixture that hit them would be reporting those instead:
+//! an `f64` literal, an array literal, and a format spec (only `{}` is in the Rust direct
+//! subset). The suffix rule is one code path; § 8.51's probe covers the `f64` column in `karatc`.
+
+fn main() {
+    let a = 42u32;
+    let b = 7u8;
+    let c = 0xff5f57u32;
+    let d = 100usize;
+    println!("{} {} {} {}", a, b, c, d);
+    println!("{}", a * 2u32);
+    println!("{}", c / 1000u32);
+    println!("{}", d - 1usize);
+}

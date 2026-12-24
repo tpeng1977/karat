@@ -2919,6 +2919,74 @@ refused; `tests/agree.ps1` 19 checks / 9 crates inside the subset; `tests/native
 `bootstrap/gui.ps1` 14/14; `tests/run.ps1` 6/6; `tests/bench.ps1` inside every ceiling;
 `bootstrap/diff.ps1`/`shape.ps1`/`census.ps1` **58 files / 140,107 tokens / 1,000 items /
 641 functions / 12,875 statements / 0 mismatches**.
+### 8.51 A sized literal is one token — and `gui-app` draws on three engines
+
+`examples/gui-app` is the crate a reader opens to see the smallest window this repository can draw: a
+title bar, two panels, a gradient row. It is 62 lines. Until v0.70 it had **never run on any engine**,
+and the four reasons were four different species of bug.
+
+**The first was a manifest.** `Karat.toml` named `ui = { path = "../../vendor/ui" }`, so every engine
+that loads a crate — the evaluator, the `c` backend, `karatc` — parsed `vendor/ui/src/lib.krt` before
+it read a line of the program, and stopped at line 56 on `(self.w, self.h)`: a tuple type, one of the
+forms that file is written in and none of the forms any executable subset accepts. The diagnostic was
+`expected ) found ,` in a file the crate's own source never mentions. `gui-demo`'s manifest names
+nothing and says why — `ui` is supplied by the runtime as a native module (`12 § 8.23`) — and
+`gui-app` says the same now. The dependency was never needed; it was a manifest copied from a crate
+written before the module boundary existed.
+
+**The second was two constructors, missing from both C backends.** `Color::rgb_u24(0xff5f57)` and
+`Color::gray(n)` exist in the evaluator and nowhere else: `cgen`'s `ui_static` knew `Color::rgb`,
+`Rect::new`, `App::new` and `Exit::Close`, and `karatc`'s `emit_native_new` the same four. `karatc`
+refused the line by name — ``a constructor this compiler does not lower (at `;`)`` — and `cgen`
+refused it in Rust. Both emit `krt_color_u24` / `krt_color_gray` now, one definition per platform
+branch of the C runtime (`(n >> 16) & 0xFF` for red, `n & 0xFF` for all three channels of a gray), and
+both arity tables gained the two rows.
+
+**The third is the one worth the section: a suffix is not a digit.** With the constructor lowered, the
+C `karatc` wrote was legal C, ran, and drew a *different picture* — the same 1,015,813 bytes, the same
+colour count, the wrong colours. The cause sat four lines into a literal reader: `0xff5f57u32` was
+read as the hex digits `0xff5f57`, and `print_num` then appended the rest of the token, `32`, because
+it copied the number's *text* and the text did not stop where the digits did. `0xff5f5732` is a
+perfectly good C integer — 4,282,671,410 — so `cc` said nothing and the frame came out the size it
+should have. `print_num` stops at the first `u`/`U`/`i`/`I` in hex and at the first `f`/`F` in
+decimal, and the comment at the site names this section. The `c` backend never had the bug: it parses
+the literal into an `i64` and prints `16736087LL`.
+
+**The fourth was `karatn`, which did not know a suffix existed.** `42u32` was `cannot parse near byte
+26 (check 32)`: `expr_term` stopped at the digits and the name after them had nowhere to go.
+`skip_suffix(src, p)` asks `ident_end` where the name at `p` ends and, if it is one of the twelve
+(`u8 u16 u32 u64 usize i8 i16 i32 i64 isize f32 f64`), returns that end; both exits of `expr_term` —
+the `0x` branch and the decimal one — assign `S[S_POS]` through it. The new fixture
+`tests/native/n25-sized` is the gate: `42u32`, `7u8`, `0xff5f57u32` and `100usize` on one line, then
+`a * 2u32`, `c / 1000u32`, `d - 1usize` — four lines, 38 B, the expectation taken from `karat run`
+before either Karat compiler ran (rule 9). It deliberately holds no `f64` literal, no array literal
+and no format spec: those are other rows of `12 § 8.8`, and a fixture that mixes them measures four
+things and reports one.
+
+**What this buys.** `examples/gui-app` runs on all three engines — the evaluator, the binary
+`karat build` writes, and the binary `cc` builds from the C `karatc` wrote — and the two frames each of
+them draws are byte-identical, 1,015,813 B apiece. Two gates grew a row for it.
+`bootstrap/subset.ps1` reports **9/9 crates compiled by `karatc` and identical to `karat run`, 3
+refused by name**: `gui-app` left the refusal table it had sat in since v0.44, and what remains there
+is the language-level three (`#[kernel]`, a lifetime, a freestanding target). `bootstrap/gui.ps1`
+reports **21/21**, its section 6 comparing two `gui-app` frames three ways — and that section is the
+one that would have caught the hex-suffix bug, because a wrong colour in a frame is a byte difference
+and nothing else in this repository reads a pixel.
+
+**Measured.** `karat check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates /
+22 files / 597 functions / 356 goals**; `bootstrap/karatc` is **4,554 lines / 136 fn / 79 goals**,
+`karat build bootstrap/karatc` writes a 407 KB exe with **128 ops proved / 492 checks kept and 268
+index checks kept / 96 assumed**, `karat native bootstrap/karatc` writes **240,640 B** (136 fns,
+227,334 B of x86-64, 459 strings), and `bootstrap/karatc/krt_runtime.h` is **1,663 lines / 63,370 B**;
+`bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`stage2.c == stage1.c`, FNV-1a
+`1DC04031E6BEE7B9`), stage 2 **348,762 B**, 4/4; `bootstrap/karatn.ps1` **124/124** with stage 0 at
+**625,664 B**, the fixpoint at **753,664 B** and `karatn-c.exe` **676,558 B**; `bootstrap/ladder.ps1`
+**7/7** (388,870 B of C for `karatn`, a 442,866 B stage 2, and `karatc` as **292,352 B** of machine
+code); `bootstrap/subset.ps1` **9/9 + 3 refused**; `bootstrap/gui.ps1` **21/21**; `tests/agree.ps1`
+19 checks / 0 failures (10 crates inside the subset); `tests/native.ps1` **25/25** over 323,584 B of
+image; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/run.ps1` 6/6;
+`tests/bench.ps1` inside every ceiling; `bootstrap/diff.ps1`/`shape.ps1`/`census.ps1` **58 files /
+140,532 tokens / 1,001 items / 642 functions / 12,911 statements / 0 mismatches**.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

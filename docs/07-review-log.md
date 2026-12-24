@@ -2148,3 +2148,38 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   next rendered kind is one row in it rather than a fifth call site inventing its own opinion. When a
   dispatch and its closing parenthesis are written separately, they drift; one question with one
   answer is cheaper than two questions that must agree.
+## Pass 94 — v0.70: one token, four readers, and the test only a pixel could pass
+
+- **R94-01** `examples/gui-app` had never run on any engine, and the first reason was not a language
+  feature: its manifest named `ui = { path = "../../vendor/ui" }`, so every loader parsed
+  `vendor/ui/src/lib.krt` before the program and stopped at a tuple on line 56. The manifest is part
+  of what a crate means (`12 § 8.23` is where the boundary is written), and a dependency copied from
+  a crate written before that boundary existed is a defect that reads like a parse error in somebody
+  else's file. `check` was green the whole time, because the checker is the whole language and the
+  loader is the subset — the two answer different questions, which is exactly why a `check`-clean
+  crate can be unrunnable on all three engines at once.
+- **R94-02** `Color::rgb_u24` and `Color::gray` existed in the evaluator and in neither C backend:
+  `ui_static` and `emit_native_new` each held the four constructors a demo had used. That is the
+  third instance of one shape (R93-01 one line down, R93-06 in a parenthesis): a table built from
+  what has been tried rather than from what the language defines. Six rows each now, with the arity
+  tables beside them, and the runtime functions they name defined once per platform branch.
+- **R94-03** `print_num` emitted a numeric literal by copying its *text*, and a text that carries a
+  suffix is not a number: `0xff5f57u32` became `0xff5f5732`. Exit 0, legal C, `cc` silent, a frame of
+  exactly the right size in exactly the wrong colours. Two lessons, and the second is the general
+  one: a literal's text and its value are different objects (the `c` backend parses to an `i64` and
+  has never had this bug), and "it compiled and ran" is not evidence that the code says what the
+  source says when the difference is a digit.
+- **R94-04** `karatn` refused every suffix (`42u32` → `cannot parse near byte 26 (check 32)`). The
+  subset's front end is the third reader of a literal in this repository, so the twelve names landed
+  in one function (`skip_suffix`) called from both exits of `expr_term`, rather than as a second
+  rule at the second call site. `tests/native/n25-sized` is the fixture, and it names what it
+  deliberately leaves out, because a fixture that measures four features reports one.
+- **R94-05** Only the frame could have caught R94-03: the compiler exited 0, `cc` exited 0, stdout
+  was identical, the exit status was identical, the file size was identical to the byte. Gate 13
+  compares stdout and gate 14 compares pixels; the bug lived in the gap between them, and the
+  section this delivery added to gate 14 is the answer — three engines, two frames, byte for byte.
+  A gate whose comparison is text cannot see a colour, and a drawing crate's correctness is a colour.
+- **R94-06** `gui-app` had sat in gate 13's refusal table since v0.44 with a reason beside it that was
+  not a language gap. The table's purpose is right — the boundary of the subset is a row in a script
+  — but a row whose reason is a stale manifest is a promise nobody was keeping, and the delivery that
+  moved it out found three real bugs behind it. A refusal row deserves the same review as a claim.

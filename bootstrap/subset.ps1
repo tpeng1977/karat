@@ -53,6 +53,11 @@ $cases = @(
     @{ name = 'physics';  files = @('vendor/math/src/lib.krt','vendor/cli/src/lib.krt','examples/physics/src/main.krt'); args = @() }
     @{ name = 'http-demo'; files = @('vendor/cli/src/lib.krt','examples/http-demo/src/main.krt');   args = @() }
     @{ name = 'raytracer'; files = @('vendor/math/src/lib.krt','examples/raytracer/src/main.krt');   args = @('240','135','3','ppm'); sep = $true; libs = @('-lgdi32','-luser32') }
+    # `gui-app` is the one crate here whose source is written with a *sized* literal —
+    # `0xff5f57u32` — and neither `karatc` nor the evaluator could read the first one until v0.70:
+    # the suffix was copied into the digits (`0xff5f5732`) in C and the module loader was handed
+    # the name `u32` in `karat run` (`12 § 8.51`). Its frames are compared byte for byte in gate 14.
+    @{ name = 'gui-app';  files = @('examples/gui-app/src/main.krt');                                args = @('--frames','4','--shot',$shots,'--every','2'); libs = @('-lgdi32','-luser32') }
     # `compute` and `accel` are the accelerator pair. `par_run` and `cores()` are lowered; `gpu_run`
     # hands the runtime an empty program, so the runtime's own fallback runs the chunks on every
     # core — the same answer, and the device line is the one thing the two engines cannot share,
@@ -87,7 +92,6 @@ $refused = @(
     @{ name = 'hello-os' }
     @{ name = 'net-service' }
     @{ name = 'gpu-kernel' }
-    @{ name = 'gui-app' }
 )
 
 $passed = 0

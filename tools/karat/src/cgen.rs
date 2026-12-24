@@ -69,6 +69,8 @@ fn native_field(ty: &str, f: &str) -> Option<Ty> {
 fn ui_static_ty(key: &str) -> Option<Ty> {
     match key {
         "Color::rgb" => Some(Ty::Struct("Color".into())),
+        "Color::rgb_u24" => Some(Ty::Struct("Color".into())),
+        "Color::gray" => Some(Ty::Struct("Color".into())),
         "Rect::new" => Some(Ty::Struct("Rect".into())),
         "App::new" => Some(Ty::Struct("App".into())),
         "Exit::Close" => Some(Ty::Struct("Exit".into())),
@@ -3454,6 +3456,8 @@ impl Cg {
                 "((krt_color){{(int64_t)({}), (int64_t)({}), (int64_t)({})}})",
                 v[0], v[1], v[2]
             )),
+            ("Color::rgb_u24", 1) => Ok(format!("krt_color_u24({})", v[0])),
+            ("Color::gray", 1) => Ok(format!("krt_color_gray({})", v[0])),
             ("Rect::new", 4) => Ok(format!(
                 "((krt_rect){{(int64_t)({}), (int64_t)({}), (int64_t)({}), (int64_t)({})}})",
                 v[0], v[1], v[2], v[3]
@@ -3462,6 +3466,8 @@ impl Cg {
             ("Exit::Close", 0) => Ok("0".into()),
             (k, n) => err(format!("`{k}` takes {} argument(s), not {n} (`12 § 8.23`)", match k {
                 "Color::rgb" => 3,
+                "Color::rgb_u24" => 1,
+                "Color::gray" => 1,
                 "Rect::new" => 4,
                 "App::new" => 3,
                 _ => 0,
@@ -5235,6 +5241,22 @@ static void krt_surf_free(krt_surf* s) {
     free(s);
 }
 
+static krt_color krt_color_u24(int64_t n) {
+    krt_color c;
+    c.r = (n >> 16) & 0xFF;
+    c.g = (n >> 8) & 0xFF;
+    c.b = n & 0xFF;
+    return c;
+}
+
+static krt_color krt_color_gray(int64_t n) {
+    krt_color c;
+    c.r = n & 0xFF;
+    c.g = c.r;
+    c.b = c.r;
+    return c;
+}
+
 static uint32_t krt_rgb(krt_color c) {
     return (uint32_t)(c.r & 0xFF) | ((uint32_t)(c.g & 0xFF) << 8) | ((uint32_t)(c.b & 0xFF) << 16);
 }
@@ -5694,6 +5716,22 @@ static int64_t krt_app_run(krt_app* a) {
 typedef struct { int64_t r, g, b; } krt_color;
 typedef struct { int64_t x, y, w, h; } krt_rect;
 typedef struct krt_canvas { int64_t frame; double fps; } krt_canvas;
+
+static krt_color krt_color_u24(int64_t n) {
+    krt_color c;
+    c.r = (n >> 16) & 0xFF;
+    c.g = (n >> 8) & 0xFF;
+    c.b = n & 0xFF;
+    return c;
+}
+
+static krt_color krt_color_gray(int64_t n) {
+    krt_color c;
+    c.r = n & 0xFF;
+    c.g = c.r;
+    c.b = c.r;
+    return c;
+}
 typedef struct krt_app { krt_str title; int64_t w, h; } krt_app;
 
 static krt_app* krt_app_new(krt_str title, int64_t w, int64_t h) {

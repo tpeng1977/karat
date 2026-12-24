@@ -8,8 +8,7 @@ mode = "safety"
 crate-type = ["bin"]
 
 [deps]
-core = { path = "../../vendor/core" }
-ui = { path = "../../vendor/ui" }
+# `ui` is supplied by the runtime as a native module (`12 § 8.23`); the crate imports nothing.
 
 [target.x86_64-unknown-linux]
 backend = "llvm"

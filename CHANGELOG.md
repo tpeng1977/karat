@@ -1,3 +1,51 @@
+## v0.70 — a sized literal is one token, and `gui-app` draws on three engines
+
+`examples/gui-app` is 62 lines and the smallest window this repository draws. Until today it had never
+run on any engine, and the four reasons were four different species of bug: a manifest that pulled a
+module no executable subset can parse into every engine's front end; two constructors (`Color::rgb_u24`,
+`Color::gray`) that the evaluator had and neither C backend did; a literal reader that copied a suffix's
+digits into a hex literal; and a machine-code compiler that did not know a suffix existed. All four are
+closed, and the frames `karat run`, `karat build` and `karatc → cc` draw are byte-identical.
+
+**The manifest.** `gui-app/Karat.toml` named `ui = { path = "../../vendor/ui" }`, so the evaluator, the
+`c` backend and `karatc` each parsed `vendor/ui/src/lib.krt` before the program and stopped at line 56
+on `(self.w, self.h)` — `expected ) found ,`, in a file the crate never mentions. `ui` is supplied by
+the runtime as a native module (`12 § 8.23`); `gui-demo`'s manifest says so and `gui-app`'s says so now.
+
+**Two constructors, one gap.** `Color::rgb_u24(0xff5f57)` and `Color::gray(n)` existed only in
+`interp.rs`. `cgen`'s `ui_static` and `karatc`'s `emit_native_new` knew `Color::rgb`, `Rect::new`,
+`App::new`, `Exit::Close` and nothing else, so `karatc` refused the line by name — ``a constructor this
+compiler does not lower (at `;`)``. Both emit `krt_color_u24` / `krt_color_gray` now, one definition per
+platform branch of the C runtime, and both arity tables gained the two rows.
+
+**A suffix is not a digit.** With the constructor lowered the C was legal, ran, and drew a different
+picture — the same 1,015,813 bytes, the wrong colours. `print_num` copied the literal's *text*:
+`0xff5f57u32` became `0xff5f5732`, which is a perfectly good C integer, so `cc` said nothing. It stops
+at the first `u`/`U`/`i`/`I` in hex and the first `f`/`F` in decimal now (`12 § 8.51`). `cgen` never had
+the bug — it parses to an `i64` and prints `16736087LL`.
+
+**`karatn` learns the suffix.** `42u32` was `cannot parse near byte 26 (check 32)`. `skip_suffix` asks
+`ident_end` where the name after a number ends and, if it is one of the twelve (`u8 … f64`), puts
+`S[S_POS]` past it; both exits of `expr_term` go through it. New fixture `tests/native/n25-sized`:
+four sized literals on a line, then `a * 2u32`, `c / 1000u32`, `d - 1usize` — 38 B, expectation taken
+from `karat run` first (rule 9), with no `f64` literal, array literal or format spec in it on purpose.
+
+**Two gates grew the row that matters.** `bootstrap/subset.ps1` is **9/9 + 3 refused**: `gui-app` left
+the refusal table it had been in since v0.44, and what remains there is the language-level three.
+`bootstrap/gui.ps1` is **21/21**, its section 6 comparing two `gui-app` frames three ways — the check
+that would have caught the hex-suffix bug, because a wrong colour is a byte difference and nothing else
+in this repository reads a pixel.
+
+**Measured.** `karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates / 22 files /
+**597 functions / 356 goals** (`karatc` is 4,554 lines / 136 fn / 79 goals, `karat native
+bootstrap/karatc` **240,640 B**); `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`stage2.c ==
+stage1.c`, FNV-1a `1DC04031E6BEE7B9`), stage 2 348,762 B, 4/4; `bootstrap/karatn.ps1` **124/124** (stage
+0 625,664 B, fixpoint 753,664 B, `karatn-c.exe` 676,558 B); `bootstrap/ladder.ps1` **7/7** (388,870 B of
+C, 442,866 B stage 2, `karatc` as 292,352 B of machine code); `bootstrap/subset.ps1` 9/9 + 3 refused;
+`bootstrap/gui.ps1` 21/21; `tests/agree.ps1` 19 checks / 10 crates inside the subset; `tests/native.ps1`
+**25/25** over 323,584 B of image; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons; `tests/run.ps1`
+6/6; `tests/bench.ps1` inside every ceiling; `diff`/`shape`/`census` 58 files / 140,532 tokens / 1,001
+items / 642 functions / 12,911 statements / 0 mismatches.
 ## v0.69 — the third engine prints a struct too, and refuses by name what it cannot render
 
 v0.68 taught two of the three engines to print `P { x: 1, y: 2 }`. The third — `karatc`, the compiler

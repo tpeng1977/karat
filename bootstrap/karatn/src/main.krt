@@ -6394,6 +6394,32 @@ fn expr_sum(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
+/// A numeric literal may carry a type suffix — `42u32`, `0xff5f57u32`, `100usize`, `1.5f64` —
+/// and the value is the digits. This compiler used to stop after them and then ask for a `;`
+/// at the `u`, which is `check 32` at the first `let` that held one (`12 § 8.51`). The suffix
+/// names the *width*, and every value here is one word wide already, so it is skipped: a
+/// literal that would not fit its own width is a question the type pass answers, not this one.
+fn skip_suffix(src: str, p: i64) -> i64 {
+    let e = ident_end(src, p);
+    if e == p {
+        return p;
+    }
+    if name_is(src, p, e, "u8") || name_is(src, p, e, "u16") || name_is(src, p, e, "u32")
+        || name_is(src, p, e, "u64") || name_is(src, p, e, "usize")
+    {
+        return e;
+    }
+    if name_is(src, p, e, "i8") || name_is(src, p, e, "i16") || name_is(src, p, e, "i32")
+        || name_is(src, p, e, "i64") || name_is(src, p, e, "isize")
+    {
+        return e;
+    }
+    if name_is(src, p, e, "f32") || name_is(src, p, e, "f64") {
+        return e;
+    }
+    p
+}
+
 fn expr_term(src: str, S: [i64], C: [i64]) -> bool {
     let mut lf = operand_is_f64(src, S, S[S_POS]);
     if !expr_prim(src, S, C) {
@@ -7339,7 +7365,7 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
                 v = v * 16 + n;
                 i += 1;
             }
-            S[S_POS] = i;
+            S[S_POS] = skip_suffix(src, i);
             mov_imm(S, C, v);
             return true;
         }
@@ -7410,7 +7436,7 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
                 isf = true;
             }
         }
-        S[S_POS] = i2;
+        S[S_POS] = skip_suffix(src, i2);
         if isf {
             emit_f64_const(S, C, v, frac);
             return true;

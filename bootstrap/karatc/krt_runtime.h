@@ -1156,6 +1156,22 @@ static void krt_surf_free(krt_surf* s) {
     free(s);
 }
 
+static krt_color krt_color_u24(int64_t n) {
+    krt_color c;
+    c.r = (n >> 16) & 0xFF;
+    c.g = (n >> 8) & 0xFF;
+    c.b = n & 0xFF;
+    return c;
+}
+
+static krt_color krt_color_gray(int64_t n) {
+    krt_color c;
+    c.r = n & 0xFF;
+    c.g = c.r;
+    c.b = c.r;
+    return c;
+}
+
 static uint32_t krt_rgb(krt_color c) {
     return (uint32_t)(c.r & 0xFF) | ((uint32_t)(c.g & 0xFF) << 8) | ((uint32_t)(c.b & 0xFF) << 16);
 }
@@ -1615,6 +1631,22 @@ static int64_t krt_app_run(krt_app* a) {
 typedef struct { int64_t r, g, b; } krt_color;
 typedef struct { int64_t x, y, w, h; } krt_rect;
 typedef struct krt_canvas { int64_t frame; double fps; } krt_canvas;
+
+static krt_color krt_color_u24(int64_t n) {
+    krt_color c;
+    c.r = (n >> 16) & 0xFF;
+    c.g = (n >> 8) & 0xFF;
+    c.b = n & 0xFF;
+    return c;
+}
+
+static krt_color krt_color_gray(int64_t n) {
+    krt_color c;
+    c.r = n & 0xFF;
+    c.g = c.r;
+    c.b = c.r;
+    return c;
+}
 typedef struct krt_app { krt_str title; int64_t w, h; } krt_app;
 
 static krt_app* krt_app_new(krt_str title, int64_t w, int64_t h) {

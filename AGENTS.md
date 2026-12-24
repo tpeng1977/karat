@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,317 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,343 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1423,3 +1423,35 @@ either Karat compiler ran.
 `karatn` → one `cc` → 442,303 B → a 751,616 B image → the same image again → `karatc` as machine code
 at **238,080 B**, writing the same 388,098 B of C as the C-route compiler. `karatc` is 4,515 lines /
 136 fn / 78 goals; `karatn` 11,317 lines / 266 fn.
+
+## Baseline, re-measured 2026-12-21, after a sized literal became one token
+
+`examples/gui-app` had never run on any engine, and v0.70 found four reasons. Its manifest named
+`ui` as a path dependency, so every loader parsed `vendor/ui/src/lib.krt` and stopped at a tuple on
+line 56 — the crate imports nothing now and says why (`12 § 8.23`). `Color::rgb_u24` and
+`Color::gray` existed only in the evaluator, so `cgen` and `karatc` each gained the two constructors,
+`krt_color_u24`/`krt_color_gray` in both platform branches, and two arity rows. `karatc`'s
+`print_num` copied a literal's text and wrote `0xff5f57u32` as `0xff5f5732` — legal C, exit 0, a
+frame of the right size in the wrong colours — and now stops at `u`/`U`/`i`/`I` in hex and `f`/`F` in
+decimal (`12 § 8.51`). `karatn` refused any suffix (`check 32`) and learns the twelve names in
+`skip_suffix`, called from both exits of `expr_term`; `tests/native/n25-sized` is the fixture.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 597
+functions / 356 goals**; `diff`/`shape`/`census` **58 files / 140,532 tokens / 1,001 items / 642
+functions / 12,911 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` **25/25**
+over 323,584 B of image; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures;
+`tests/bench.ps1` inside every ceiling; `tests/agree.ps1` 19 checks / 0 failures (10 crates inside
+the subset); `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`stage2.c == stage1.c`,
+FNV-1a `1DC04031E6BEE7B9`), stage 2 348,762 B, 4/4; `bootstrap/ladder.ps1` **7/7** — 417,507 B
+`karatc` → 388,870 B of C for `karatn` → one `cc` → 442,866 B → a 753,664 B image → the same image
+again → `karatc` as machine code at **292,352 B**, writing the same 388,870 B of C as the C-route
+compiler.
+
+`bootstrap/karatn.ps1` **124/124** with stage 0 at **625,664 B**, the fixpoint at **753,664 B** and
+`karatn-c.exe` **676,558 B**; `karat native bootstrap/karatc` **240,640 B** (136 fns, 227,334 B of
+x86-64, 459 strings) and `karat build bootstrap/karatc` 407 KB with 128 proved / 492 kept / 268 index
+kept / 96 assumed; `bootstrap/karatc/krt_runtime.h` **1,663 lines / 63,370 B**. `bootstrap/gui.ps1`
+**21/21** — its section 6 draws two `gui-app` frames from the evaluator, from the `c` backend and from
+`karatc`, all three byte-identical at 1,015,813 B apiece — and `bootstrap/subset.ps1` **9/9 + 3
+refused**: `gui-app` left the refusal table it had been in since v0.44, and the three that remain are
+the language-level ones. `karatc` is 4,554 lines / 136 fn / 79 goals; `karatn` 11,343 lines / 267 fn.

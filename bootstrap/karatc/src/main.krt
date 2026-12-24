@@ -2084,6 +2084,12 @@ fn native_static_ty(src: str, ty: i64, s: i64, e: i64) -> i64 {
     if ty == TY_COLOR && eq_range(src, s, e, "rgb") {
         return TY_COLOR;
     }
+    if ty == TY_COLOR && eq_range(src, s, e, "rgb_u24") {
+        return TY_COLOR;
+    }
+    if ty == TY_COLOR && eq_range(src, s, e, "gray") {
+        return TY_COLOR;
+    }
     if ty == TY_RECT && eq_range(src, s, e, "new") {
         return TY_RECT;
     }
@@ -2771,10 +2777,31 @@ fn print_num(src: str, T: [i64], t: i64) {
     if e - s > 1 && at(src, s) == 48 && (at(src, s + 1) == 120 || at(src, s + 1) == 88) {
         hex = true;
     }
+    // A type suffix is not a digit: `0xff5f57u32` is `0xff5f57`, and this printer used to copy
+    // the `32` of `u32` into the digits and write `0xff5f5732` (`12 § 8.51`). In a hex literal
+    // `f` and `b` are digits, so the suffix is found by its own letters, and only `f`/`F` is a
+    // suffix marker in a decimal one.
+    let mut lim = e;
+    let mut j = s;
+    while j < e
+        invariant { s <= j && j <= e }
+        decreases { e - j }
+    {
+        let sb = at(src, j);
+        if sb == 117 || sb == 85 || sb == 105 || sb == 73 {
+            lim = j;
+            j = e;
+        } else if !hex && (sb == 102 || sb == 70) {
+            lim = j;
+            j = e;
+        } else {
+            j += 1;
+        }
+    }
     let mut i = s;
-    while i < e
-        invariant { s <= i && i <= e }
-        decreases { e - i }
+    while i < lim
+        invariant { s <= i && i <= lim }
+        decreases { lim - i }
     {
         let b = at(src, i);
         if is_digit(b) || b == 46 || b == 120 || b == 88 || b == 98 || b == 66 || b == 111 || b == 79
@@ -3054,6 +3081,18 @@ fn emit_native_new(N: [i64], src: str, T: [i64], S: [i64], A: [i64], head: i64, 
          print!("((krt_color)"); print_char(123);
         emit_list(N, src, T, S, A, head);
          print_char(125); print!(")");
+        return;
+    }
+    if ty == TY_COLOR && eq_range(src, s, e, "rgb_u24") {
+         print!("krt_color_u24(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
+        return;
+    }
+    if ty == TY_COLOR && eq_range(src, s, e, "gray") {
+         print!("krt_color_gray(");
+        emit_list(N, src, T, S, A, head);
+         print!(")");
         return;
     }
     if ty == TY_RECT && eq_range(src, s, e, "new") {
