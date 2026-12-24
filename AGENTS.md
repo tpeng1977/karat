@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,343 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,428 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1455,3 +1455,30 @@ kept / 96 assumed; `bootstrap/karatc/krt_runtime.h` **1,663 lines / 63,370 B**. 
 `karatc`, all three byte-identical at 1,015,813 B apiece — and `bootstrap/subset.ps1` **9/9 + 3
 refused**: `gui-app` left the refusal table it had been in since v0.44, and the three that remain are
 the language-level ones. `karatc` is 4,554 lines / 136 fn / 79 goals; `karatn` 11,343 lines / 267 fn.
+
+## Baseline, re-measured 2026-12-24, after `contains` reached the no-C compiler
+
+`karatn` compiles `str.contains(needle)` now. The evaluator and the `c` backend already had it and
+the language specifies it (`docs/01`); the direct backend stopped at the call with `check 63`.
+`emit_contains` is a leaf search over the two string objects (`rcx` hay, `rdx` needle; length in
+the first word, bytes after it): empty needle true, over-long needle false, one outer start loop and
+one inner byte compare. The seven fixed labels are 201–207 and `LBL_FIRST` moves 200 → 208. The
+bool-method scanner `rt_is_starts_with` is `rt_is_bool_method` and matches both `starts_with` and
+`contains`; dispatch reuses `rt_arg_call` with `LBL_CONTAINS`. `bootstrap/karatn/examples/strmeth.krt`
+gained the two edge lines (`true false true`, `true false`), expected from `karat run` first; the
+fixture prints 96 B. `ends_with`/`replace` were not added — the spec does not name them.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 598 fn /
+356 goals** (`karatn` 268 fn / 130 goals); `diff`/`shape`/`census` **58 files / 141,358 tokens /
+1,009 items / 643 functions / 12,986 statements / 0 mismatches** (one fn + seven label consts);
+`tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` 25/25 over
+323,584 B; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1`
+inside every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`), stage 2 348,762 B, 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused;
+`bootstrap/gui.ps1` 21/21. `bootstrap/karatn.ps1` **124/124** — stage 0 (`karat native
+bootstrap/karatn`) **631,808 B**, the stage-1/stage-2 fixpoint **761,856 B**, `karatn-c.exe`
+**681,731 B**, and the karatn-built `karatc` image unchanged at **292,352 B** writing the same
+158,912 B of C; `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc` → **392,145 B** of C for
+`karatn` → one `cc` → **444,015 B** → a **761,856 B** image → the same image again, with `karatc`
+as **292,352 B** of machine code writing the same 392,145 B of C. `karatn/src/main.krt` is
+**11,428 lines**. Mechanism: `docs/12-backend.md § 8.52`; review Pass 95.

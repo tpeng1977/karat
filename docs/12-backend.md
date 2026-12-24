@@ -2987,6 +2987,51 @@ code); `bootstrap/subset.ps1` **9/9 + 3 refused**; `bootstrap/gui.ps1` **21/21**
 image; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/run.ps1` 6/6;
 `tests/bench.ps1` inside every ceiling; `bootstrap/diff.ps1`/`shape.ps1`/`census.ps1` **58 files /
 140,532 tokens / 1,001 items / 642 functions / 12,911 statements / 0 mismatches**.
+### 8.52 `str.contains` reaches the direct backend — two byte loops and the same answer
+
+The language already had `contains`: `docs/01-language.md` specifies it, the evaluator answers
+it from Rust's `str::contains`, and the `c` backend lowers it. `karatn` did not, so a crate that
+asked whether one string occurred in another died in the parser with `cannot parse near byte …
+(check 63)`, exit 65. It now compiles to a leaf routine.
+
+`emit_contains` is the search written in the same byte loads `emit_swith` uses: `rcx` is the hay
+object (`[rcx]` its length, bytes from `rcx + 8`) and `rdx` the needle. An empty needle is found at
+position 0, which is the answer `str::contains("")` gives; a needle longer than the hay is false
+before a byte is compared; otherwise one outer start-position loop walks the hay and one inner
+loop compares the needle. The seven fixed labels are `LBL_CONTAINS` and `LBL_HAS_OUT/IN/NEXT/NO/
+YES/DONE` (201–207), and `LBL_FIRST` — the first label user code may take — moves from 200 to 208
+so the runtime labels stay below it.
+
+The type pass had one predicate for a bool-returning string method, named for the only method it
+knew: `rt_is_starts_with`. It is `rt_is_bool_method` now and matches `starts_with` or `contains`;
+both `expr_is_str` (a method call is not a `str` value) and `expr_is_bool` (its `{}` slot prints
+`true`/`false`, not `1`/`0`) ask it. Dispatch is the existing one-argument shape:
+`rt_arg_call(..., LBL_CONTAINS)` parks the receiver, evaluates the needle into `rdx`, restores the
+hay to `rcx`, and calls the routine, which returns `0`/`1` in `rax`.
+
+The fixture is `bootstrap/karatn/examples/strmeth.krt`, extended with the two lines
+
+```
+"hello world".contains("world") "hello".contains("xyz") "aaaa".contains("aa")   -> true false true
+"abc".contains("") "abc".contains("abcd")                                       -> true false
+```
+
+whose expectation was taken from `karat run` before the image ran (rule 9); the compiled fixture
+prints 96 bytes, byte for byte. No new proof obligation is opened: the inner reads stay inside the
+string objects by the two length counters, the same structural premise `starts_with` already
+rests on, and the answer is a bool the printer already knows.
+
+Measured on this box: `bootstrap/karatn.ps1` **124/124** — stage 0 (`karat native
+bootstrap/karatn`) **631,808 B** (268 fn), the stage-1/stage-2 fixpoint **761,856 B**, and the
+C-route `karatn-c.exe` **681,731 B**; `bootstrap/ladder.ps1` **7/7**, with **392,145 B** of C for
+`karatn`, a **444,015 B** stage 2, and `karatc` as **292,352 B** of machine code writing that same
+C. `karat check examples vendor bootstrap --deny-warnings` is 20 crates / 22 files / **598 fn /
+356 goals** (`karatn` 268 fn / 130 goals); `diff`/`shape`/`census` over 58 files report
+**141,358 tokens / 1,009 items / 643 functions / 12,986 statements / 0 mismatches** (the eight new
+items are one fn and seven labels); `selfhost.ps1` keeps the C fixpoint at **158,912 B**
+(FNV-1a `1DC04031E6BEE7B9`) and 4/4; `tests/agree.ps1` 19/0, `tests/native.ps1` 25/25,
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures, `subset.ps1` 9/9 + 3 named
+refusals, `gui.ps1` 21/21, `tests/run.ps1` 6/6, and `bench.ps1` inside every recorded ceiling.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

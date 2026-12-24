@@ -1,3 +1,30 @@
+## v0.71 — `str.contains` in the compiler with no C backend
+
+`contains` was specified in `docs/01-language.md`, answered by `karat run` and lowered by the `c`
+backend; `karatn` still stopped at the call with `cannot parse near byte … (check 63)`. It is a
+machine-code routine now, and the fixture that covers the string methods covers it.
+
+`emit_contains` (`bootstrap/karatn/src/main.krt`) takes the hay in `rcx` and the needle in `rdx` —
+length in the first eight bytes, bytes after — and runs the two loops of naive substring search:
+an empty needle is true at position 0, a needle longer than the hay is false up front, and every
+other start position is compared byte for byte. The seven fixed labels are 201–207 and
+`LBL_FIRST` moves from 200 to 208. The bool-method type predicate `rt_is_starts_with` becomes
+`rt_is_bool_method` and matches both names, so `contains` is typed as a bool in `{}` slots and in
+string-context questions alike; dispatch reuses `rt_arg_call` with `LBL_CONTAINS`.
+
+`bootstrap/karatn/examples/strmeth.krt` gained two lines (`true false true`, then `true false` for
+the empty and over-long needle), expected from `karat run` before the image ran (rule 9); the
+compiled fixture prints 96 bytes. No new proof obligation and no new dependency: the reads are
+bounded by the same length counters `starts_with` relies on.
+
+Measured: `bootstrap/karatn.ps1` **124/124** — stage 0 **631,808 B** (268 fn), fixpoint
+**761,856 B**, C route **681,731 B**; `bootstrap/ladder.ps1` **7/7** (**392,145 B** of C for
+`karatn`, **444,015 B** stage 2, `karatc` **292,352 B** machine code); `karat check` 20 crates /
+22 files / **598 fn / 356 goals**; `diff`/`shape`/`census` 58 files / **141,358 tokens / 1,009
+items / 643 functions / 12,986 statements / 0 mismatches**; `selfhost` C fixpoint **158,912 B**
+(FNV-1a `1DC04031E6BEE7B9`) 4/4; `agree` 19/0, `native` 25/25, `proofs -Fuzz 30` 113 comparisons /
+0 failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
+The mechanism is recorded in `docs/12-backend.md § 8.52`.
 ## v0.70 — a sized literal is one token, and `gui-app` draws on three engines
 
 `examples/gui-app` is 62 lines and the smallest window this repository draws. Until today it had never

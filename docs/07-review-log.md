@@ -2183,3 +2183,36 @@ struct and a `{:.2}`. A patch of twenty lines would have compiled at offset 400 
   not a language gap. The table's purpose is right — the boundary of the subset is a row in a script
   — but a row whose reason is a stale manifest is a promise nobody was keeping, and the delivery that
   moved it out found three real bugs behind it. A refusal row deserves the same review as a claim.
+
+## Pass 95 — v0.71: the third reader's method table, and a predicate renamed before it lied
+
+`str.contains` was specified (`docs/01-language.md`), answered by the evaluator and lowered by the
+`c` backend; `karatn` stopped at the call with `check 63`. This pass added the machine-code routine
+and reviewed the shape of the gap rather than only the instruction encoding.
+
+- **R95-01** The type predicate was `rt_is_starts_with`, and it matched exactly one method name.
+  The moment a second bool-returning string method (`contains`) needed the same answer — "is this
+  call a string value or a bool?" — keeping the name would have left a function called
+  `starts_with` answering for two methods. It is `rt_is_bool_method` now and matches both names at
+  the one place the scanner decides. A predicate named after its first row is a table that has not
+  yet admitted it is a table; the second row is the cheap moment to rename it.
+- **R95-02** The runtime label space is a fixed budget: labels 183–198 belonged to the string
+  routines and `LBL_FIRST = 200` was where user labels began. `contains` needs seven labels
+  (entry, two loops, the mismatch step, two answers, done), so `LBL_FIRST` moves to 208 in the same
+  change rather than borrowing a number above it that user code would also take. The reset at the
+  end of emission (`S[S_NLBL] = LBL_FIRST`) is what makes the move sufficient; the fixpoint and
+  every fixture passing is the evidence that no label was shared.
+- **R95-03** The edges are the specification, not the loop: an empty needle is found at position 0
+  (`str::contains("")` is true), and a needle longer than the hay is false before the first
+  compare. Both are rows in `strmeth.krt`, and both expectations were taken from `karat run` before
+  the image ran (rule 9) — a hand-written expectation for the empty case is exactly the kind of
+  "obvious" answer that differs between substring conventions.
+- **R95-04** The fixture is an existing one. `strmeth` is the table of string methods the direct
+  backend compiles, so `contains` belongs beside `starts_with` and `split`; a new crate would have
+  measured the loader instead of the method. Extending it moved the census (one fn and seven label
+  items; 643 functions / 12,986 statements) and the recorded image sizes, and those numbers move in
+  `docs/00` and `docs/12 § 8.52` in this same commit.
+- **R95-05** `ends_with` and `replace` were considered and not added: neither is in
+  `docs/01-language.md` and no example calls either. A backend gap is a reason to implement a
+  specified construct; it is not a reason to grow the surface beyond the spec. They stay absent
+  until the language names them.

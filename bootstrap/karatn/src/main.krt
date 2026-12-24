@@ -299,7 +299,14 @@ const LBL_SPLIT_CP = 193;
 const LBL_SPLIT_CPN = 194;
 const LBL_SPLIT_TAIL = 195;
 const LBL_SPLIT_DONE = 196;
-const LBL_FIRST = 200; // the first label user code may take
+const LBL_CONTAINS = 201; // `str.contains(needle)` -> 0/1
+const LBL_HAS_OUT = 202;
+const LBL_HAS_IN = 203;
+const LBL_HAS_NEXT = 204;
+const LBL_HAS_NO = 205;
+const LBL_HAS_YES = 206;
+const LBL_HAS_DONE = 207;
+const LBL_FIRST = 208; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -3147,6 +3154,81 @@ fn emit_swith(S: [i64], C: [i64]) {
     tb(S, C, 195);                   // ret
     mark(S, LBL_SWITH_YES);
     x_mov32(S, C, R_AX, 1);
+    tb(S, C, 195);                   // ret
+}
+/// `(rcx = a string, rdx = needle)` -> `1` when `needle` occurs in `a`, else `0`. A leaf search:
+/// one outer start position and one inner compare, the same two loops `emit_swith` is one pass of.
+/// An empty needle is found at position 0, which is the interpreter's answer (`str::contains("")`).
+fn emit_contains(S: [i64], C: [i64]) {
+    mark(S, LBL_CONTAINS);
+    tb(S, C, 85);                    // push rbp
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_CX);          // hay
+    x_store(S, C, 16, R_DX);         // needle
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx] — slen
+    x_store(S, C, 24, R_AX);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 2);                     // mov rax, [rdx] — plen
+    x_store(S, C, 32, R_AX);
+    x_load(S, C, R_AX, 32);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_HAS_YES);         // empty needle
+    x_load(S, C, R_8, 32);
+    x_load(S, C, R_AX, 24);
+    x_cmp(S, C, R_8, R_AX);
+    x_jcc(S, C, CC_A, LBL_HAS_NO);   // longer than the hay
+    x_sub(S, C, R_AX, R_8);
+    x_inc(S, C, R_AX);               // slen - plen + 1 start positions
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_CX, 8);
+    x_lea(S, C, R_9, R_CX, 8);       // hp = hay bytes
+    x_store(S, C, 48, R_9);
+    mark(S, LBL_HAS_OUT);
+    x_load(S, C, R_AX, 40);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_HAS_NO);
+    x_load(S, C, R_DX, 16);
+    x_lea(S, C, R_10, R_DX, 8);      // np = needle bytes, reset each start
+    x_load(S, C, R_8, 32);           // j = plen
+    mark(S, LBL_HAS_IN);
+    x_test(S, C, R_8, R_8);
+    jz_l(S, C, LBL_HAS_YES);         // every byte matched
+    x_movzx(S, C, R_AX, R_9);
+    x_movzx(S, C, R_CX, R_10);
+    x_cmp(S, C, R_AX, R_CX);
+    jnz_l(S, C, LBL_HAS_NEXT);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_dec(S, C, R_8);
+    x_jmp(S, C, LBL_HAS_IN);
+    mark(S, LBL_HAS_NEXT);
+    x_load(S, C, R_9, 48);
+    x_inc(S, C, R_9);                // one start further on
+    x_store(S, C, 48, R_9);
+    x_load(S, C, R_11, 40);
+    x_dec(S, C, R_11);
+    x_store(S, C, 40, R_11);
+    x_jmp(S, C, LBL_HAS_OUT);
+    mark(S, LBL_HAS_NO);
+    x_xor32(S, C, R_AX, R_AX);
+    x_jmp(S, C, LBL_HAS_DONE);
+    mark(S, LBL_HAS_YES);
+    x_mov32(S, C, R_AX, 1);
+    mark(S, LBL_HAS_DONE);
+    x_leave(S, C);
     tb(S, C, 195);                   // ret
 }
 
@@ -6164,8 +6246,8 @@ fn rt_is_num(src: str, from: i64) -> bool {
     false
 }
 fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
-    if rt_is_num(src, p) || rt_is_starts_with(src, p) {
-        return false;                // `.parse()` is a number; `.starts_with()` is a bool
+    if rt_is_num(src, p) || rt_is_bool_method(src, p) {
+        return false;                // `.parse()` is a number; a bool-returning string method is not a string
     }
     if rt_is_str(src, p) {
         return true;
@@ -6201,7 +6283,7 @@ fn expr_is_str(src: str, S: [i64], p: i64) -> bool {
     true
 }
 
-fn rt_is_starts_with(src: str, from: i64) -> bool {
+fn rt_is_bool_method(src: str, from: i64) -> bool {
     let mut i = from;
     let mut depth = 0;
     loop invariant { i >= from } {
@@ -6221,7 +6303,7 @@ fn rt_is_starts_with(src: str, from: i64) -> bool {
         } else if c == 46 && depth == 0 {
             let a = i + 1;
             let b = ident_end(src, a);
-            if byte_at(src, skipws(src, b)) == 40 && name_is(src, a, b, "starts_with") {
+            if byte_at(src, skipws(src, b)) == 40 && (name_is(src, a, b, "starts_with") || name_is(src, a, b, "contains")) {
                 return true;
             }
         }
@@ -6298,7 +6380,7 @@ fn if_branch_open(src: str, p: i64) -> i64 {
 }
 
 fn expr_is_bool(src: str, S: [i64], p: i64) -> bool {
-    if rt_is_starts_with(src, p) {
+    if rt_is_bool_method(src, p) {
         return true;
     }
     let q = skipws(src, p);
@@ -6866,6 +6948,8 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
     }
     if name_is(src, a, b, "starts_with") && kind == KIND_STR {
         return rt_arg_call(src, S, C, LBL_SWITH);
+    }    if name_is(src, a, b, "contains") && kind == KIND_STR {
+        return rt_arg_call(src, S, C, LBL_CONTAINS);
     }
     if name_is(src, a, b, "split") && kind == KIND_STR {
         return rt_arg_call(src, S, C, LBL_SPLIT);
@@ -11232,6 +11316,7 @@ fn main() {
     emit_trim(S, C);
     emit_lower(S, C);
     emit_swith(S, C);
+    emit_contains(S, C);
     emit_split(S, C);
     emit_astr(S, C);
     emit_anum(S, C);

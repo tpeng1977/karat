@@ -14,4 +14,6 @@ fn main() {
     println!("hdr={} len={}", len(parts), len(p.v).to_string());
     let xs = "a--b--c".split("--");
     println!("{} [{}]", len(xs), xs.join(","));
+    println!("{} {} {}", "hello world".contains("world"), "hello".contains("xyz"), "aaaa".contains("aa"));
+    println!("{} {}", "abc".contains(""), "abc".contains("abcd"));
 }
