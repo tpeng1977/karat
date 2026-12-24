@@ -2411,3 +2411,39 @@ Five questions against the change that closed what the twenty-shape probe found.
   608 → 613 fn and 357 → 361 goals, tokens 145,258 → 147,166, items 1,036 → 1,046, statements
   13,354 → 13,543. `selfhost`'s 158,912 B and FNV-1a `1DC04031E6BEE7B9` do not move: the C emitter
   was not touched, only its runtime header, regenerated in the same change. `kept`.
+
+## Pass 103 — v0.79: an element kind learned at a `push`, a chain that continues, a field through an element
+
+Five questions against the change that closed what the array probe found.
+
+- **R103-01 — a kind written by `let` is a claim, and the first `push` is the second opinion.**
+  `[]` says "integers" because that is the one element this compiler loads without being told, and
+  a binding is where that guess is recorded; `push` is where a program says what it meant. The
+  upgrade therefore happens in `push_kind` (asked before `expr` moves past the argument's first
+  token, which is the only moment the argument's text is still addressable) and is applied after
+  the store — and *only* when the slot still carries the plain array kind, so `let mut a: [f64] =
+  []; a.push(1.0)` keeps the declared type instead of trading it for an inferred one. `fixed`.
+- **R103-02 — a classifier that returns on the first struct mislabels what the whole chain answers.**
+  `expr_struct_kind` is asked one question and must answer for the *end* of the chain, not the
+  first hop; `b[i].p.sub(&s[i].p).length()` handed back a `Vec3` where the program holds a double,
+  and the printer then dereferenced the double's bits into an access violation — the worst shape of
+  defect here, because nothing was refused. The walk continues past the matching `)`. The scan
+  counts depth over `(`/`)` and does not skip string bodies, which is the same known weakness the
+  `[` scans have; it is written down in `12 § 8.59` rather than left for the next probe to find.
+  `fixed`.
+- **R103-03 — a silent wrong answer belongs on the same list as a refusal.** `operand_is_str` is a
+  list of shapes — a slot, `name.field`, a method, an element of `[str]` — and the missing shape
+  printed `5368725640` where the interpreter prints `ab`, with no diagnostic at all. The list is
+  the design: every shape that can answer "this is text" is one branch, and a branch nobody wrote
+  is a program that prints an address. `fixed`.
+- **R103-04 — the expectation was written from `karat run` before the image was run.** `arrels`'
+  five lines (`p 2.0 3.0`, `d 1.5 -0.25`, `n ab`, `chain 9.0`, `copy 0.0`) were taken from the
+  interpreter first, per rule 9, and the gate's two places that name a fixture — `$expected` and the
+  `foreach` list — were edited in the same change. A fixture in one place and not the other is a
+  check that silently stops running. `fixed`.
+- **R103-05 — the numbers moved, and what did not move is the audit.** stage 0 664,576 → 668,160 B,
+  fixpoint 801,792 → 805,376 B, C route 704,443 → 705,467 B, C for `karatn` 412,496 → 416,069 B,
+  `karatn` 12,079 → 12,183 lines and 283 → 284 fn (135 → 137 goals), the crate totals 613 → 614 fn
+  and 361 → 363 goals, tokens 147,166 → 147,908, items 1,046 → 1,051, statements 13,543 → 13,617.
+  `selfhost`'s 158,912 B and FNV-1a `1DC04031E6BEE7B9` do not move, because the C emitter was not
+  touched and its runtime header was regenerated in the same change. `kept`.

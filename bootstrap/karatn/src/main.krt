@@ -6436,6 +6436,44 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
         }
         g2 = mp;
     }
+    // `names[0].text` — the element is a struct and the chain ends on a `str` field, so the
+    // array's element kind says which struct and the field table says which kind. Without this
+    // the read printed an address where the interpreter prints the text: `{}` asks this function
+    // and it stopped at the `[` (`12 § 8.58`).
+    if byte_at(src, skipws(src, e)) == 91 {
+        let esd4 = sym_arr_sd(S, slot);
+        if esd4 > 0 {
+            let mut d4 = skipws(src, e) + 1;
+            let mut dep4 = 1;
+            loop invariant { dep4 >= 0 } {
+                let c4 = byte_at(src, d4);
+                if c4 == 0 {
+                    break;
+                }
+                if c4 == 91 {
+                    dep4 += 1;
+                }
+                if c4 == 93 {
+                    dep4 -= 1;
+                    if dep4 == 0 {
+                        break;
+                    }
+                }
+                d4 += 1;
+            }
+            let g4 = skipws(src, d4 + 1);
+            if byte_at(src, g4) == 46 {
+                let fa4 = skipws(src, g4 + 1);
+                let fb4 = ident_end(src, fa4);
+                let fj4 = fld_find(src, S, esd4, fa4, fb4);
+                if fj4 >= 0 && fld_kind(S, esd4, fj4) == KIND_STR
+                    && byte_at(src, skipws(src, fb4)) != 46
+                {
+                    return true;
+                }
+            }
+        }
+    }
     // `names[0]` on a `[str]` is the object stored there, so it is text wherever the string writer
     // is asked. The element kind is the array's own flag, and the flag is what a literal of string
     // literals records: without it the read answered a pointer where the interpreter answers `a`
@@ -7198,6 +7236,8 @@ fn rt_method(src: str, S: [i64], C: [i64], slot: i64, q: i64) -> bool {
         let b = ident_end(src, a);
         let g = skipws(src, b);
         if name_is(src, a, b, "push") && byte_at(src, g) == 40 {
+            // What the element is, asked before `expr` moves past the argument's first token.
+            let pv = push_kind(src, S, skipws(src, g + 1));
             S[S_POS] = g + 1;
             let d = S[S_DEPTH];
             S[S_DEPTH] = d + 1;
@@ -7213,6 +7253,13 @@ fn rt_method(src: str, S: [i64], C: [i64], slot: i64, q: i64) -> bool {
             mov_load_r(S, C, R_CX, slot_of(S, slot));
             call_l(S, C, LBL_PUSH);
             mov_store(S, C, slot_of(S, slot));
+            // `let mut bs = [];` says nothing about what it will hold, so `bs[0].x` after
+            // `bs.push(P { .. })` was `check 63` — "a `.` on a number" — for a program `karat run`
+            // prints, and `bs[0]` of a pushed double printed its bits (`12 § 8.58`). The first
+            // push decides, and only a slot that has no element kind yet is changed.
+            if pv > 0 && S[S_SFLAG + slot] == KIND_ARR {
+                sym_set_str(S, slot, pv);
+            }
             mov_imm(S, C, 0);            // `push` answers unit, as it does in both full engines
             return true;
         }
@@ -9180,8 +9227,9 @@ fn stmt_let(src: str, S: [i64], C: [i64]) -> bool {
     true
 }
 
-/// The struct an initializer builds, if it builds one: `V { .. }` or `V::assoc(..)` whose
-/// declared answer is a struct.
+/// What an initializer builds, as the one word a binding records: the struct it constructs
+/// (`V { .. }`, `V::assoc(..)`, a call, a name that holds one, or a chain that ends on one), or
+/// `KIND_STR` / `KIND_F64` when a chain ends on a method that answers one. `0` is a number.
 fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
     let q = skipws(src, p);
     let b = ident_end(src, q);
@@ -9242,6 +9290,12 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
                 }
             }
         }
+        // A bare name that holds a struct: `let q = p;` and `bs.push(p)` name no type word at
+        // all, so the copy and the pushed element were numbers and `q.x` was `check 63` on a
+        // program `karat run` prints (`12 § 8.58`).
+        if sd2 != 0 && byte_at(src, dot) != 46 {
+            return KIND_STRUCT + sd2;
+        }
     }
     // `let d = ps[j].sub(&ps[i]);` and `let d = bodies[j].p.sub(&bodies[i].p);` — the receiver is
     // an element of an array, and what it is an element *of* comes from the array's element kind;
@@ -9281,14 +9335,45 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
                 if hb == ha {
                     esd = 0;
                 } else if byte_at(src, skipws(src, hb)) == 40 {
+                    // A method that answers a struct does not end the chain: `b[i].p.sub(&s[i].p)`
+                    // hands back another `Vec3`, and the `.length()` after it is a double. Stopping
+                    // at `sub` marked the binding `KIND_STRUCT + id`, so `{}` on it dereferenced a
+                    // double's bits and the image took an access violation where `karat run` prints
+                    // `0.000` (`12 § 8.58`).
                     let mlbl2 = mt_find(src, S, esd, ha, hb, 1);
+                    let mut k2 = 0;
                     if mlbl2 >= 0 {
-                        let mk2 = fn_ret_kind(S, mlbl2);
-                        if mk2 >= KIND_STRUCT && mk2 < KIND_ARR_SD {
-                            return mk2;
-                        }
+                        k2 = fn_ret_kind(S, mlbl2);
                     }
-                    esd = 0;
+                    let par = skipws(src, hb);
+                    let mut d3 = par + 1;
+                    let mut dep = 1;
+                    loop invariant { dep >= 0 } {
+                        let c3 = byte_at(src, d3);
+                        if c3 == 0 {
+                            break;
+                        }
+                        if c3 == 40 {
+                            dep += 1;
+                        }
+                        if c3 == 41 {
+                            dep -= 1;
+                            if dep == 0 {
+                                break;
+                            }
+                        }
+                        d3 += 1;
+                    }
+                    if k2 >= KIND_STRUCT && k2 < KIND_ARR_SD {
+                        esd = k2 - KIND_STRUCT;
+                        hop = skipws(src, d3 + 1);
+                    } else if k2 == 3 {
+                        return KIND_F64;
+                    } else if k2 == 1 {
+                        return KIND_STR;
+                    } else {
+                        esd = 0;
+                    }
                 } else {
                     let fj = fld_find(src, S, esd, ha, hb);
                     if fj < 0 {
@@ -9311,6 +9396,25 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
                 return KIND_STRUCT + esd;
             }
         }
+    }
+    0
+}
+
+/// The array kind a `.push(v)` argument implies, or 0 when its text does not say. `[]` is a
+/// `[i64]` by default because that is the only element this compiler loads without being told
+/// what it is; the first `push` is where an empty literal learns otherwise — a struct (by
+/// literal, associated call, call, or a chain through an element's field), a `str`, or a `f64`
+/// (`12 § 8.58`).
+fn push_kind(src: str, S: [i64], p: i64) -> i64 {
+    let sk = expr_struct_kind(src, S, p);
+    if sk >= KIND_STRUCT && sk < KIND_ARR_SD {
+        return KIND_ARR_SD + (sk - KIND_STRUCT);
+    }
+    if expr_is_str(src, S, p) {
+        return KIND_ARRSTR;
+    }
+    if is_f64_at(src, S, p, 0) {
+        return KIND_ARR_F64;
     }
     0
 }

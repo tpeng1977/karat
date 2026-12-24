@@ -3359,6 +3359,58 @@ FNV-1a `1DC04031E6BEE7B9` unmoved, 4/4; `ladder` **7/7** — 417,507 B `karatc`,
 `karatn`, 452,632 B after one `cc -O2`, the 801,792 B image from stages 3 and 4, `karatc` as machine
 code at 292,864 B writing the same C; `proofs` 11 crates / 113 comparisons; `native` 25/25 over
 323,584 B; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21; `run` 6/6.
+### 8.59 An empty literal learns at its first `push`, and a chain does not stop at a struct
+
+Three programs, three questions with one answer each: what `[]` holds, where a chain after a
+method ends, and what an element's field is.
+
+**`let mut bs = []; bs.push(P { x: 2.0 }); bs[0].x` was `check 63`.** `[]` records `KIND_ARR`,
+because an integer is the only element this compiler loads without being told; `push` stored and
+answered unit without touching the flag, so `bs[0]` was a number and a `.` on a number is
+`expr_prim`'s refusal. `push_kind` asks the argument *before* `expr` moves past its first token —
+`expr_struct_kind` first, then `expr_is_str`, then `is_f64_at` — and a struct answer becomes
+`KIND_ARR_SD + (id - KIND_STRUCT)`; `rt_method`'s push branch then upgrades the slot, but only a
+slot still carrying `KIND_ARR`, so a declared element type is not overruled by a later `push`. The
+same fix is why `bs.push(2.0)` and then `bs[0]` prints `2.0` and not `4611686018427387904`: `8.58`'s
+`[f64]` reached a literal and a declared `[f64]`, not a pushed one.
+
+**A chain that answered a struct stopped there.** `let d = b[i].p.sub(&s[i].p).length();` —
+`expr_struct_kind` returned `KIND_STRUCT + Vec3` at `sub`, so `d` was bound as a struct and `{}`
+dereferenced a double's bits: an image printed `V { x: 1` and then exited `0xC0000005` where
+`karat run` prints `0.000`. The scanner now walks past the matching `)` (one depth counter, `(` and
+`)` only — the same weakness the `[` scans have, it does not skip string bodies) and reads the
+`.name(` that follows: a struct answer continues the walk with that struct, `fn_ret_kind`'s `3`
+ends it as `KIND_F64`, `1` as `KIND_STR`.
+
+**`names[0].text` printed an address.** `text: str`, the field of an element of `[P]`:
+`operand_is_str` answered for `n.text`, for a method and for an element of `[str]`, and not for an
+*element of a struct array and then a field* — so `{}` took the word as a pointer and printed
+`5368725640` where the interpreter prints `ab`. The new branch takes `sym_arr_sd` for the element
+struct, scans to the matching `]`, asks the field table for `KIND_STR`, and requires the chain to
+end on that field.
+
+**And a bare name that holds a struct had no kind.** `let q = p; q.x` and `bs.push(p)` are the
+same refusal's other faces: `expr_struct_kind` knew a literal, an associated call, a call and a
+chain, not a name whose slot holds a struct. The slot does, and the next byte not being `.` is the
+whole test.
+
+**The gate.** `bootstrap/karatn/examples/arrels.krt` (1,215 B, 38 lines) — a struct literal pushed
+into `[]` and read back (`p 2.0 3.0`), a double pushed (`d 1.5 -0.25`), a `str` field through an
+element (`n ab`), a chain that answers a struct and then a double (`chain 9.0`), and `let q =
+bs[0]` copied with its field read (`copy 0.0`) — is the thirty-first example: three compilers, one
+image, the same five lines and 46 B of output, the expectation taken from `karat run` first.
+Measured: `bootstrap/karatn.ps1` **138/138** — `arrels` is 14,336 B of image, entry at `0x354f`;
+stage 0 **668,160 B** (284 fn); the fixpoint **805,376 B** identical from the pipe, an argument,
+the compiler's own `write_bytes` and the C route, which is **705,467 B** of exe writing the same
+image; `karat check` 20 crates / 22 files / **614 fn / 363 goals**; `diff` 62 files / **147,908
+tokens**; `shape` **1,051 items**; `census` **669 fn / 13,617 statements**, 0 mismatches; `selfhost`
+**158,912 B** and FNV-1a `1DC04031E6BEE7B9` unmoved, stage 2 at 348,762 B, 4/4; `ladder` **7/7** —
+417,507 B `karatc`, the direct backend's **240,640 B** of machine code writing the same
+**416,069 B** of C, 453,144 B after one `cc -O2`, the **805,376 B** image from stages 3 and 4,
+`karatc` as machine code at **292,864 B** writing the same C; `native` 25/25 over 323,584 B;
+`proofs` 11 crates / 113 comparisons; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21;
+`run` 6/6.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

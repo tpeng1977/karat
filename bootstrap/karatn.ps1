@@ -201,10 +201,14 @@ $expected = @{
     # The second line is the point of the file: `{:.2}` on 91.895 is 91.89, because the double is
     # 91.89499999999999602 and 53 bits cannot tell its hundredfold apart from 9189.5 (`12 § 8.55`).
     'arms'    = "two`nz`n1`n2`n3 0 5`n1.0 [1.0, 2.5] 1.0-2.5`n"
+    # An empty literal learns its element kind at the first `push`: a struct literal, a double and
+    # a `str` field reached through an element, plus a chain that answers a struct and then a
+    # double (`12 § 8.58`).
+    'arrels'  = "p 2.0 3.0`nd 1.5 -0.25`nn ab`nchain 9.0`ncopy 0.0`n"
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

@@ -1,0 +1,38 @@
+//! arrels — an empty literal learns what it holds at its first `push`.
+//!
+//! `let mut bs = [];` says nothing about its elements, so `bs[0].x` after `bs.push(P { .. })`
+//! was `check 63` — "a `.` on a number" — and a pushed double printed its bit pattern from
+//! `bs[0]` (`12 § 8.58`). The first value pushed decides: a struct (by literal, associated
+//! call, call, a name that holds one, or a chain through an element's field), a `str`, or a
+//! `f64` — and a `str` field reached through an element is text wherever `{}` asks.
+
+struct P { x: f64, y: f64 }
+impl P {
+    fn sub(&self, o: &P) -> P { P { x: self.x - o.x, y: self.y - o.y } }
+    fn length(&self) -> f64 { self.x * self.x + self.y * self.y }
+}
+
+struct Name { text: str }
+
+fn main()
+{
+    let mut bs = [];
+    bs.push(P { x: 2.0, y: 0.0 });
+    bs.push(P { x: 2.0, y: 3.0 });
+    println!("p {} {}", bs[0].x, bs[1].y);
+
+    let mut ds = [];
+    ds.push(1.5);
+    ds.push(-0.25);
+    println!("d {} {}", ds[0], ds[1]);
+
+    let mut names = [];
+    names.push(Name { text: "ab" });
+    println!("n {}", names[0].text);
+
+    let d = bs[1].sub(&bs[0]).length();
+    println!("chain {}", d);
+
+    let q = bs[0];
+    println!("copy {}", q.y);
+}

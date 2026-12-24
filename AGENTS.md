@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,079 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,183 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1683,3 +1683,35 @@ compiler's own `write_bytes` and the C route (**704,443 B** of exe). `bootstrap/
 image from stages 3 and 4 → `karatc` as machine code at **292,864 B** → the same 412,496 B of C out
 of it; `bootstrap/subset.ps1` 9/9 crates compiled by `karatc` and identical to `karat run`, 3 refused
 by name; `bootstrap/gui.ps1` 21/21.
+
+## Baseline, re-measured 2026-12-24, after an empty literal learned what it holds
+
+A `[]` is an integer array until a program says otherwise, and `push` is where it says so. Three
+shapes disagreed with `karat run` and all three were silent or worse: `bs.push(P { x: 2.0 })` then
+`bs[0].x` was `check 63` (the `.` on a number), `bs.push(2.0)` then `bs[0]` printed
+`4611686018427387904`, and a chain that answers a struct and then a double
+(`b[i].p.sub(&s[i].p).length()`) was bound as the struct and dereferenced the double's bits into an
+access violation (`0xC0000005`) where the interpreter prints `0.000`. `push_kind` asks the argument's
+text before `expr` moves and upgrades a slot that still carries the plain array kind — a declared
+`[f64]` keeps its type, measured in both engines (`let mut a: [f64] = []; a.push(1.0)` prints
+`1.0 2.5` from `karat run` and from an image); `expr_struct_kind` continues past the matching `)` of
+a method whose answer is a struct; and `operand_is_str` gained the shape it did not have — an element
+of a struct array followed by a `str` field, which printed `5368725640` where the interpreter prints
+`ab` (`12 § 8.59`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 614
+functions, 363 goals; `diff` **62 files / 147,908 tokens**, `shape` **1,051 items**, `census` **669
+fn / 13,617 statements**, all 0 mismatches; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0
+failures; `tests/native.ps1` 25/25 over 323,584 B of image; `tests/proofs.ps1 -Fuzz 30` 11 crates /
+113 comparisons / 0 failures; `tests/bench.ps1` four kernels inside their ceilings; `bootstrap/selfhost.ps1`
+the C fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4 — unmoved, because the C emitter
+was not touched and its runtime header was regenerated in the same change. `bootstrap/karatn.ps1`
+**138/138** — the thirty-first example `arrels.krt` is **14,336 B** of image and **46 B** of output
+from stages 0, 1 and 2 — with stage 0 at **668,160 B** (284 fn), the fixpoint at **805,376 B**
+identical from the pipe, an argument, the compiler's own `write_bytes` and the C route (**705,467 B**
+of exe). `karatn` compiles `bootstrap/karatc` into a **292,864 B** PE32+ and its C for `karatn` is
+**416,069 B**. `bootstrap/ladder.ps1` **7/7** — `karatc` 417,507 B → **416,069 B** of C for
+`karatn` → one `cc -O2` → 453,144 B → the **805,376 B** image from stages 3 and 4 → `karatc` as
+machine code at **292,864 B** → the same 416,069 B of C out of it; its stage-0b rung is the Rust
+direct backend at **240,640 B** writing the same C. `bootstrap/subset.ps1` 9/9 crates compiled by
+`karatc` and identical to `karat run`, 3 refused by name; `bootstrap/gui.ps1` 21/21.

@@ -1,3 +1,42 @@
+## v0.79 — an empty literal learns at its first `push`, and a chain does not stop at a struct
+
+Three shapes from one probe batch, three disagreements with `karat run`.
+
+`let mut bs = []; bs.push(P { x: 2.0 }); println!("{}", bs[0].x)` was `check 63`. `[]` records the
+integer array kind, because an integer is the only element this compiler loads without being told
+what it is; `push` stored the value and answered unit without touching the flag, so `bs[0]` was a
+number and the `.` on a number is `expr_prim`'s refusal. `push_kind` asks the argument *before* `expr`
+moves past its first token — the struct walk, then `expr_is_str`, then `is_f64_at` — and `rt_method`
+upgrades the slot only while it still carries the plain array kind, so a declared element type is not
+overruled by a later `push`. The same fix is why `bs.push(2.0)` and then `bs[0]` prints `2.0` and not
+`4611686018427387904`: v0.78's `[f64]` reached a literal and a declared `[f64]`, not a pushed double.
+
+`let d = b[i].p.sub(&s[i].p).length();` printed `V { x: 1` and then took an access violation
+(`0xC0000005`) where `karat run` prints `0.000`: `expr_struct_kind` returned the struct at `sub` and
+stopped, so `d` was bound as a struct and `{}` dereferenced a double's bits. The scan now walks past
+the matching `)` and reads the `.name(` after it — a struct answer continues the walk, `KIND_F64` and
+`KIND_STR` end it.
+
+`names[0].text` printed `5368725640` where the interpreter prints `ab`: `operand_is_str` answered for
+a slot, for `name.field`, for a method and for an element of `[str]`, and not for *an element of a
+struct array and then a `str` field*. The new branch takes the array's element struct, scans to the
+matching `]`, and asks the field table. And `let q = p; q.x` was the same refusal's other face — a bare
+name holding a struct had no kind at all, only a literal, an associated call, a call and a chain did.
+
+`bootstrap/karatn/examples/arrels.krt` is the thirty-first example — 1,215 B, 38 lines, **46 B** of
+output and **14,336 B** of image from stages 0, 1 and 2, entry at `0x354f` — and its expected bytes
+were taken from `karat run` first.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **138/138** — stage 0 **668,160 B** (284
+fn), fixpoint **805,376 B**, C route **705,467 B**; `karat check` 20 crates / **614 fn / 363 goals**
+(`karatn` 284 fn / 137 goals, **12,183 lines**); `diff` 62 files / **147,908 tokens**, `shape` **1,051
+items**, `census` **669 fn / 13,617 statements**, all 0 mismatches; `selfhost` 158,912 B and FNV-1a
+`1DC04031E6BEE7B9` unmoved, 4/4; `agree` 19/0, `native` 25/25 (323,584 B), `proofs` 11 crates / 113
+comparisons, `subset` 9/9 + 3 refused, `gui` 21/21, `run` 6/6; `ladder` 7/7 — `karatc` 417,507 B, the
+direct backend's **240,640 B** of machine code writing the same **416,069 B** of C, 453,144 B after
+one `cc -O2`, the 805,376 B image from stages 3 and 4, `karatc` as machine code at **292,864 B**
+writing the same C.
+
 ## v0.78 — a `[f64]` is an array of doubles, `[v; n]` is a literal, and an arm need not be braced
 
 Twenty probe shapes, three disagreements. `let v = [1.0, 2.5]; println!("{}", v[0])` printed `1.0`
