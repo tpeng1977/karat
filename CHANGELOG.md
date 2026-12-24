@@ -1,3 +1,43 @@
+## v0.76 — what a call answers: `{:^w}`, `.len()`, and `3.5.to_string()`
+
+A probe crate — twenty shapes, each printed by `karat run` and by an image `karatn` wrote — left
+three disagreements, and all three were the same question asked one step late: what does this call
+answer? `{:^5}` was `check 98`, a slot the printer could not read; `"ab".repeat(3).len()` was
+`check 63`, a `.` on a piece nobody had given a kind; `3.5.to_string()` was refused by name while
+the shortest-decimal printer `{}` uses was already in the image.
+
+`{:^w}` is the pad routine twice: first to `len + (w - len) / 2` with the spaces in front, then to
+`w` with them behind, so Rust's odd byte goes to the right — `[  9  ]`, `[  ab  ]`, `[abcdef ]`.
+The halves come from the length word the object carries at print time, not from a count the
+compiler guessed.
+
+A method now answers a kind. `rt_method_kind` writes what it produced into `S[S_MK]` — `KIND_STR`
+for `to_string`/`repeat`/`to_fixed`/`join`/`trim`/`to_lower`/`to_upper`, `KIND_BOOL` for
+`starts_with`/`contains`, `KIND_ARRSTR` for `split` — and `expr_prim` hands it to the next
+`.name(..)`, resetting it at every primary so a stale answer cannot turn a `.` into a parse. `.len()`
+itself was missing: on a `str`, a `[i64]`, a `[str]`, a `[Struct]` and a `bytes` it is one load of
+the length word. Its print half was the visible one — `let s = "ab"; println!("{}", s.len());`
+printed an *empty line*, because the piece was still a `str` and the `2` was read as an object
+address; `rt_is_num` names `len` beside `parse` now. `3.5.to_string()` is one call to `LBL_F2SH`,
+and an array remains refused rather than lied about.
+
+The fourth defect was in the kind inference, not in codegen: `rt_is_split` scanned an initializer
+for `.split(` without skipping a quoted run, so the `,` of `split(",")` ended the piece and the
+binding stayed `KIND_STR` — `let p = "a,b,c".split(","); p.join("-")` was `check 63` while
+`karat run` printed `a-b-c`. The scan skips a literal whole now, the way `lit_count` already did.
+
+`bootstrap/karatn/examples/fmt.krt` grew from 14 shapes to 18 and 322 → **2,072 B**, every byte
+written down from `karat run` first; `bootstrap/karatn.ps1` is still **132/132** and its `fmt`
+image is **19,968 B** printing **425 B**.
+
+Measured: `bootstrap/karatn.ps1` **132/132** — stage 0 **645,120 B** (277 fn, 640,030 B of x86-64),
+fixpoint **778,240 B**, C route **691,854 B**; `bootstrap/ladder.ps1` **7/7** (**400,607 B** of C
+for `karatn`, **447,579 B** stage 2, `karatc` **292,352 B** as machine code that writes the same
+C); `karat check` 20 crates / 22 files / **607 fn / 356 goals** (`karatn` **11,709 lines** / 277 fn);
+`diff`/`shape`/`census` **60 files / 144,507 tokens / 1,032 items / 658 functions / 13,274
+statements / 0 mismatches**; `selfhost` C fixpoint **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) 4/4;
+`agree` 19/0, `native` 25/25, `proofs -Fuzz 30` 113 comparisons / 0 failures, `subset` 9/9 + 3
+named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
 ## v0.75 — `to_fixed(0)` has no point to print
 
 A probe the day after v0.74 found the second half of the same story. `to_fixed(0)` on `0.5` printed

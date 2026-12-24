@@ -1580,7 +1580,7 @@ three named gaps for the next delivery: `{:^5}` centre alignment, a method on a 
 `karat run`, all refused by an image with a byte offset.
 
 `check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, **607
-functions**, 356 goals (`karatn` **277 fn** / 130 goals, **11,611 lines**); `diff`/`shape`/`census`
+functions**, 356 goals (`karatn` **277 fn** / 130 goals, **11,709 lines**); `diff`/`shape`/`census`
 **60 files / 143,878 tokens / 1,031 items / 658 functions / 13,205 statements / 0 mismatches**;
 `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` **25/25** over
 323,584 B; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1`
@@ -1595,3 +1595,34 @@ stages 0, 1 and 2 (17,408 B) printing `fixed0 [0] [2] [7]` byte for byte. `boots
 **7/7** — 417,507 B `karatc` → **397,628 B** of C for `karatn` → one `cc -O2` → 446,504 B → a
 773,120 B image → the same 773,120 B from the compiler that image is → 240,640 B `karatc` as machine
 code → the same 397,628 B of C out of it.
+
+## Baseline, re-measured 2026-12-24, after a method learned to answer with a kind
+
+Three shapes a probe had named — `{:^5}`, `"ab".repeat(3).len()`, `3.5.to_string()` — are closed,
+and a fourth fell out of the same fixture. `{:^w}` is `LBL_PAD` twice: `len + (w - len) / 2` with
+the spaces in front, then `w` with them behind, which is Rust's odd byte going right. `rt_method_kind`
+records what it produced in `S[S_MK]` (`KIND_STR` for `to_string`/`repeat`/`to_fixed`/`join`/`trim`/
+`to_lower`/`to_upper`, `KIND_BOOL` for `starts_with`/`contains`, `KIND_ARRSTR` for `split`) and
+`expr_prim` hands it to the next `.name(..)`, resetting it at every primary; `.len()` itself is one
+load of the length word on a `str`, a `[i64]`, a `[str]`, a `[Struct]` and a `bytes`, and `rt_is_num`
+names it too — without that half, `s.len()` on a string receiver printed an empty line. A double's
+`to_string` is one call to `LBL_F2SH`. `rt_is_split` now skips a quoted run, so the `,` of
+`split(",")` no longer decides that a binding is a `str`.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 607 fn /
+356 goals** (`karatn` 277 fn / 130 goals, **11,709 lines**); `diff`/`shape`/`census` **60 files /
+144,507 tokens / 1,032 items / 658 functions / 13,274 statements / 0 mismatches**; `tests/run.ps1`
+6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` **25/25** over 323,584 B;
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1` four kernels
+inside their ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`stage2.c ==
+stage1.c`, FNV-1a `1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused by name;
+`bootstrap/gui.ps1` 21/21.
+
+`bootstrap/karatn.ps1` **132/132** — stage 0 at **645,120 B** (native, 277 fn, 640,030 B of x86-64),
+the fixpoint at **778,240 B** from the pipe, from an argument, from the compiler's own file write and
+from the C route (**691,854 B** of exe), and `fmt.krt` (now 18 shapes, 2,072 bytes) the same image
+from stages 0, 1 and 2 (19,968 B) printing `centre [  9  ] [  ab  ] [abcdef ] [ -12 ]` and
+`split [3] [a-b-c]` among its 425 bytes. `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc` →
+**400,607 B** of C for `karatn` → one `cc -O2` → 447,579 B → a 778,240 B image → the same 778,240 B
+from the compiler that image is → 292,352 B `karatc` as machine code → the same 400,607 B of C out
+of it.

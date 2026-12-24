@@ -2323,3 +2323,37 @@ and what `+224` costs a reader.
   143,765 → 143,878, items 1,029 → 1,031, statements 13,196 → 13,205. Nothing else moved: the C
   route exe, `selfhost`'s 158,912 B and its FNV, `native`'s 323,584 B and every gate count are the
   same, which is how a reader can tell this was a printer change and not a backend one.
+## Pass 100 — v0.76: what a call answers
+
+Five questions against the change that closed the three shapes Pass 99 named.
+
+- **R100-01 — "the pad routine twice" is checked against Rust's odd byte, not assumed.** `[{:^6}]`
+  on `ab` and `[{:^7}]` on `abcdef` both put the extra space on the right in the interpreter, and
+  both do so in the image now: the centre is `len + (w - len) / 2` with the spaces in front and then
+  `w` with them behind, which is the arithmetic that produces that result and not a different one
+  that happens to agree on even widths. `[{:^5}]` on `9` — the odd-width case in the other direction
+  — is on the same fixture line. `kept`, and the fixture line is the evidence.
+- **R100-02 — a kind that leaks between primaries is a misparse, so the slot is reset.** `S[S_MK]`
+  is written by `rt_method_kind` and read by the next `.name(..)`; without a reset at the start of
+  every primary, a statement whose previous piece ended in a method would make a following `.` look
+  like a method on a string. `expr_prim` resets it as its first act. The failure this would have
+  produced is not a refusal but a wrong lowering, which is the worse class. `fixed` before it
+  shipped.
+- **R100-03 — `.len()` was missing in two places, and only one of them said so.** The method itself
+  was `check 63`; the *print decision* said nothing at all and printed an empty line, because
+  `expr_is_str` sees a `str`-typed name and answers "text" before it looks at what follows. Two
+  functions had to learn one name (`rt_method_kind` for the lowering, `rt_is_num` for the print),
+  which is the same shape as `parse` and is why `rt_is_num` exists. `fixed`, and the empty line is
+  the reason the fixture has a `len` shape rather than the probe.
+- **R100-04 — a separator is text, and `rt_is_split` treated it as punctuation.** The scan for
+  `.split(` stopped at a `,` at depth 0 without skipping a quoted run, so `split(",")` ended the
+  piece and the binding's kind stayed the receiver's. This is the third scanner in this file to
+  need the same rule (`lit_count` and `cmp_is_bool` are the others), and the rule is now stated in
+  the comment where it bites. `fixed`.
+- **R100-05 — the numbers moved for the third delivery running, and the same list was re-recorded.**
+  stage 0 640,512 → 645,120 B, fixpoint 773,120 → 778,240 B, C route 688,782 → 691,854 B, C for
+  `karatn` 397,628 → 400,607 B, stage 2 446,504 → 447,579 B, `karatn` 11,611 → 11,709 lines, tokens
+  143,878 → 144,507, statements 13,205 → 13,274, `fmt.krt` 322 → 2,072 B of source and 425 B of
+  output. What did *not* move is as informative: `selfhost`'s 158,912 B and its FNV-1a, `native`'s
+  323,584 B, and every gate count — 132/132, 7/7, 25/25, 19/0, 9/9, 21/21, 6/6. A printer-and-parser
+  change that moved the C fixpoint would be a backend change wearing a printer's name.

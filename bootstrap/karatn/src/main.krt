@@ -78,6 +78,7 @@ const S_NCONST = 17;   // named numbers known at compile time
 const S_NSCONST = 25;  // named structs built once, before `main`'s first statement
 const S_NTCONST = 26;  // named strings, folded into an object wherever the name is read
 const S_NFCONST = 27;  // named float constants, folded through emit_f64_const at every read
+const S_MK = 28;       // the kind a method call answered, for the `.name(..)` that follows it
 const S_NSD = 21;      // structs declared so far
 const S_NFLD = 22;     // fields declared so far, across every struct
 const S_NMT = 23;      // methods declared so far
@@ -6322,6 +6323,14 @@ fn rt_is_split(src: str, from: i64) -> bool {
         if c == 0 || c == 59 || c == 123 || c == 125 {
             return false;
         }
+        if c == 34 {
+            // A literal is skipped whole, so the `,` of `split(",")` or the `.` of `split(".")`
+            // is not read as the end of the piece: without this the separator decided what the
+            // binding was, and `let p = "a,b,c".split(",");` was a `str` and refused `.join`
+            // (`12 § 8.55`).
+            i = strbody(src, i) + 1;
+            continue;
+        }
         if c == 40 || c == 91 {
             depth += 1;
         } else if c == 41 || c == 93 {
@@ -6402,8 +6411,8 @@ fn rt_is_num(src: str, from: i64) -> bool {
             let a = i + 1;
             let b = ident_end(src, a);
             if byte_at(src, skipws(src, b)) == 40 {
-                if name_is(src, a, b, "parse") {
-                    return true;
+                if name_is(src, a, b, "parse") || name_is(src, a, b, "len") {
+                    return true;     // `.len()` on a `str` is a number, not text (`12 § 8.55`)
                 }
             }
         }
@@ -7058,12 +7067,17 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         return false;
     }
     S[S_POS] = b;                        // the name is read; `(`, if any, is what comes next
+    // What the call answers, for the `.name(..)` a program may write after it: `"ab".repeat(3)`
+    // is a string, so `.len()` on it is the string length (`12 § 8.55`). A method that answers a
+    // number leaves this at `KIND_UNKNOWN`, and the next `.` is refused rather than guessed.
+    S[S_MK] = KIND_UNKNOWN;
     if name_is(src, a, b, "to_string") {
         let e = skipws(src, g + 1);
         if byte_at(src, e) != 41 {
             return false;
         }
         S[S_POS] = e + 1;
+        S[S_MK] = KIND_STR;
         if kind == KIND_STR {
             return true;                 // a string is already itself
         }
@@ -7072,8 +7086,16 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
             call_l(S, C, LBL_B2S);       // `true` / `false`, the word as a value
             return true;
         }
-        if kind == KIND_ARR || kind == KIND_F64 {
-            return false;                // `check 63`: no decimal for these yet, rather than a lie
+        if kind == KIND_F64 {
+            // `3.5.to_string()` is what `{}` prints, and nothing else: the shortest decimal that
+            // reads back as the same bits, with `.0` kept on an integral value below 1e15
+            // (`12 § 8.43`). One call, because `LBL_F2SH` is exactly that routine.
+            x_mov(S, C, R_CX, R_AX);
+            call_l(S, C, LBL_F2SH);
+            return true;
+        }
+        if kind == KIND_ARR {
+            return false;                // `check 63`: no decimal for an array yet, rather than a lie
         }
         x_mov(S, C, R_CX, R_AX);
         call_l(S, C, LBL_I2S);
@@ -7089,13 +7111,25 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         call_l(S, C, LBL_PARSE);
         return true;
     }    if name_is(src, a, b, "repeat") && kind == KIND_STR {
-        return rt_arg_call(src, S, C, LBL_REP);
+        if !rt_arg_call(src, S, C, LBL_REP) {
+            return false;
+        }
+        S[S_MK] = KIND_STR;
+        return true;
     }
     if name_is(src, a, b, "to_fixed") {
-        return rt_arg_call(src, S, C, LBL_F2S);
+        if !rt_arg_call(src, S, C, LBL_F2S) {
+            return false;
+        }
+        S[S_MK] = KIND_STR;
+        return true;
     }
     if name_is(src, a, b, "join") && (kind == KIND_ARR || kind == KIND_ARRSTR) {
-        return rt_arg_call(src, S, C, LBL_JOIN);
+        if !rt_arg_call(src, S, C, LBL_JOIN) {
+            return false;
+        }
+        S[S_MK] = KIND_STR;
+        return true;
     }
     if name_is(src, a, b, "trim") && kind == KIND_STR {
         let e = skipws(src, g + 1);
@@ -7105,6 +7139,7 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         S[S_POS] = e + 1;
         x_mov(S, C, R_CX, R_AX);
         call_l(S, C, LBL_TRIM);
+        S[S_MK] = KIND_STR;
         return true;
     }
     if name_is(src, a, b, "to_lower") && kind == KIND_STR {
@@ -7115,6 +7150,7 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         S[S_POS] = e + 1;
         x_mov(S, C, R_CX, R_AX);
         call_l(S, C, LBL_LOWER);
+        S[S_MK] = KIND_STR;
         return true;
     }
     if name_is(src, a, b, "to_upper") && kind == KIND_STR {
@@ -7125,16 +7161,47 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         S[S_POS] = e + 1;
         x_mov(S, C, R_CX, R_AX);
         call_l(S, C, LBL_UPPER);
+        S[S_MK] = KIND_STR;
         return true;
     }
     if name_is(src, a, b, "starts_with") && kind == KIND_STR {
-        return rt_arg_call(src, S, C, LBL_SWITH);
+        if !rt_arg_call(src, S, C, LBL_SWITH) {
+            return false;
+        }
+        S[S_MK] = KIND_BOOL;
+        return true;
     }
     if name_is(src, a, b, "contains") && kind == KIND_STR {
-        return rt_arg_call(src, S, C, LBL_CONTAINS);
+        if !rt_arg_call(src, S, C, LBL_CONTAINS) {
+            return false;
+        }
+        S[S_MK] = KIND_BOOL;
+        return true;
     }
     if name_is(src, a, b, "split") && kind == KIND_STR {
-        return rt_arg_call(src, S, C, LBL_SPLIT);
+        if !rt_arg_call(src, S, C, LBL_SPLIT) {
+            return false;
+        }
+        S[S_MK] = KIND_ARRSTR;
+        return true;
+    }
+    // `.len()` on anything whose first word is its length: a `str`, a `[i64]`, a `[str]`, a
+    // `[Struct]` and a `bytes` all begin with the count, so one load is all five (`01 § 19`).
+    // This was the last shape a probe found that `karat run` printed and an image refused, and
+    // the refusal was `check 63` — "a `.` on something that is not a struct" (`12 § 8.55`).
+    if name_is(src, a, b, "len")
+        && (kind == KIND_STR || kind == KIND_ARR || kind == KIND_ARRSTR || kind == KIND_BYTES
+            || kind >= KIND_ARR_SD)
+    {
+        let e = skipws(src, g + 1);
+        if byte_at(src, e) != 41 {
+            return false;
+        }
+        S[S_POS] = e + 1;
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 0);                 // mov rax, [rax] — the length word
+        return true;
     }
     return false;
 }
@@ -7315,6 +7382,7 @@ fn expr_accel(src: str, S: [i64], C: [i64]) -> bool {
 
 fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     let start = S[S_POS];
+    S[S_MK] = KIND_UNKNOWN;          // no method has answered yet
     let mut isf = primary_is_f64(src, S, start);
     if !expr_prim0(src, S, C) {
         return false;
@@ -7332,6 +7400,9 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
     if pk == 0 && expr_is_bool(src, S, start) {
         pk = KIND_BOOL;              // `(n > 100).to_string()` and `is_prime(n).to_string()`
     }
+    if pk == 0 {
+        pk = S[S_MK];                // `s.repeat(3).len()`: a name that already took a method
+    }
     loop invariant { S[S_POS] >= 0 } {
         let q2 = skipws(src, S[S_POS]);
         if byte_at(src, q2) != 46 {
@@ -7344,6 +7415,7 @@ fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
             S[S_ERR] = 63;
             return false;
         }
+        pk = S[S_MK];                    // what that call answered, for the call after it
     }
     loop invariant { S[S_POS] >= 0 } {
         let p = skipws(src, S[S_POS]);
@@ -9372,9 +9444,12 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
                 fx = fx * 10 + (d - 48);
                 m += 1;
             }
-        } else if byte_at(src, sp) == 62 || byte_at(src, sp) == 60 {
+        } else if byte_at(src, sp) == 62 || byte_at(src, sp) == 60 || byte_at(src, sp) == 94 {
             if byte_at(src, sp) == 60 {
                 side = 1;
+            }
+            if byte_at(src, sp) == 94 {
+                side = 2;              // `{:^w}`: the extra space goes to the right, as Rust does
             }
             width = 0;
             let mut m = sp + 1;
@@ -9520,9 +9595,32 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
             call_l(S, C, LBL_I2S);
         }
         x_mov(S, C, R_CX, R_AX);
-        x_mov32(S, C, R_DX, width);
-        x_mov32(S, C, R_8, side);
-        call_l(S, C, LBL_PAD);
+        if side == 2 {
+            // `{:^w}` is the same routine twice: pad to `len + (w - len) / 2` with the spaces
+            // first, then pad that to `w` with the spaces last. Rust gives the odd byte to the
+            // right, which is what `karat run` prints (`12 § 8.55`). The halves are computed from
+            // the length word the string object carries, so a centre is not a format-time guess.
+            tb(S, C, 72);
+            tb(S, C, 139);
+            tb(S, C, 1);               // mov rax, [rcx] — the length
+            x_mov32(S, C, R_DX, width);
+            x_sub(S, C, R_DX, R_AX);   // the spaces to place
+            tb(S, C, 72);
+            tb(S, C, 193);
+            tb(S, C, 234);
+            tb(S, C, 1);               // shr rdx, 1 — half of them, the left side
+            x_add(S, C, R_DX, R_AX);   // len + left: the first request
+            x_xor32(S, C, R_8, R_8);
+            call_l(S, C, LBL_PAD);     // spaces first
+            x_mov(S, C, R_CX, R_AX);
+            x_mov32(S, C, R_DX, width);
+            x_mov32(S, C, R_8, 1);
+            call_l(S, C, LBL_PAD);     // and spaces last
+        } else {
+            x_mov32(S, C, R_DX, width);
+            x_mov32(S, C, R_8, side);
+            call_l(S, C, LBL_PAD);
+        }
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 69);

@@ -3188,6 +3188,81 @@ items / 658 functions / 13,205 statements / 0 mismatches**; `selfhost.ps1` the C
 **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0, `native` 25/25 over 323,584 B,
 `proofs -Fuzz 30` 11 crates / 113 comparisons / 0 failures, `subset` 9/9 + 3 named refusals, `gui`
 21/21, `run` 6/6, `bench` inside every ceiling.
+### 8.56 Three shapes a call answers — `{:^w}`, `.len()`, and `3.5.to_string()`
+
+A probe crate — every shape a program writes, run through `karat run` and then through an image
+`karatn` wrote, compared line by line — left three disagreements. All three were the same question
+asked one step late: *what does this call answer?* A centred slot wanted to know how wide the text
+it was given had come out; a method followed by a method wanted to know what the first one answered;
+and a double asked for `to_string` was refused by name while its own printer already existed.
+
+**`{:^w}` is the pad routine twice.** `print_slot` read `>` and `<` and treated `^` as "not a spec",
+so `{:^5}` was `check 98` — a format slot the printer could not read. The centre is now `side = 2`,
+and it is not a third loop: the routine is asked twice. First for `len + (w - len) / 2` with the
+spaces **first** (`side 0`), then for `w` with the spaces **last** (`side 1`). Rust gives an odd
+byte to the right — `[{:^6}]` on `ab` is `[  ab  ]`, `[{:^5}]` on `9` is `[  9  ]` — and that is
+what the halving spells without a second code path:
+
+```
+    mov rax, [rcx]        ; the length word every `str` object starts with
+    sub rdx, rax          ; the spaces to place
+    shr rdx, 1            ; half of them, to the left
+    add rdx, rax          ; len + left: the first request
+```
+
+The halves are computed from the object at print time, not from a count the compiler guessed: the
+value being centred may be a number that has just been converted, or a name whose length nothing in
+the source says. A width no wider than the text still returns the object untouched, because that
+test happens before either call.
+
+**A method answers a kind, and the next `.` reads it.** `expr_prim` decided the receiver's kind once
+— a literal, an `f64`, a boolean piece — and then looped over `.name(..)`, so `"ab".repeat(3).len()`
+was the second method of a piece that had never been given a kind (`check 63`). `rt_method_kind` now
+writes what it answered into `S[S_MK]`: `KIND_STR` for `to_string`, `repeat`, `to_fixed`, `join`,
+`trim`, `to_lower`, `to_upper`; `KIND_BOOL` for `starts_with`, `contains`; `KIND_ARRSTR` for `split`;
+`KIND_UNKNOWN` for anything that answers a number. `expr_prim` feeds it to the next call and resets
+the slot at the start of every primary, so a stale answer cannot turn a `.` into a parse. A method
+whose answer is a number leaves it `KIND_UNKNOWN`, which is a refusal rather than a guess: `a[i].len()`
+is not a shape this compiler claims.
+
+**`.len()` on anything whose first word is a length.** A `str`, a `[i64]`, a `[str]`, a `[Struct]`
+and a `bytes` all begin with their count (`01 § 19`), so the method is one load: `mov rax, [rax]`.
+The print decision had to learn it too, and that half was the visible defect: `expr_is_str` returns
+true for a name whose slot is a `str`, so `let s = "ab"; println!("{}", s.len());` printed **an empty
+line** — the number `2` was handed to the string writer and read as an object at address 2.
+`rt_is_num` names `len` beside `parse` now, and the piece is a number again.
+
+**`3.5.to_string()`.** `rt_method_kind` refused `KIND_F64` for `to_string` by name while the shortest
+decimal printer `{}` uses was already there: `LBL_F2SH`, one call, `3.5` → `3.5`, `1.0` → `1.0`,
+`0.0` → `0.0`, `1e15` → `1000000000000000`, `1e16` → `10000000000000000`. An array is still refused
+— `{}` on one prints its elements, and a string that reads back as the same array does not exist —
+which is a named hole rather than a `check 63`.
+
+**The separator that decided what the binding was.** `let` records `KIND_ARRSTR` for a binding whose
+initializer holds `.split(...)` at its own level, and `rt_is_split` scanned for that name without
+skipping a quoted run. So the `,` of `split(",")` ended the piece at its own level, the binding stayed
+`KIND_STR` (the receiver's kind), and `let p = "a,b,c".split(",");` gave a `p` whose `.len()` parsed
+as the length of a string and whose `.join("-")` was `check 63`. The scan skips a literal whole now,
+the way `lit_count` already did: a separator is text, and text does not end an expression.
+
+**The gate writes the expectation down first** (`00 § rule 9`). `bootstrap/karatn/examples/fmt.krt`
+grew from 14 shapes to 18 — a centred line of four widths, `.len()` on a literal and on a method's
+answer, a chain of two, and a `split` used twice — and is **322 → 2,072 B**, every byte taken from
+`karat run` before the image existed. `bootstrap/karatn.ps1` is still **132/132**: the fixture's
+three checks are three stages and one image (**19,968 B**), a PE32+ with the console subsystem, and
+its **425 B** of output byte for byte, `centre [  9  ] [  ab  ] [abcdef ] [ -12 ]` and
+`split [3] [a-b-c]` among them.
+
+Measured on this box: `bootstrap/karatn.ps1` **132/132** — stage 0 **645,120 B** (277 fn, 640,030 B
+of x86-64), the stage-1/stage-2 fixpoint **778,240 B**, the C route **691,854 B** — and
+`bootstrap/ladder.ps1` **7/7** (**400,607 B** of C for `karatn`, a **447,579 B** stage 2, the
+**778,240 B** image, and `karatc` as **292,352 B** of machine code that writes the same C).
+`karat check examples vendor bootstrap --deny-warnings` 20 crates / 22 files / **607 fn / 356
+goals** (`karatn` 277 fn / 130 goals, **11,709 lines**); `diff`/`shape`/`census` **60 files /
+144,507 tokens / 1,032 items / 658 functions / 13,274 statements / 0 mismatches**; `selfhost.ps1`
+the C fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0 over 10 crates
+and 5 named refusals, `native` 25/25 over 323,584 B, `proofs -Fuzz 30` 11 crates / 113 comparisons
+/ 0 failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

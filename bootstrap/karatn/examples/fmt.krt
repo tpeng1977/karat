@@ -28,4 +28,12 @@ fn main() {
     println!("empty [{}]", "");
     let n = "123".parse();
     println!("parse {}", n);
+    // A probe found three shapes `karat run` printed and an image refused, all of them the same
+    // question — what does a call answer? — asked one step later (`12 § 8.55`).
+    println!("centre [{:^5}] [{:^6}] [{:^7}] [{:^5}]", 9, "ab", "abcdef", -12);
+    println!("len [{}] [{}] [{}] [{}]", "abcdef".len(), "ab".repeat(3).len(), 42.to_string().len(), "AB".to_lower().len());
+    let r = "ab".repeat(3);
+    println!("chain [{}] [{}] [{}]", r.len(), 3.5.to_string(), "xy".repeat(2).to_upper());
+    let parts = "a,b,c".split(",");
+    println!("split [{}] [{}]", parts.len(), parts.join("-"));
 }
