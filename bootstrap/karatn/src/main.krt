@@ -12048,13 +12048,70 @@ fn fconst_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     -1
 }
 
-/// Whether the source writes `use ui` at the start of a line — the import a crate uses to reach
-/// the window host. Scanned by line starts and not by substring, because `karatc`'s own source
-/// mentions `ui` inside comments and a comment is not an import (`07` Pass 67, R67-08).
-fn uses_ui(src: str) -> bool {
+/// Whether the `ui` name `[a, b)` is one of the two this compiler's subset has: `Color` and `Rect`.
+/// The length is asked before the text, because `deq` answers about a prefix and `Colors` is a
+/// prefix of nothing this compiler wants (`12 § 8.63`).
+fn ui_allowed(src: str, a: i64, b: i64) -> bool {
+    if b - a == 5 {
+        return deq(src, a, "Color");
+    }
+    if b - a == 4 {
+        return deq(src, a, "Rect");
+    }
+    false
+}
+
+/// The code of one `ui` name this compiler cannot lower. Numbers, not text, because every message
+/// below is a literal chosen per code — this file builds a `str` out of bytes in exactly one place
+/// (the prelude) and a diagnostic table costs less than a string builder (`12 § 8.63`).
+fn ui_code(src: str, a: i64, b: i64) -> i64 {
+    if b - a == 3 && deq(src, a, "App") {
+        return 1;
+    }
+    if b - a == 6 && deq(src, a, "Canvas") {
+        return 2;
+    }
+    if b - a == 4 && deq(src, a, "Exit") {
+        return 3;
+    }
+    6
+}
+
+/// The word a refusal code names.
+fn ui_name(k: i64) -> str {
+    if k == 1 {
+        return "App";
+    }
+    if k == 2 {
+        return "Canvas";
+    }
+    if k == 3 {
+        return "Exit";
+    }
+    if k == 4 {
+        return "Color::WHITE";
+    }
+    if k == 5 {
+        return "*";
+    }
+    "a name this compiler does not know"
+}
+
+/// What the crate asks of `ui`, as a code: `0` every imported name is `Color` or `Rect`, `8` no
+/// `ui` import at all, `7` a bare `use ui;` that imports the whole module, and otherwise the
+/// `ui_name` of the first name this compiler cannot lower.
+///
+/// The import is read as syntax — `use`, whitespace, `ui`, `::`, then either `{a, b}` or one name —
+/// and scanned by line starts, because `karatc`'s own source mentions `ui` inside comments and a
+/// comment is not an import (`07` Pass 67, R67-08). `Color::WHITE` is looked for afterwards, over
+/// the whole source: it is a `pub const` inside `impl Color` in `vendor/ui`, and this file's `impl`
+/// scanner reads methods only, so the name would have no value here (`12 § 8.63`).
+fn ui_scan(src: str) -> i64 {
     let n = len(src);
     let mut i = 0;
     let mut at_start = true;
+    let mut imp = 0;
+    let mut bad = -1;
     while i < n invariant { i >= 0 } decreases { n - i } {
         let c = byte_at(src, i);
         if at_start {
@@ -12062,19 +12119,66 @@ fn uses_ui(src: str) -> bool {
                 i += 1;
                 continue;
             }
-            if c == 117 && byte_at(src, i + 1) == 115 && byte_at(src, i + 2) == 101 {
+            if c == 117 && deq(src, i, "use") && (byte_at(src, i + 3) == 32 || byte_at(src, i + 3) == 9) {
                 let mut j = i + 3;
-                loop invariant { j >= i + 3 } {
-                    let d = byte_at(src, j);
-                    if d != 32 && d != 9 {
-                        break;
-                    }
+                while byte_at(src, j) == 32 || byte_at(src, j) == 9
+                    invariant { j >= i + 3 }
+                    decreases { n + 1 - j }
+                {
                     j += 1;
                 }
-                if byte_at(src, j) == 117 && byte_at(src, j + 1) == 105 {
-                    let k = j + 2;
-                    if byte_at(src, k) == 58 || byte_at(src, k) == 59 {
-                        return true;
+                if deq(src, j, "ui") && (byte_at(src, j + 2) == 58 || byte_at(src, j + 2) == 59) {
+                    imp = 1;
+                    let mut k = j + 2;
+                    while byte_at(src, k) == 58
+                        invariant { k >= j + 2 }
+                        decreases { n + 1 - k }
+                    {
+                        k += 1;
+                    }
+                    while byte_at(src, k) == 32 || byte_at(src, k) == 9
+                        invariant { k >= j + 2 }
+                        decreases { n + 1 - k }
+                    {
+                        k += 1;
+                    }
+                    if byte_at(src, k) == 59 {
+                        return 7;
+                    }
+                    if byte_at(src, k) == 42 {
+                        return 5;
+                    }
+                    if byte_at(src, k) == 123 {
+                        k += 1;
+                        loop invariant { k >= j + 3 } {
+                            while byte_at(src, k) == 32 || byte_at(src, k) == 9 || byte_at(src, k) == 10 || byte_at(src, k) == 13 || byte_at(src, k) == 44
+                                invariant { k >= j + 3 }
+                                decreases { n + 1 - k }
+                            {
+                                k += 1;
+                            }
+                            if byte_at(src, k) == 125 {
+                                break;
+                            }
+                            if byte_at(src, k) == 42 {
+                                return 5;
+                            }
+                            let a = k;
+                            k = ident_end(src, k);
+                            if a < k {
+                                if !ui_allowed(src, a, k) && bad < 0 {
+                                    bad = ui_code(src, a, k);
+                                }
+                            } else {
+                                k += 1;
+                            }
+                        }
+                    } else {
+                        let a = k;
+                        k = ident_end(src, k);
+                        if a < k && !ui_allowed(src, a, k) && bad < 0 {
+                            bad = ui_code(src, a, k);
+                        }
                     }
                 }
             }
@@ -12085,7 +12189,102 @@ fn uses_ui(src: str) -> bool {
         }
         i += 1;
     }
+    if bad >= 0 {
+        return bad;
+    }
+    if imp == 1 && ui_white(src) {
+        return 4;
+    }
+    if imp == 1 {
+        return 0;
+    }
+    8
+}
+
+/// Whether the *code* reads `Color::WHITE` — the association `impl Color` declares in `vendor/ui`
+/// as a `const`, which this compiler has no rule for: `scan_impl` reads methods and would answer
+/// `check 80` for the declaration itself. Looked for in code only: a comment or a string that
+/// mentions the name is a comment or a string, and `examples/gui-demo` is documented in exactly
+/// the sentences that mention it (`07` Pass 67, R67-08, and `12 § 8.63`).
+fn ui_white(src: str) -> bool {
+    let n = len(src);
+    let mut i = 0;
+    while i < n invariant { i >= 0 } decreases { n - i } {
+        let c = byte_at(src, i);
+        if c == 47 && byte_at(src, i + 1) == 47 {
+            i += 2;
+            while i < n && byte_at(src, i) != 10
+                invariant { i >= 2 }
+                decreases { n + 2 - i }
+            {
+                i += 1;
+            }
+            continue;
+        }
+        if c == 47 && byte_at(src, i + 1) == 42 {
+            i += 2;
+            while i < n && !(byte_at(src, i) == 42 && byte_at(src, i + 1) == 47)
+                invariant { i >= 2 }
+                decreases { n + 2 - i }
+            {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if c == 34 {
+            i += 1;
+            while i < n && byte_at(src, i) != 34
+                invariant { i >= 1 }
+                decreases { n + 1 - i }
+            {
+                if byte_at(src, i) == 92 {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c == 67 && deq(src, i, "Color::WHITE") {
+            return true;
+        }
+        i += 1;
+    }
     false
+}
+
+/// The part of `ui` this compiler *does* have, written as the source it would have been: the two
+/// value types with `i64` fields, in the order `karat run`'s objects carry them, and the two
+/// constructors it answers natively (`12 § 8.63`). Prepended to the unit before it is read, so a
+/// crate that imports `ui::{Color, Rect}` compiles like one that had declared them itself.
+///
+/// `& 255` is the component mask: `karat run` builds a `Color` with `as u8`, which truncates
+/// `Color::rgb(300, -1, 7)` to `44 255 7`, and `-1 & 255` is `255` in two's complement. The
+/// prelude changes every byte offset the parser sees afterwards, which is why the message it
+/// never prints names a type instead of a position.
+fn ui_prelude() -> str {
+    let mut s = "struct Color {\n";
+    s = s + "    r: i64,\n";
+    s = s + "    g: i64,\n";
+    s = s + "    b: i64,\n";
+    s = s + "}\n\n";
+    s = s + "impl Color {\n";
+    s = s + "    fn rgb(r: i64, g: i64, b: i64) -> Color {\n";
+    s = s + "        Color { r: r & 255, g: g & 255, b: b & 255 }\n";
+    s = s + "    }\n";
+    s = s + "}\n\n";
+    s = s + "struct Rect {\n";
+    s = s + "    x: i64,\n";
+    s = s + "    y: i64,\n";
+    s = s + "    w: i64,\n";
+    s = s + "    h: i64,\n";
+    s = s + "}\n\n";
+    s = s + "impl Rect {\n";
+    s = s + "    fn new(x: i64, y: i64, w: i64, h: i64) -> Rect {\n";
+    s = s + "        Rect { x: x, y: y, w: w, h: h }\n";
+    s = s + "    }\n";
+    s + "}\n"
 }
 
 /// How many arguments the driver was given. `arg(i)` is `""` past the end, which is the only
@@ -12154,13 +12353,27 @@ fn main() {
     let C = zeros(1048576);
     let M = bytes(4194304);
 
-    // `ui` is the one module this compiler has no lowering for at all — not one type of it, not one
-    // method, not the window host behind it (`12 § 8.25`). One sentence beats what the parser used
-    // to answer for `examples/gui-demo`: `cannot parse near byte 478 (check 92)`, which is the byte
-    // offset of the first `const` a typed constructor hides behind and names nothing.
-    if uses_ui(src) {
-        eprintln!("karatn: the window module `ui` is not in this compiler's subset (docs/12 § 8.25)");
+    // What the crate asks of `ui`, read as syntax and answered by name (`12 § 8.63`). `ui` used to
+    // be the one module this compiler had no lowering for at all — one sentence for the whole
+    // module (`12 § 8.25`), which beat the byte offset the parser used to answer for
+    // `examples/gui-demo` but still could not say *which* part was missing. The two value types
+    // are here now; `App`, `Canvas`, `Exit` and the associated constant `Color::WHITE` are still
+    // refused, each by its own name.
+    let ui = ui_scan(src);
+    if ui == 7 {
+        eprintln!("karatn: `use ui;` imports the whole window module, which is not in this compiler's subset (docs/12 § 8.63)");
         exit(65);
+    }
+    if ui == 6 {
+        eprintln!("karatn: `ui` is imported with a name that is not `Color` or `Rect` (docs/12 § 8.63)");
+        exit(65);
+    }
+    if ui > 0 && ui < 6 {
+        eprintln!("karatn: `ui::{}` is not in this compiler's subset (docs/12 § 8.63)", ui_name(ui));
+        exit(65);
+    }
+    if ui == 0 {
+        src = ui_prelude() + src;
     }
 
     emit_kalloc(S, C);

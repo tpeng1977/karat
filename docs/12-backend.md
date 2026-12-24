@@ -3548,6 +3548,82 @@ lines through C; and `karat native bootstrap/karatn` is unchanged at 666,112 B w
 802,816 B — `.len()` cost nothing anywhere it was not used, which is what an added arm of a match
 is supposed to cost.
 
+### 8.63 `ui::Color` and `ui::Rect`, and a refusal that names the name
+
+`ui` is the window module: the runtime supplies it, and `karat run` draws with it. Until this
+version both compilers refused the *whole* module with one sentence (`§ 8.25`), and the sentence
+was an improvement on the parse error it replaced — `cannot parse near byte 478 (check 92)` — but
+it still could not say which part of `ui` was missing. Two of the module's five names are not a
+window at all. `Color` is three components, `Rect` is four numbers, and the two constructors are
+`impl` functions that build them:
+
+    pub struct Color { r: u8, g: u8, b: u8 }
+    pub struct Rect  { pub x: i32, pub y: i32, pub w: u32, pub h: u32 }
+    impl Color { pub fn rgb(r: u8, g: u8, b: u8) -> Color }
+    impl Rect  { pub fn new(x: i32, y: i32, w: i32, h: i32) -> Rect }
+
+That is the ordinary struct lowering this compiler already has, and it is now lowered — by
+prepending the source those four items would have been to the unit before it is read
+(`ui_prelude`), so a crate that imports `ui::{Color, Rect}` compiles like one that had declared
+them itself. The prelude is twenty-four lines: two `struct`s with `i64` fields in the order
+`karat run`'s objects carry them, and two `impl`s whose constructors store what they were given. A
+field read is a slot read, a whole value through `{}` prints as `Color { r: 10, g: 20, b: 30 }`, and
+a field written back is a slot write.
+
+**The mechanism, and why the prelude is source.** `Color::rgb` truncates each component to a byte,
+because `karat run` builds a `Color` with `as u8`. The prelude says `r & 255`, which is the same
+truncation in two's complement — `Color::rgb(300, -1, 7)` is `44 255 7`, and the fixture prints
+exactly that. Everything the prelude adds is dead code for a crate that imports none of it, and for
+one that imports both it is code the parser was going to walk anyway.
+
+The import itself is read as syntax, by line starts: `use`, spaces, `ui`, `::`, then either
+`{a, b}` or one name. Each name is then answered — `Color` and `Rect` are the subset, anything else
+is refused *by that name*:
+
+| what the crate writes | what it reads |
+| --- | --- |
+| `use ui::{App, Canvas, Color, Rect, Exit};` (all of `examples/gui-demo`) | `` `ui::App` is not in this compiler's subset (docs/12 § 8.63) `` |
+| `use ui;` | `` `use ui;` imports the whole window module, which is not in this compiler's subset `` |
+| `use ui::*;` | `` `ui::*` is not in this compiler's subset `` |
+| `Color::WHITE` in code | `` `ui::Color::WHITE` is not in this compiler's subset `` |
+| a name this compiler does not know | `ui` is imported with a name that is not `Color` or `Rect` |
+
+The last row is the one place the message cannot carry the name: this file builds a `str` out of
+bytes in exactly one place (the prelude), and a comparator table of six literals was cheaper than a
+string builder for a diagnostic.
+
+`Color::WHITE` is the interesting case. `vendor/ui` declares it as a `pub const` inside
+`impl Color`, and no engine here lowers an `impl` constant — `scan_impl` reads methods, and the
+declaration answers `check 80` on its own. So the name has no value, and a program that reads it is
+refused rather than left to a byte offset. That check looks at *code only*: a `//` comment, a
+`/* */` block and a string literal are skipped, because `examples/gui-demo` is documented in
+exactly the sentences that mention this name, and v0.43 shipped the same false refusal once already
+(`07` Pass 67, R67-08). A comment that says `Color::WHITE` is documentation; a program that reads
+it is a program this compiler cannot answer.
+
+Two consequences worth writing down. Prepending the prelude moves every byte offset the parser
+sees afterwards by its own length, **353 B** for a crate that imports `ui` — which is why the
+refusals here name types instead of positions. And the Rust direct backend (`karat native`) still
+refuses `ui` whole: `Color::rgb` is an associated function and that backend has no rule for calling
+one (`§ 8.8`), so this is the one compiler of the three with the two types, and its sentence is the
+one it printed before, unchanged. The inversion `§ 8.25` ends on is now visible in both directions,
+and neither direction is a lie: each backend says what it can do.
+
+**The gate.** `bootstrap/karatn/examples/ui-types.krt` is the thirty-fourth fixture: one crate that
+imports `ui::{Color, Rect}`, reads three fields, prints two whole values, asks for a component out
+of range (`300` and `-1`), writes a field back, and takes a `Color` that came out of a function.
+Its six lines must equal what `karat run` prints for the same source, byte for byte — the
+expectation was taken from the interpreter first, and it is `118 B` of text. Four refusal checks in
+`bootstrap/karatn.ps1` (section 4b) assert each row of the table above with its own exit code 65 and
+an empty image, and a fifth compiles a file whose comment mentions `Color::WHITE` and whose code
+does not, which must print `Color { r: 1, g: 2, b: 3 }`.
+
+**Measured.** Stage 0 (`karat native bootstrap/karatn`) is **673,792 B**, 302 functions, 667,963 B
+of x86-64, 164 strings — up 7,680 B over v0.82 and five functions, since `uses_ui` became `ui_scan`,
+`ui_white`, `ui_allowed`, `ui_code`, `ui_name` and `ui_prelude`; the fixpoint is **811,520 B**. The
+`ui-types` image is 15,872 B and prints `118 B`. `bootstrap/karatn.ps1` is **155/155**, and
+the other thirteen gates are the ones that were already green.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

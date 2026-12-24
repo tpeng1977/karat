@@ -1,3 +1,48 @@
+## v0.83 — `ui` answers by name, and two of its names are values
+
+`ui` is the window module, and until this version both Karat-written compilers refused the whole
+module in one sentence. The sentence was honest but blunt: `examples/gui-demo` needs `App`, and a
+crate that wanted three bytes of colour got the same answer a crate that wanted a window got. Two of
+the module's five names are not a window at all — `Color` is three components, `Rect` is four
+numbers, and their constructors are ordinary `impl` functions.
+
+So `karatn` reads the import now and answers each name. `Color` and `Rect` are lowered: `ui_prelude`
+prepends the twenty-four lines those four items would have been (two structs, two constructors), so a
+crate that imports them compiles exactly like one that had declared them; `Color::rgb` truncates with
+`r & 255`, which is `as u8` in two's complement, and `Color::rgb(300, -1, 7)` prints `44 255 7` the
+way the interpreter does. `App`, `Canvas`, `Exit`, `use ui;` and `ui::*` are refused by name, and
+`Color::WHITE` in code is too, because no engine here lowers an `impl` constant (`check 80`).
+
+That last check reads code only. `examples/gui-demo` is documented in the sentences that mention the
+name, so a scan over the whole file refused the crate for its own comments — the same false refusal
+v0.43 shipped once (`07` Pass 67, R67-08). The scan now skips `//`, `/* */` and string literals, and
+the gate compiles a file that mentions the name in a comment and does not use it.
+
+Four bugs came out of writing the paths down as fixtures, all of them in the new reader: `App` was
+matched with a two-byte length; `use ui::*;` fell into the else branch and passed; the driver's
+`if ui > 0` swallowed the "no import" answer and refused ordinary crates; and the `Color::WHITE` scan
+was the comment bug above. The gate had two more: `-like` treats a backtick as a wildcard escape, so
+patterns quoting a diagnostic matched nothing, and the comment check read the compiler's stdout
+instead of the program's.
+
+`bootstrap/karatn/examples/ui-types.krt` is the thirty-fourth fixture — 15,872 B of image — and
+prints the same `118 B` that `karat run` prints, byte for byte. Four refusal checks, one per row of
+`12 § 8.63`'s table, assert exit 65 and an empty image. Prepending the prelude moves every byte
+offset the parser reports by 353 B, which is why the refusals here name types and not positions.
+
+The Rust direct backend does not follow: `karat native` still refuses `ui` whole, and the reason is
+not the `ui` gate — it refuses a struct parameter and an `impl` associated function on their own
+(`§ 8.8`). The change that would have switched it on was written, measured against those two
+refusals, and reverted; `12 § 8.63` records the asymmetry and leaves `§ 8.25`'s sentence alone.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **155/155**; stage 0 **673,792 B** (302
+fn, 667,963 B of x86-64, 164 strings); the fixpoint **811,520 B**; the C route **707,063 B**; `diff`
+65 files / 149,585 tokens; `shape` 1,075 items; `census` 693 functions / 13,813 statements; `check`
+632 fn / 377 goals; `selfhost` 158,912 B / FNV-1a `1DC04031E6BEE7B9`; `native` 26/26 over 328,704 B;
+`proofs` 11 crates / 113 comparisons; `agree` 19/0; `subset` 9/9 + 3 refused; `gui` 21/21; `run` 6/6;
+`bench` four kernels inside their ceilings; `ladder` 7/7 — 423,169 B of C for `karatn`, 454,963 B
+after one `cc -O2`, 811,520 B from stages 3 and 4, `karatc` as machine code at 292,864 B, stage 0b at
+240,640 B writing the same 423,169 B.
 ## v0.82 — `.len()` as a method, in every engine
 
 `karat native` refused *every* method call with one phrase, `a method call`, so `s.len()` did not

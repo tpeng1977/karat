@@ -1,0 +1,41 @@
+//! `ui::Color` and `ui::Rect` — the two value types of the window module that carry no window.
+//!
+//! The window module is supplied by the runtime and, until this file existed, both compilers
+//! refused the whole of it with one sentence (`12 § 8.25`): `karat run` draws with it, so a crate
+//! that imports `ui` was a crate neither backend had an answer for. Two of its five names are
+//! values, not a window: `Color` is three components and `Rect` is four numbers, `Color::rgb`
+//! truncates each component to a byte, and `Rect::new` stores four numbers — all of which is the
+//! ordinary struct lowering both backends already have (`12 § 8.63`).
+//!
+//! So the import is read as syntax and answered by name: the two types are prepended to the unit
+//! as the source they would have been, and `App`, `Canvas`, `Exit` and the associated constant
+//! that `impl Color` declares are refused by the name that is missing. This file is the positive
+//! half of that gate — every line below is compiled here and must print what `karat run` prints
+//! for the same import: fields read, a whole value through `{}`, a component out of range where
+//! `as u8` truncates, one field written back, and a value built in a function and returned.
+//!
+//! The Rust direct backend still refuses `ui` whole — `Color::rgb` is an associated function and
+//! that backend has no rule for calling one (`12 § 8.8`), so this is the one compiler of the three
+//! with the two types; the refusal it prints is the sentence it printed before, unchanged.
+
+use ui::{Color, Rect};
+
+/// A `Color` built where nobody passed one in: a struct that came back from a call is a struct.
+fn shade() -> Color {
+    Color::rgb(200, 100, 50)
+}
+
+fn main() {
+    let c = Color::rgb(10, 20, 30);
+    let r = Rect::new(1, 2, 3, 4);
+    println!("{} {}", c.r, r.w);
+    println!("{}", c);
+    println!("{}", r);
+    let hi = Color::rgb(300, -1, 7);
+    println!("{} {} {}", hi.r, hi.g, hi.b);
+    let mut q = Rect::new(0, 0, 10, 10);
+    q.w = q.w + 5;
+    println!("{} {} {} {}", q.x, q.y, q.w, q.h);
+    let t = shade();
+    println!("{}", t);
+}

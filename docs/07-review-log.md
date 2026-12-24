@@ -2558,3 +2558,71 @@ Four questions about a change whose whole point is that a number stopped being w
   1,613 / 675 / 92 / 5,786, with `native.rs` at 3,347) — because a table corrected where it was
   noticed and left wrong where it was not is the failure this item is about. The measure is
   `wc -l`, the one `bootstrap/karatn`'s own row already uses.
+
+## Pass 107 — v0.83: `ui` answers by name, and the answers are two types and three refusals
+
+- **R107-01 — a module refused whole is a module whose missing part nobody can name.** `§ 8.25`
+  ended on `this crate draws with `ui`, which needs the window host`, one sentence for five names
+  and for any crate that so much as mentioned one. `12 § 8`'s own rule is that a refusal names the
+  construct; the module was the last place in the file that did not. `ui_scan` reads the import as
+  syntax now and `ui_code`/`ui_name` answer each name — two of them lowered, the rest refused with
+  their own sentence — so `examples/gui-demo`'s answer got shorter (`ui::App`) and a crate that
+  imports `ui::{Color, Rect}` compiles. `fixed`, and the cost is one row in the table per name
+  added: the table is the inventory, and an inventory is the point.
+
+- **R107-02 — the false refusal came back in the same file it was fixed in.** `Color::WHITE`'s
+  check was a `deq` over the whole source, and the fixture that documents the type is a `.krt` file
+  whose comment says `Color::WHITE` — so the fixture refused itself. v0.43 hit the same species on
+  `ui::App` (`07` Pass 67, R67-08): a scanner that reads documentation as code. `ui_white` walks
+  bytes and skips `//`, `/* */` and string literals now, and gate check `ui-comment` compiles a
+  file whose comment names the constant and whose code does not, which is a check that can only
+  pass for the right reason. `fixed`.
+
+- **R107-03 — `App` is three letters and the matcher asked for two.** `ui_code` decided `ui::App`
+  with `b - a == 2`, so every `use ui::{App, …}` fell through to the catch-all "a name this
+  compiler does not know" row and `examples/gui-demo` was refused with the wrong sentence — a
+  refusal that named a name the crate had not written. Found by asserting the sentence, not the
+  exit code. `fixed`.
+
+- **R107-04 — `use ui::*;` passed, because a glob has no name.** The reader skipped `::` and then
+  looked for a name; on a `*` the else branch called `ident_end`, which returns the position it was
+  given, so the scan reported "no unlowered name" and the crate went on to fail somewhere else, or
+  not at all. A glob is the loudest possible claim that a crate wants the whole module, and it was
+  the quietest. `byte_at(src, k) == 42` answers `5` before the name loop. `fixed`.
+
+- **R107-05 — the driver ate the "no import" answer.** `ui_scan` returns `8` when a crate does not
+  import `ui`, and the driver tested `if ui > 0`, so 8 took the refusal branch: every ordinary crate
+  was refused with a `ui` sentence. The gate caught it as thirty refusals in a row, which is the
+  shape a wrong predicate has when it is wrong at the boundary rather than in the middle. `ui > 0 &&
+  ui < 6` now, and 8 means "compile it". `fixed`.
+
+- **R107-06 — `-like` treats a backtick as a wildcard escape, and six assertions went quiet.** The
+  new refusal patterns quote sentences that contain `` ` ``, so `-like "…`ui::App`…"` matched
+  nothing and reported `False` for sentences the tool printed verbatim. Measured: `gui`, `bare`
+  and `white` were `False` while `glob` (no backtick in its pattern) was `True`. Every assertion
+  in the 4b block is `.Contains(...)` now, which is the operator the pattern deserved all along.
+  `fixed`.
+
+- **R107-07 — the comment check read the compiler's stdout, not the program's.** `ui-comment` was
+  asserted against the `karatn` process output, so a successful compile printed `wrote …` and the
+  expectation was a value the program prints at run time; `$null.Trim()` then ended the gate script
+  itself with `InvalidOperation`. The check is `Start-Process` on the image with both streams
+  redirected, then a file read. `fixed`.
+
+- **R107-08 — the Rust backend is not three refusals short of `ui`, it is two features short of a
+  struct.** The `ui` gate in `tools/karat/src/main.rs` was rewritten and every refusal sentence
+  matched, and then `karat native` refused the crate for the two things the prelude needs: a
+  `Color` parameter (`§ 8.8`, "the parameter type … is not in the direct subset") and `Color::rgb`
+  (`the call `rgb(..)` is not in the direct subset yet`). Those are the features, not the gate, so
+  the change was reverted whole (`git checkout -- tools/karat/src/main.rs`), the `n27-uitypes`
+  fixture was not written, and `12 § 8.63` records the asymmetry — one compiler of three with the
+  two types, and `§ 8.25`'s sentence still true of the other. `kept`, with the reason written
+  down, because a reverted change that leaves no record is a change someone makes again.
+
+- **R107-09 — `01` gets no sentence for two types.** `Color` and `Rect` are the window module's
+  declarations, lowered from `vendor/ui`'s text by the backend, and `01` is normative for programs
+  rather than for what each engine lowers. The rules they do follow — a field read is a slot read,
+  a whole value prints as `Color { r: 10, g: 20, b: 30 }`, a cast to `u8` truncates the same way
+  in three engines — are `12 § 8.63` and `12 § 8.8`'s columns, which is where the method tables
+  already live (`07` R106-04). `kept`, and the item exists so the next person to add a `ui` name
+  knows the question was asked and answered rather than overlooked.

@@ -214,9 +214,13 @@ $expected = @{
     # table now, so the bytes have to carry two DLLs and eleven hint/name entries (`12 § 8.61`).
     'imports' = "8 11`ndll 0`ndll 1`n"
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
+    # The one crate in this list that imports `ui`: two value types, their constructors, their
+    # fields, a whole value through `{}`, one component out of range where `as u8` truncates, one
+    # field written back, and a value that came out of a function (`12 § 8.63`).
+    'ui-types' = "10 3`nColor { r: 10, g: 20, b: 30 }`nRect { x: 1, y: 2, w: 3, h: 4 }`n44 255 7`n0 0 15 10`nColor { r: 200, g: 100, b: 50 }`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -500,17 +504,52 @@ $said = (Get-Content (Join-Path $work 'bad2.err') -Raw).Trim()
 $empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
 Say ($said -like 'karatn: cannot parse*' -and $empty -and $p.ExitCode -eq 65) ("stage 1 refused it too, wrote no image, exit 65: `"$said`"")
 
-#    A refusal by name, not by byte offset. `ui` is the one module this compiler has no lowering for
-#    at all (`12 § 8.25`), and `examples/gui-demo` is the crate that reaches for it. The parser used
-#    to answer `cannot parse near byte 478 (check 92)` — the byte offset of the first `const` a typed
-#    constructor hides behind — which names nothing a reader can act on.
+#    Refusals by name, not by byte offset — four of them, because `ui` now has two value types this
+#    compiler lowers and a window it does not (`12 § 8.63`). `examples/gui-demo` is the crate that
+#    reaches for the window, and it imports `App` first, which is the name the sentence carries. The
+#    parser used to answer `cannot parse near byte 478 (check 92)` — the byte offset of the first
+#    `const` a typed constructor hides behind — which names nothing a reader can act on.
 $uiSrc = Join-Path $root 'examples\gui-demo\src\main.krt'
 $uiExe = Join-Path $work 'ui.exe'
 $p = Start-Process $stage0 -ArgumentList ('"' + $uiSrc + '"'), ('"' + $uiExe + '"') -RedirectStandardOutput (Join-Path $work 'ui.out') -RedirectStandardError (Join-Path $work 'ui.err') -PassThru -NoNewWindow
 if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not finish in 30 s' }
 $said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
 $empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
-Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*the window module*ui*not in this compiler*') ("stage 0 refused gui-demo by name, wrote no image, exit 65: `"$said`"")
+Say ($p.ExitCode -eq 65 -and $empty -and $said.Contains('ui::App') -and $said.Contains('not in this compiler')) ("stage 0 refused gui-demo by the name it is missing, wrote no image, exit 65: `"$said`"")
+
+#    The three other shapes of the same import, each refused by its own name: the whole module, the
+#    glob, and the associated constant `impl Color` declares — the last one in *code* only, so a
+#    comment that mentions the name is documentation and a program that only mentions it compiles.
+$uiRules = @(
+    @{ n = 'ui-bare';  src = 'use ui;' + "`n" + 'fn main() { println!("1"); }';                                  want = 'imports the whole window module' },
+    @{ n = 'ui-glob';  src = 'use ui::*;' + "`n" + 'fn main() { println!("1"); }';                                want = 'ui::*' },
+    @{ n = 'ui-white'; src = 'use ui::{Color};' + "`n" + 'fn main() { let w = Color::WHITE; println!("{} {}", w.r, w.g); }'; want = 'ui::Color::WHITE' }
+)
+foreach ($r in $uiRules) {
+    $sp = Join-Path $work "$($r.n).krt"
+    [IO.File]::WriteAllText($sp, $r.src, (New-Object Text.UTF8Encoding($false)))
+    $spExe = Join-Path $work "$($r.n).exe"
+    if (Test-Path $spExe) { Remove-Item $spExe }
+    $p = Start-Process $stage0 -ArgumentList ('"' + $sp + '"'), ('"' + $spExe + '"') -RedirectStandardOutput (Join-Path $work "$($r.n).out") -RedirectStandardError (Join-Path $work "$($r.n).err") -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "$($r.n): stage 0 did not finish in 30 s" }
+    $said = (Get-Content (Join-Path $work "$($r.n).err") -Raw).Trim()
+    $empty = (-not (Test-Path $spExe)) -or ((Get-Item $spExe).Length -eq 0)
+    Say ($p.ExitCode -eq 65 -and $empty -and $said.Contains($r.want) -and $said.Contains('not in this compiler')) ("$($r.n):" + ' refused by name, wrote no image, exit 65: `"' + $said + '`"')
+}
+#    And the same file with the name in a comment and not in code: prepending the prelude must not
+#    turn documentation into a refusal, which is the mistake this check exists to keep.
+$uiDoc = Join-Path $work 'ui-comment.krt'
+[IO.File]::WriteAllText($uiDoc, 'use ui::{Color};' + "`n" + '// Color::WHITE is the one name in this import that this compiler does not have.' + "`n" + 'fn main() { let c = Color::rgb(1, 2, 3); println!("{}", c); }', (New-Object Text.UTF8Encoding($false)))
+$uiDocExe = Join-Path $work 'ui-comment.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $uiDoc + '"'), ('"' + $uiDocExe + '"') -RedirectStandardOutput (Join-Path $work 'ui-comment.out') -RedirectStandardError (Join-Path $work 'ui-comment.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'ui-comment: stage 0 did not finish in 30 s' }
+$uiDocRun = Join-Path $work 'ui-comment.run.out'
+$q = Start-Process $uiDocExe -RedirectStandardOutput $uiDocRun -RedirectStandardError (Join-Path $work 'ui-comment.run.err') -PassThru -NoNewWindow
+if (-not $q.WaitForExit(30000)) { $q.Kill(); throw 'ui-comment.exe did not finish in 30 s' }
+$got = Get-Content $uiDocRun -Raw -ErrorAction SilentlyContinue
+if ($null -eq $got) { $got = '' }
+$got = $got.Trim()
+Say ($p.ExitCode -eq 0 -and $q.ExitCode -eq 0 -and $got -eq 'Color { r: 1, g: 2, b: 3 }') ('a name in a comment is documentation, not an import: the same file compiles, runs and prints "' + $got + '"')
 #    What a struct's rendering does *not* carry, said with a number: a field width. `{:>6}` on a
 #    struct is a padded rendering, and padding a block's text is a string operation this compiler
 #    has no rule for; `check 98` says so instead of printing the block's address (`12 § 8.49`).

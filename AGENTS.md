@@ -83,8 +83,8 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,292 lines)
-  examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,505 lines)
+  examples/            thirty-four fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)
@@ -1796,3 +1796,31 @@ strings), the fixpoint **802,816 B** identical from the pipe, an argument, the c
 nothing anywhere it was not used, which is what an added arm of a match is supposed to cost.
 `tools/karat/src/native.rs` is 3,347 lines and `interp.rs` 1,613; `11 § 2`'s file-size table
 and this file's repo map are re-measured in the same change (`07` Pass 106, R106-05).
+## Baseline, re-measured 2026-12-24, after `ui` learned to answer by name
+
+`ui` used to be refused as a module, in one sentence, by both compilers written in Karat. It is
+read as an import now and each of its names is answered: `Color` and `Rect` are lowered — `ui_prelude`
+prepends the twenty-four lines those four items would have been, `Color::rgb` truncating with
+`r & 255` — and `App`, `Canvas`, `Exit`, `use ui;`, `ui::*` and `Color::WHITE` in code are refused
+with a sentence that names them (`12 § 8.63`). A name in a comment is documentation: the scan skips
+`//`, `/* */` and string literals, the mistake v0.43 made once (`07` R67-08). The Rust direct
+backend still refuses `ui` whole, and `§ 8.63` says why — it refuses a struct parameter and an `impl`
+associated function on their own, which is what the prelude needs, so the change was reverted rather
+than half-shipped (`07` R107-08).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 632 fn /
+377 goals**; `diff` **65 files / 149,585 tokens / 0**; `shape` **1,075 items / 1 skip / 0**; `census`
+**65 files / 693 fn / 13,813 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1` **19 checks /
+0 failures**; `tests/native.ps1` **26/26** over **328,704 B** of image; `tests/proofs.ps1 -Fuzz 30`
+11 crates / 113 comparisons / 0 failures; `tests/bench.ps1` four kernels inside every ceiling;
+`bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`1DC04031E6BEE7B9`) and 4/4;
+`bootstrap/subset.ps1` 9/9 + 3 refused; `bootstrap/gui.ps1` 21/21.
+
+`bootstrap/karatn.ps1` **155/155** — stage 0 **673,792 B** (302 fn, 667,963 B of x86-64, 164
+strings), the fixpoint **811,520 B** identical from the pipe, an argument, the compiler's own
+`write_bytes` and the C route (**707,063 B** of exe), and the thirty-fourth fixture
+`examples/ui-types.krt` at 15,872 B printing `118 B` from three stages.
+
+`bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc`, **423,169 B** of C for `karatn`,
+**454,963 B** after one `cc -O2`, the 811,520 B image from stages 3 and 4, `karatc` as machine code at
+292,864 B, and stage 0b at 240,640 B of machine code writing the same 423,169 B of C.
