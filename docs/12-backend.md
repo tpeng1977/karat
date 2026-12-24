@@ -3032,6 +3032,43 @@ items are one fn and seven labels); `selfhost.ps1` keeps the C fixpoint at **158
 (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `tests/agree.ps1` 19/0, `tests/native.ps1` 25/25,
 `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures, `subset.ps1` 9/9 + 3 named
 refusals, `gui.ps1` 21/21, `tests/run.ps1` 6/6, and `bench.ps1` inside every recorded ceiling.
+### 8.53 `str.to_upper` — the mirror of `to_lower`, and the three lists that name it
+
+`docs/12 § 8`'s method list has said `to_upper` since the `c` backend learned it, and `karat run`
+answers it; `karatn` had `to_lower` and not its mirror, so `s.to_upper()` was `cannot parse near
+byte …`. `emit_upper` is `emit_lower` with the sign of the fold reversed: the byte range is
+`97..122` (`'a'..'z'`) instead of `65..90`, and the fold is `+224` rather than `+32`.
+
+`+224` rather than `-32` because the encoder has `x_add8` and no `x_sub8`: `add al, 224` is
+`add al, -32` in a byte, and a helper used once would have been a fourth function in the census
+for no reader's benefit. Everything else — the frame, the `LBL_ALLOC` of `len + 9`, the copy of
+`[rax]`, the length in `rcx`, the terminator written after the loop — is the same code, so a
+difference between the two routines would be a bug in one of them and nothing else.
+
+Two labels' worth of bookkeeping: `LBL_UPPER`/`_LP`/`_ST`/`_DN` are 208–211 and `LBL_FIRST`
+moves from 208 to 212, keeping every runtime label below the first one user code may take.
+
+The method is named in three places, and all three gained the row in this change: the dispatch
+(`to_upper` on a `KIND_STR` receiver, no arguments, `call LBL_UPPER`), and the two scanners that
+answer "does this piece hold a string?" — `expr_is_str`'s two lists and `rt_is_str`'s one. A
+`to_upper` missing from the scanners compiles and prints an address, the way `to_lower` did before
+`12 § 8.33`; the lists are the reason the method is one row in three tables rather than one `if`.
+
+`bootstrap/karatn/examples/strmeth.krt` gained a line for all three cases at once —
+`"MiXeD 42!".to_upper()`, the same string through `to_lower()`, and `"".to_upper()` — and the
+expectation was taken from `karat run` first (rule 9): `MIXED 42! mixed 42! ` with a trailing space,
+because the empty string is still a string and `{}` still separates the slots. The compiled
+fixture prints 117 B, byte for byte.
+
+Measured on this box: `bootstrap/karatn.ps1` **124/124** — stage 0 **636,928 B** (269 fn), the
+stage-1/stage-2 fixpoint **768,512 B**, the C route **685,365 B**; `bootstrap/ladder.ps1` **7/7**
+(**394,889 B** of C for `karatn`, a **445,086 B** stage 2, `karatc` as **292,352 B** of machine code
+writing that same C). `karat check examples vendor bootstrap --deny-warnings` 20 crates / 22 files /
+**599 fn / 356 goals** (`karatn` 269 fn / 130 goals, 11,502 lines); `diff`/`shape`/`census` 58 files
+/ **142,031 tokens / 1,014 items / 644 functions / 13,047 statements / 0 mismatches**;
+`selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0,
+`native` 25/25 over 323,584 B, `proofs -Fuzz 30` 11 crates / 113 comparisons / 0 failures,
+`subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

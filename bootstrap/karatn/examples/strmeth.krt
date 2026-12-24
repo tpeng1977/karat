@@ -16,4 +16,5 @@ fn main() {
     println!("{} [{}]", len(xs), xs.join(","));
     println!("{} {} {}", "hello world".contains("world"), "hello".contains("xyz"), "aaaa".contains("aa"));
     println!("{} {}", "abc".contains(""), "abc".contains("abcd"));
+    println!("{} {} {}", "MiXeD 42!".to_upper(), "MiXeD 42!".to_lower(), "".to_upper());
 }

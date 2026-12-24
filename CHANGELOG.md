@@ -1,3 +1,28 @@
+## v0.72 — `str.to_upper` in the compiler with no C backend
+
+`karat run` and the `c` backend have answered `s.to_upper()` since the method table was written;
+`karatn` had `to_lower` and not its mirror, so the call was `cannot parse near byte …`. `emit_upper`
+is `emit_lower` with the byte range `97..122` and the fold `+224` where the other has `65..90` and
+`+32` — `+224` because `add al, 224` is `add al, -32` in a byte and the encoder has `x_add8` and no
+`x_sub8`. Four labels (208–211) move `LBL_FIRST` to 212.
+
+A string-returning method is one `if` in the dispatch and one name in each of three scanners —
+`expr_is_str`'s two and `rt_is_str`'s one — and all four gained `to_upper` here. A method missing
+from a scanner compiles and prints an address instead of text, which is how `12 § 8.33` was found.
+
+`bootstrap/karatn/examples/strmeth.krt` gained one line covering the three cases: a mixed-case
+string through `to_upper`, the same through `to_lower`, and `""` through `to_upper` — `MIXED 42!
+mixed 42! ` with a trailing space, expected from `karat run` first (rule 9). The compiled fixture
+prints 117 B.
+
+Measured: `bootstrap/karatn.ps1` **124/124** — stage 0 **636,928 B**, fixpoint **768,512 B**, C
+route **685,365 B**; `bootstrap/ladder.ps1` **7/7** (**394,889 B** of C for `karatn`, **445,086 B**
+stage 2, `karatc` **292,352 B** machine code); `karat check` 20 crates / 22 files / **599 fn / 356
+goals** (`karatn` 11,502 lines / 269 fn); `diff`/`shape`/`census` 58 files / **142,031 tokens /
+1,014 items / 644 functions / 13,047 statements / 0 mismatches**; `selfhost` C fixpoint **158,912 B**
+(FNV-1a `1DC04031E6BEE7B9`) 4/4; `agree` 19/0, `native` 25/25, `proofs -Fuzz 30` 113 comparisons /
+0 failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
+Mechanism: `docs/12-backend.md § 8.53`.
 ## v0.71 — `str.contains` in the compiler with no C backend
 
 `contains` was specified in `docs/01-language.md`, answered by `karat run` and lowered by the `c`

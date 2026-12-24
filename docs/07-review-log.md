@@ -2216,3 +2216,30 @@ and reviewed the shape of the gap rather than only the instruction encoding.
   `docs/01-language.md` and no example calls either. A backend gap is a reason to implement a
   specified construct; it is not a reason to grow the surface beyond the spec. They stay absent
   until the language names them.
+
+## Pass 96 — v0.72: the mirror method, and the three tables a string method lives in
+
+`str.to_upper` was the last method `docs/12 § 8`'s list named that the direct backend did not
+lower, while `to_lower` sat three hundred lines away. This pass reviewed why the pair drifted
+and what `+224` costs a reader.
+
+- **R96-01** A string-returning method is one row in *four* places — the dispatch and each of the
+  three scanners that answer "is this piece a string?" — and nothing in the language makes those
+  four agree. `to_lower` had all four; `to_upper` had none, so the compiler would have accepted
+  the call only after the dispatch, and then printed an address. The fix added the row to all
+  four in one edit, and the review note is that the four lists should be one list the moment a
+  fourth reader appears.
+- **R96-02** `+224` instead of `-32` is the encoder's vocabulary showing through the source: there
+  is `x_add8` and no `x_sub8`, and `add al, 224` is `add al, -32` in a byte. Writing a one-use
+  `x_sub8` would have been a fourth function in the census and a second way to say the same
+  thing; writing `-32` through `tb` would have been wrong, because `tb` stores the value it is
+  given and the mask happens later. The comment on the line says the arithmetic, so the next
+  reader does not have to reconstruct it.
+- **R96-03** The mirror is worth keeping as a mirror: `emit_upper` is `emit_lower` byte for byte
+  except the range constants and the sign. Two routines that differ in two constants are one
+  routine with two parameters in any compiler a person would write next, and the review records
+  that the pair is a candidate for a shared body if a third case (`to_title`, say) ever appears —
+  not before, because two is not a pattern.
+- **R96-04** The fixture line tests all three edges at once, including the empty string, whose
+  answer is a trailing space in the output. An expectation written by hand would have dropped
+  that space; the rule that the expectation comes from `karat run` first is what kept it.

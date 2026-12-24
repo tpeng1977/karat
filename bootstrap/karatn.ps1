@@ -195,7 +195,7 @@ $expected = @{
     'arrtype' = "0`n"
     'push' = "100`n0`n2500`n9801`nka-rat`n2`n"
     'arrstruct' = "2 1.50 -1.25`n1.50 3.75 1.00`ndt=0.001 c=-1.25 small=true`nv=0.001`n1.0 0.0 100.0 3.0`n`n"
-    'strmeth' = "content-type=Application/JSON`ntrue false true`nhdr=2 len=16`n3 [a,b,c]`ntrue false true`ntrue false`n"
+    'strmeth' = "content-type=Application/JSON`ntrue false true`nhdr=2 len=16`n3 [a,b,c]`ntrue false true`ntrue false`nMIXED 42! mixed 42! `n"
     'braces' = "a{b}c`n{7}`n{}`nx } y {lit}`n{{7}}`n"
     'struct-print' = "P { x: 1, y: 2 }`n[P { x: 1, y: 2 }]`nQ { name: hi, ok: true, dt: 1.5, n: 42 }`nQ { name: hi, ok: true, dt: 1.5, n: 42 }`nOuter { tag: t, inner: Inner { v: -3 } }`nRow { xs: [3, 4], name: n }`nNames { names: [a, b], n: 2 }`nP { x: 0, y: 0 }`n"
 }

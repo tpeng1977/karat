@@ -306,7 +306,11 @@ const LBL_HAS_NEXT = 204;
 const LBL_HAS_NO = 205;
 const LBL_HAS_YES = 206;
 const LBL_HAS_DONE = 207;
-const LBL_FIRST = 208; // the first label user code may take
+const LBL_UPPER = 208; // `str.to_upper()`: fold ASCII 'a'..'z' to 'A'..'Z'
+const LBL_UPPER_LP = 209;
+const LBL_UPPER_ST = 210;
+const LBL_UPPER_DN = 211;
+const LBL_FIRST = 212; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -3118,6 +3122,61 @@ fn emit_lower(S: [i64], C: [i64]) {
     x_inc(S, C, R_10);
     x_jmp(S, C, LBL_LOWER_LP);
     mark(S, LBL_LOWER_DN);
+    x_xor32(S, C, R_DX, R_DX);
+    x_mov8(S, C, R_9, R_DX);
+    x_load(S, C, R_AX, 24);
+    x_leave(S, C);
+}
+/// `(rcx = a string)` -> a new string with ASCII `'a'..'z'` folded to `'A'..'Z'`. The mirror of
+/// `emit_lower`, and the one difference is the sign of the fold: `-32` here, `+32` there.
+fn emit_upper(S: [i64], C: [i64]) {
+    mark(S, LBL_UPPER);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 64);                   // sub rsp, 64
+    x_store(S, C, 8, R_CX);          // src
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 1);                     // mov rax, [rcx]
+    x_store(S, C, 16, R_AX);         // len
+    x_mov(S, C, R_DX, R_AX);
+    x_add8(S, C, R_DX, 9);
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 24, R_AX);
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx
+    x_load(S, C, R_8, 8);
+    x_add8(S, C, R_8, 8);
+    x_lea(S, C, R_9, R_AX, 8);
+    x_xor32(S, C, R_10, R_10);
+    mark(S, LBL_UPPER_LP);
+    x_cmp(S, C, R_10, R_CX);
+    x_jcc(S, C, CC_GE, LBL_UPPER_DN);
+    x_movzx(S, C, R_DX, R_8);
+    x_cmp8(S, C, R_DX, 97);          // 'a'
+    x_jcc(S, C, CC_B, LBL_UPPER_ST);
+    x_cmp8(S, C, R_DX, 122);         // 'z'
+    x_jcc(S, C, CC_A, LBL_UPPER_ST);
+    x_add8(S, C, R_DX, 224);         // minus 32: `'a'` + 224 == `'A'`, and `add r8, imm8` has no sign
+    mark(S, LBL_UPPER_ST);
+    x_mov8(S, C, R_9, R_DX);
+    x_inc(S, C, R_8);
+    x_inc(S, C, R_9);
+    x_inc(S, C, R_10);
+    x_jmp(S, C, LBL_UPPER_LP);
+    mark(S, LBL_UPPER_DN);
     x_xor32(S, C, R_DX, R_DX);
     x_mov8(S, C, R_9, R_DX);
     x_load(S, C, R_AX, 24);
@@ -6083,6 +6142,7 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
                         if name_is(src, ma, mb, "to_string") || name_is(src, ma, mb, "to_fixed")
                             || name_is(src, ma, mb, "repeat") || name_is(src, ma, mb, "join")
                             || name_is(src, ma, mb, "trim") || name_is(src, ma, mb, "to_lower")
+                            || name_is(src, ma, mb, "to_upper")
                         {
                             return true;
                         }
@@ -6125,6 +6185,7 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
             if name_is(src, ma, mb, "to_string") || name_is(src, ma, mb, "to_fixed")
                 || name_is(src, ma, mb, "repeat") || name_is(src, ma, mb, "join")
                 || name_is(src, ma, mb, "trim") || name_is(src, ma, mb, "to_lower")
+                || name_is(src, ma, mb, "to_upper")
             {
                 return true;
             }
@@ -6202,6 +6263,7 @@ fn rt_is_str(src: str, from: i64) -> bool {
                 if name_is(src, a, b, "to_string") || name_is(src, a, b, "to_fixed")
                     || name_is(src, a, b, "repeat") || name_is(src, a, b, "join")
                     || name_is(src, a, b, "trim") || name_is(src, a, b, "to_lower")
+                    || name_is(src, a, b, "to_upper")
                 {
                     return true;
                 }
@@ -6946,9 +7008,20 @@ fn rt_method_kind(src: str, S: [i64], C: [i64], kind: i64, q: i64) -> bool {
         call_l(S, C, LBL_LOWER);
         return true;
     }
+    if name_is(src, a, b, "to_upper") && kind == KIND_STR {
+        let e = skipws(src, g + 1);
+        if byte_at(src, e) != 41 {
+            return false;
+        }
+        S[S_POS] = e + 1;
+        x_mov(S, C, R_CX, R_AX);
+        call_l(S, C, LBL_UPPER);
+        return true;
+    }
     if name_is(src, a, b, "starts_with") && kind == KIND_STR {
         return rt_arg_call(src, S, C, LBL_SWITH);
-    }    if name_is(src, a, b, "contains") && kind == KIND_STR {
+    }
+    if name_is(src, a, b, "contains") && kind == KIND_STR {
         return rt_arg_call(src, S, C, LBL_CONTAINS);
     }
     if name_is(src, a, b, "split") && kind == KIND_STR {
@@ -11315,6 +11388,7 @@ fn main() {
     emit_parse(S, C);
     emit_trim(S, C);
     emit_lower(S, C);
+    emit_upper(S, C);
     emit_swith(S, C);
     emit_contains(S, C);
     emit_split(S, C);

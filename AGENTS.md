@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,428 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (11,502 lines)
   examples/            six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -1482,3 +1482,25 @@ bootstrap/karatn`) **631,808 B**, the stage-1/stage-2 fixpoint **761,856 B**, `k
 `karatn` → one `cc` → **444,015 B** → a **761,856 B** image → the same image again, with `karatc`
 as **292,352 B** of machine code writing the same 392,145 B of C. `karatn/src/main.krt` is
 **11,428 lines**. Mechanism: `docs/12-backend.md § 8.52`; review Pass 95.
+
+## Baseline, re-measured 2026-12-24, after `to_upper` closed the method table
+
+`str.to_upper` was the last method `12 § 8`'s list named that `karatn` did not lower, while
+`to_lower` sat a few hundred lines away. `emit_upper` is `emit_lower` with the range `97..122`
+and the fold `+224` (`add al, 224` is `add al, -32` in a byte; there is `x_add8` and no
+`x_sub8`). Labels 208–211, `LBL_FIRST` 208 → 212. A string-returning method is one `if` in the
+dispatch plus one name in each of three scanners — `expr_is_str`'s two and `rt_is_str`'s one —
+and all four gained the row together, because a method missing from a scanner compiles and prints
+an address. `strmeth.krt` gained `MiXeD 42!` through `to_upper` and `to_lower` plus `""` (117 B of
+output, expectation from `karat run` first). `docs/12 § 8.53`; review Pass 96.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files / 599 fn /
+356 goals** (`karatn` 11,502 lines / 269 fn / 130 goals); `diff`/`shape`/`census` **58 files /
+142,031 tokens / 1,014 items / 644 functions / 13,047 statements / 0 mismatches**; `tests/run.ps1`
+6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` 25/25 over 323,584 B;
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1` inside
+every ceiling; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused; `bootstrap/gui.ps1` 21/21.
+`bootstrap/karatn.ps1` **124/124** — stage 0 **636,928 B**, the fixpoint **768,512 B**, the C route
+**685,365 B**; `bootstrap/ladder.ps1` **7/7** — **394,889 B** of C for `karatn`, a **445,086 B**
+stage 2, and `karatc` as **292,352 B** of machine code writing that same C.
