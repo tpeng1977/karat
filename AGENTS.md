@@ -1543,7 +1543,7 @@ to set the control word first — a Windows process starts at `0x027F` (precisio
 `FLD`/`FMUL`/`FISTP` alone still rounded at 53 bits; `x_fnstcw`/`x_fldcw` with `OR AX, 0x300` around
 the scale, restored immediately because the control word is process state. Eight encoders
 (`x_fld`, `x_fmul`, `x_fistp`, `x_fnstcw`, `x_fldcw`, `x_load16_ax`, `x_store16`, `x_or16_ax`) serve
-two sites, `LBL_F2S` and `LBL_KFIX`, the second shared with `to_fixed`. One bug on the way: `x_store`'s
+two sites, `LBL_F2S` and `LBL_KFIX`, the first of which `to_fixed` calls. One bug on the way: `x_store`'s
 `disp8` byte is unsigned, so scratch slot 160 became `[rbp+96]` and overwrote the caller's return
 address (`0xC0000005` at a `ret` whose `[rsp]` was `10.0`); slots are 1..128 and `x_fld`'s doc says
 so. `bootstrap/karatn/examples/fmt.krt` is 16 `println!` shapes, 303 bytes taken from `karat run`
@@ -1566,3 +1566,32 @@ stages 0, 1 and 2 (16,896 B), a PE32+ with the console subsystem, and its 303 by
 **397,198 B** of C for `karatn` → one `cc -O2` → 446,504 B → a 772,608 B image → the same 772,608 B
 from the compiler that image is → 240,640 B `karatc` as machine code → the same 397,198 B of C out
 of it.
+
+## Baseline, re-measured 2026-12-24, after `to_fixed(0)` lost its point
+
+The other half of the v0.74 printer story, found by one probe file of twenty shape assertions run
+through both engines: `to_fixed(0)` on `0.5` printed `0.` from an image and `0` from `karat run`.
+`LBL_F2S` wrote the point unconditionally and only then copied N fraction digits; `LBL_KFIX` had
+tested N since it was written, which is how one call came to have two behaviours. `LBL_F2S_NODOT`
+keeps the point out of the length, `LBL_F2S_NOPNT` out of the text, and the `{}` path is untouched
+because its N == 0 branch only ever dropped a trailing point (`12 § 8.55`). The same probe leaves
+three named gaps for the next delivery: `{:^5}` centre alignment, a method on a method's result
+(`s.repeat(3).len()`), and a method on a float literal (`3.5.to_string()`) — all accepted by
+`karat run`, all refused by an image with a byte offset.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, **607
+functions**, 356 goals (`karatn` **277 fn** / 130 goals, **11,611 lines**); `diff`/`shape`/`census`
+**60 files / 143,878 tokens / 1,031 items / 658 functions / 13,205 statements / 0 mismatches**;
+`tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` **25/25** over
+323,584 B; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1`
+four kernels inside their ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B**
+(`stage2.c == stage1.c`, FNV-1a `1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 + 3 refused
+by name; `bootstrap/gui.ps1` 21/21.
+
+`bootstrap/karatn.ps1` **132/132** — stage 0 at **640,512 B** (native, 277 fn, 635,674 B of x86-64),
+the fixpoint at **773,120 B** from the pipe, from an argument, from the compiler's own file write and
+from the C route (**688,782 B** of exe), and `fmt.krt` (now 14 shapes, 322 bytes) the same image from
+stages 0, 1 and 2 (17,408 B) printing `fixed0 [0] [2] [7]` byte for byte. `bootstrap/ladder.ps1`
+**7/7** — 417,507 B `karatc` → **397,628 B** of C for `karatn` → one `cc -O2` → 446,504 B → a
+773,120 B image → the same 773,120 B from the compiler that image is → 240,640 B `karatc` as machine
+code → the same 397,628 B of C out of it.

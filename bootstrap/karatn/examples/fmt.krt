@@ -24,6 +24,7 @@ fn main() {
     println!("join {}", xs.join("-"));
     println!("repeat {}", "xy".repeat(3));
     println!("fixed {} {}", 3.14159.to_fixed(2), (0.0 - 1.5).to_fixed(1));
+    println!("fixed0 [{}] [{}] [{}]", 0.5.to_fixed(0), 2.5.to_fixed(0), 7.0.to_fixed(0));
     println!("empty [{}]", "");
     let n = "123".parse();
     println!("parse {}", n);

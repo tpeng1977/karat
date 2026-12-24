@@ -203,6 +203,8 @@ const LBL_F2S_ADIG = 97;
 const LBL_F2S_POINT = 99;
 const LBL_F2S_COPY = 98;
 const LBL_F2S_DONE = 102;
+const LBL_F2S_NODOT = 199; // `to_fixed(0)`: no places, so no point and no byte for one
+const LBL_F2S_NOPNT = 200;
 const LBL_REP = 103;      // `str.repeat(n)`: the same bytes n times, as a string object
 const LBL_REP_CLAMP = 104;
 const LBL_REP_K = 105;
@@ -2759,7 +2761,8 @@ fn emit_i2s(S: [i64], C: [i64]) {
 /// `(rcx = the bits of a double, rdx = places)` → a fixed-point decimal as a string object, the
 /// same arithmetic `{:.N}` does: multiply by 10^N, round to nearest even, then put the point N
 /// digits from the right. The digits below one are zero-padded, so `0.0625` with three places is
-/// `0.062` and not `.62`.
+/// `0.062` and not `.62`. With no places there is no point at all — `to_fixed(0)` is `0`, and the
+/// `{}` path is the one place that needs the trailing `.` this can produce (`12 § 8.55`).
 fn emit_f2s(S: [i64], C: [i64]) {
     mark(S, LBL_F2S);
     tb(S, C, 85);
@@ -2855,7 +2858,13 @@ fn emit_f2s(S: [i64], C: [i64]) {
     mark(S, LBL_F2S_HEAD);
     x_load(S, C, R_DX, 24);
     x_add(S, C, R_DX, R_CX);
+    // `to_fixed(0)` prints `0`, not `0.` — the interpreter's `format!("{:.0}")` has no point to
+    // print, so the length here must not count one either (`12 § 8.55`).
+    x_load(S, C, R_AX, 16);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_F2S_NODOT);
     x_add8(S, C, R_DX, 1);
+    mark(S, LBL_F2S_NODOT);
     x_store(S, C, 48, R_DX);
     mark(S, LBL_F2S_ALLOC);
     x_xor32(S, C, R_CX, R_CX);
@@ -2911,8 +2920,12 @@ fn emit_f2s(S: [i64], C: [i64]) {
     x_inc(S, C, R_11);
     x_jmp(S, C, LBL_F2S_ADIG);
     mark(S, LBL_F2S_POINT);
+    x_load(S, C, R_AX, 16);
+    x_test(S, C, R_AX, R_AX);
+    jz_l(S, C, LBL_F2S_NOPNT);       // no places: the digits end the string
     x_byte_b(S, C, R_11, 46);        // '.'
     x_inc(S, C, R_11);
+    mark(S, LBL_F2S_NOPNT);
     mark(S, LBL_F2S_COPY);        // every remaining digit, from r8 to r9
     x_cmp(S, C, R_8, R_9);
     x_jcc(S, C, CC_GE, LBL_F2S_DONE);
@@ -3008,7 +3021,7 @@ fn emit_f2sh(S: [i64], C: [i64]) {
     x_load(S, C, R_DX, 24);
     x_test(S, C, R_DX, R_DX);
     jnz_l(S, C, LBL_F2SH_SCAN);
-    x_test(S, C, R_CX, R_CX);        // N == 0: keep every digit, drop only the trailing '.'
+    x_test(S, C, R_CX, R_CX);        // N == 0: every digit is already all there is to keep
     jz_l(S, C, LBL_F2SH_LEN);
     x_dec(S, C, R_11);
     x_movzx(S, C, R_DX, R_11);

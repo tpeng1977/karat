@@ -2297,3 +2297,29 @@ and what `+224` costs a reader.
   and nothing wider. And the numbers in every document moved by exactly the eight encoders and the
   two rewritten sites: stage 0 636,928 → 640,000 B, fixpoint 768,512 → 772,608 B, the C route
   685,877 → 688,782 B.
+## Pass 99 — v0.75: `to_fixed(0)`, the other half of the same printer
+
+- **R99-01 — two paths for one call is a divergence waiting to be found.** `{:.0}` went through
+  `LBL_KFIX`, which tests N before writing the point; `to_fixed(0)` went through `LBL_F2S`, which did
+  not. Neither was wrong *about its own case*, and no fixture had ever asked the second one. `fixed`
+  — `LBL_F2S` tests N as well, and the fixture now carries the line.
+- **R99-02 — the `{}` path was not collateral damage, and that was checked rather than hoped.** Its
+  N == 0 branch only ever dropped a trailing point, so a string without one passes through it and
+  the `.0` is still appended for an integral double. `fmt.krt` prints `1.0`, `0.0`, `100.0` and
+  `-2.5` on a line above the new one, which is the regression this would have caused.
+- **R99-03 — `to_fixed` calls `LBL_F2S`, not `LBL_KFIX`, and v0.74's text said otherwise.** The
+  sentence "`to_fixed` shares `LBL_KFIX`" was in `docs/12 § 8.55`, `docs/00`, `CHANGELOG` and
+  `AGENTS.md`; it now reads "the first of which `to_fixed` calls". A wrong sentence about which
+  routine a name reaches is a claim a reader cannot check without already knowing the answer.
+- **R99-04 — the probe is the artifact worth keeping, and it leaves three named gaps.** The bug came
+  from one file of twenty unrelated shape assertions run through both engines, not from reading the
+  printer again. The same run found three shapes `karat run` accepts and an image refuses with a
+  byte offset: `{:^5}` (centre alignment, `check 98`), a method called on a method's result
+  (`s.repeat(3).len()`, `check 63`), and a method on a float literal (`3.5.to_string()`,
+  `check 63`). Each is a parser or runtime addition, so none is in this change; they are the next
+  three items rather than a silent `check N`.
+- **R99-05 — the numbers moved again, so they were re-recorded in the same commit.** stage 0
+  640,000 → 640,512 B, fixpoint 772,608 → 773,120 B, C for `karatn` 397,198 → 397,628 B, tokens
+  143,765 → 143,878, items 1,029 → 1,031, statements 13,196 → 13,205. Nothing else moved: the C
+  route exe, `selfhost`'s 158,912 B and its FNV, `native`'s 323,584 B and every gate count are the
+  same, which is how a reader can tell this was a printer change and not a backend one.

@@ -3148,11 +3148,20 @@ extended changes every `f64` in its caller. Eight encoders carry it: `x_fld` (`D
 (`DC /1`), `x_fistp` (`DF /7`), `x_fnstcw` (`D9 /7`), `x_fldcw` (`D9 /5`), and the 16-bit forms
 `x_load16_ax` / `x_store16` / `x_or16_ax` behind a `0x66` prefix.
 
-**Two sites, one reason.** `LBL_F2S` (the `{}` path that appends `.0` to an integral double) and
-`LBL_KFIX` (the `{:.N}` slot path, which builds its digits in its own frame and writes them with one
-`WriteFile`) had the same `double` multiply. `to_fixed` shares `LBL_KFIX`, so it was wrong by the same
-amount and is right by the same change. `|v|` sits at `[rbp-120]`, `10.0` at `[rbp-112]` (F2S) or
-`[rbp-128]` (KFIX), the saved control word beside the extended one.
+**Two sites, one reason.** `LBL_F2S` (the fixed printer: `to_fixed(N)` calls it directly, and the
+`{}` path's shortest-decimal search calls it once per candidate N) and `LBL_KFIX` (the `{:.N}` slot
+path, which builds its digits in its own frame and writes them with one `WriteFile`) had the same
+`double` multiply, so both were wrong by the same amount and are right by the same change. `|v|`
+sits at `[rbp-120]`, `10.0` at `[rbp-112]` (F2S) or `[rbp-128]` (KFIX), the saved control word
+beside the extended one.
+
+**The second half, found by a probe the day after.** The x87 made `to_fixed(2)` right and left
+`to_fixed(0)` printing `0.`: `LBL_F2S` wrote the point unconditionally and only then copied N
+fraction digits, so a request for no places still paid one byte for the point. `{:.0}` was already
+right because `LBL_KFIX` tests N before writing the point — which is how the two paths came to
+disagree. `LBL_F2S` now tests N as well (`LBL_F2S_NODOT` for the length, `LBL_F2S_NOPNT` for the
+byte), and the `{}` path is unaffected: its N == 0 branch only ever *dropped* a trailing point, so a
+string that never had one passes through it unchanged and the `.0` is still appended after.
 
 **The slot that wrote over a return address.** `x_store` takes a `disp8`, whose byte the encoder
 writes unsigned: slot 160 came out as `-160 & 255 = 0x60`, which is `[rbp+96]` — above the frame, on
@@ -3161,20 +3170,21 @@ the caller's return address. The first build printed nothing and exited `0xC0000
 and the doc comment on `x_fld` says so.
 
 **The gate writes the expectation down first** (`00 § rule 9`). `bootstrap/karatn/examples/fmt.krt`
-is 16 `println!` shapes — five slot widths, `{:.3}` on a negated zero (`-0.000`), `{}` on `1.0`,
-`0.0`, `100.0` and `-2.5`, `to_fixed`, `{{ }}`, `join`, `repeat`, `parse` and a struct's `Debug` —
-and its 303 bytes were taken from `karat run` before the image existed. `bootstrap/karatn.ps1` grew
-three checks for it and is **132/132**: three stages, one image (16,896 B); a PE32+ with the console
-subsystem; and the 303 bytes byte for byte, `[      ab] [ab      ] [91.89]` among them. Change the
-interpreter's rounding and that line moves, which is the point.
+is 14 `println!` shapes — five slot widths, `{:.3}` on a negated zero (`-0.000`), `{}` on `1.0`,
+`0.0`, `100.0` and `-2.5`, `to_fixed`, `to_fixed(0)`, `{{ }}`, `join`, `repeat`, `parse` and a
+struct's `Debug` — and its 322 bytes were taken from `karat run` before the image existed. `bootstrap/karatn.ps1` grew
+three checks for it and is **132/132**: three stages, one image (17,408 B); a PE32+ with the console
+subsystem; and the 322 bytes byte for byte, `[      ab] [ab      ] [91.89]` and
+`fixed0 [0] [2] [7]` among them. Change the interpreter's rounding and those lines move, which is
+the point.
 
-Measured on this box: `bootstrap/karatn.ps1` **132/132** — stage 0 **640,000 B** (277 fn, 635,052 B
-of x86-64), the stage-1/stage-2 fixpoint **772,608 B**, the C route **688,782 B** — and
-`bootstrap/ladder.ps1` **7/7** (**397,198 B** of C for `karatn`, a **446,504 B** stage 2, `karatc` as
+Measured on this box: `bootstrap/karatn.ps1` **132/132** — stage 0 **640,512 B** (277 fn, 635,674 B
+of x86-64), the stage-1/stage-2 fixpoint **773,120 B**, the C route **688,782 B** — and
+`bootstrap/ladder.ps1` **7/7** (**397,628 B** of C for `karatn`, a **446,504 B** stage 2, `karatc` as
 **240,640 B** of machine code from `karat native` and **292,352 B** from `karatn`). `karat check
 examples vendor bootstrap --deny-warnings` 20 crates / 22 files / **607 fn / 356 goals** (`karatn`
-277 fn / 130 goals, **11,598 lines**); `diff`/`shape`/`census` **60 files / 143,765 tokens / 1,029
-items / 658 functions / 13,196 statements / 0 mismatches**; `selfhost.ps1` the C fixpoint at
+277 fn / 130 goals, **11,611 lines**); `diff`/`shape`/`census` **60 files / 143,878 tokens / 1,031
+items / 658 functions / 13,205 statements / 0 mismatches**; `selfhost.ps1` the C fixpoint at
 **158,912 B** (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `agree` 19/0, `native` 25/25 over 323,584 B,
 `proofs -Fuzz 30` 11 crates / 113 comparisons / 0 failures, `subset` 9/9 + 3 named refusals, `gui`
 21/21, `run` 6/6, `bench` inside every ceiling.

@@ -1,3 +1,25 @@
+## v0.75 — `to_fixed(0)` has no point to print
+
+A probe the day after v0.74 found the second half of the same story. `to_fixed(0)` on `0.5` printed
+`0.` from an image and `0` from `karat run`: `LBL_F2S` wrote the point unconditionally and only then
+copied N fraction digits, so a request for no places still paid one byte for it. `LBL_KFIX` had
+tested N before writing its point since it was written — which is exactly how the two paths came to
+disagree about one call.
+
+`LBL_F2S` tests N too now: `LBL_F2S_NODOT` keeps the point out of the length, `LBL_F2S_NOPNT` out of
+the text. The `{}` path is unaffected because its N == 0 branch only ever *dropped* a trailing point,
+so a string that never had one passes through it and the `.0` of an integral double is still
+appended after. `bootstrap/karatn/examples/fmt.krt` gained the line
+`fixed0 [0] [2] [7]` — written down from `karat run` first — and is now 14 shapes and 322 bytes.
+
+Measured: `bootstrap/karatn.ps1` **132/132** — stage 0 **640,512 B**, fixpoint **773,120 B**, C
+route **688,782 B**; `bootstrap/ladder.ps1` **7/7** (**397,628 B** of C for `karatn`, **446,504 B**
+stage 2, `karatc` **240,640 B** as machine code from `karat native` and **292,352 B** from
+`karatn`); `karat check` 20 crates / 22 files / **607 fn / 356 goals** (`karatn` **11,611 lines** /
+277 fn); `diff`/`shape`/`census` **60 files / 143,878 tokens / 1,031 items / 658 functions /
+13,205 statements / 0 mismatches**; `selfhost` C fixpoint **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`) 4/4; `agree` 19/0, `native` 25/25, `proofs -Fuzz 30` 113 comparisons / 0
+failures, `subset` 9/9 + 3 named refusals, `gui` 21/21, `run` 6/6, `bench` inside every ceiling.
 ## v0.74 — a fixed-point print that rounds the exact value, in the x87
 
 `{:.2}` on `91.895` printed `91.89` from `karat run` and `91.90` from an image. Rust's
@@ -11,7 +33,7 @@ bits. The printer now saves the word, `OR AX, 0x300` for the 64-bit significand,
 rounds, and restores it — because the control word is process state and a printer that leaves it
 extended changes every `f64` in its caller. Eight encoders carry the sequence (`x_fld`, `x_fmul`,
 `x_fistp`, `x_fnstcw`, `x_fldcw`, and the `0x66`-prefixed `x_load16_ax`/`x_store16`/`x_or16_ax`), at
-both sites that scale — `LBL_F2S` and `LBL_KFIX`, the second of which `to_fixed` shares.
+both sites that scale — `LBL_F2S` and `LBL_KFIX`, the first of which `to_fixed` calls.
 
 One bug on the way: `x_store`'s `disp8` is written unsigned, so scratch slot 160 became `[rbp+96]`
 and overwrote the caller's return address. The first build exited `0xC0000005` at a `ret` whose
