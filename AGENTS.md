@@ -2085,3 +2085,25 @@ source printed the other thread's byte in 18 of 20 runs.
 Measured: `bootstrap/karatn.ps1` **188/188**; `thread.exe` 59,392 B, `thread2.exe` 60,928 B; stage 0
 775,168 B (309 functions), fixpoint 995,840 B from 14,381 lines; the `c` route 794,503 B.
 
+
+v1.00 — `par_run` gets the machine's cores. The lowering is no longer the serial loop `gpu_run` still is:
+the call site loads `lo`, `hi`, `n` into `rcx`, `rdx`, `r8` and the work label into `r9` as an `imm64`
+(`FIX_ABSL`), and one emitted runner splits `n` into `min(cores(), n)` 64-byte cells, starts a thread
+per cell through `CreateThread`, and joins with `WaitForSingleObject` before adding the partial sums.
+The worker is a second emitted routine that receives only its cell pointer, walks its own `[i0, i1)`
+chunks with `chunk_bounds`'s `imul`/`idiv` arithmetic, and calls `work` through `rax` — the only way
+a thread entry can carry a function, since Karat has no function values and `CreateThread` passes one
+pointer. `n < 1` answers 0 (`idiv` by zero is a fault, not a wrong sum); the cell is rebuilt from the
+cursor after every call because the callee owns every scratch register; each Windows call gets 32 bytes
+of zeroed shadow space; `--bare` refuses `par_run` by name with check 101. `gpu_run` stays serial:
+an image has no `OpenCL.dll` to load, and `gpu_device()` already says `none (karatn)`.
+
+`examples/accel` over 64,000,000 elements in 4096 chunks: `seq 750 ms · par 141 ms · gpu 750 ms`,
+one 18-digit sum from all three engines, three runs at 719/140, 750/156, 766/156 — 5.3x on twelve
+threads (`cores()` 12 on a 6-core box), against the 5.0x `12 § 9` measures for the same body
+through the library runtime. Gate 10 asserts the sum, a factor of two, and prints the ratio.
+
+Measured: `bootstrap/karatn.ps1` **189/189**; `thread.exe` 60,416 B, `thread2.exe` 61,952 B, `net.exe`
+60,416 B; stage 0 796,672 B (324 functions), fixpoint 1,024,512 B from 14,764 lines; the `c` route
+812,107 B.
+

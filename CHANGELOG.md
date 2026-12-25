@@ -1,3 +1,48 @@
+## v1.00 — `par_run` gets the machine's cores
+
+Rung E's second half, and the one the word "parallel" was waiting on. Every image `karatn` wrote
+until now lowered `par_run` and `gpu_run` to the *same* serial loop, so `examples/accel` printed
+"one core, every core, the device" as three columns of one number because two of the three were
+the same loop under a different name. `par_run` is now the host's: `min(cores(), n)` threads,
+each with a contiguous run of chunks, each with its own partial sum, joined by
+`WaitForSingleObject` and added afterwards. `gpu_run` keeps the serial loop, because an image has
+no `OpenCL.dll` to load and no device to pick — `gpu_device()` already says `none (karatn)`.
+The two names now differ by which engine runs the pieces, which is what `12 § 9` claims for them.
+
+The shape is forced by the API: `CreateThread` hands its start routine exactly one pointer and Karat
+has no function values, so the work function cannot be a thread argument. The runner is emitted
+**once** for the image and takes the work address the way `__caddr` writes it — an `imm64` held in
+`r9` through `FIX_ABSL` — and copies it into every 64-byte cell along with the range, the thread's
+`[i0, i1)` and its handle. The worker is a second emitted routine that reads its cell, walks its
+chunks with the same `lo + span * i / n` arithmetic `chunk_bounds` uses (`imul` then `idiv` on a
+sign-extended pair, truncating), calls `work` through `rax` and leaves its answer in the cell;
+returning from a thread entry is how a thread ends. The cells come from the same arena as every
+other object, which is why v0.99's lock had to exist first: the runner allocates while the threads
+it is about to start will allocate. The cell address is rebuilt from the cursor after
+`CreateThread`, because the call owns every scratch register — a handle stored into the wrong cell
+would be waited on twice and never joined. Each Windows call gets its 32 bytes of shadow space
+zeroed, `push rbp` / `and rsp, -16` opens both routines, and `n < 1` answers 0 without starting
+anything, which is what the serial loop answered for an empty range. A `--bare` image has no import
+table and no arena, so `par_run` is refused there by name with check 101.
+
+The measurement is the crate's own clock, `examples/accel` over 64,000,000 elements in 4096 chunks:
+
+    device   none (karatn)
+    cores    12
+    seq 750 ms · par 141 ms · gpu 750 ms
+
+Same 18-digit sum from all three engines, three runs at 719/140, 750/156, 766/156 — **5.3×** on
+twelve threads for a body of three dependent 64-bit multiplies, which is the same latency-bound
+shape `12 § 9` measures at 5.0× through the library runtime on the same 6-core/12-thread box. Gate
+10 now asserts both halves rather than the flattering one: the threaded sum equals `seq` and
+`gpu`, the one-core line is at least twice the threaded line, and the ratio is printed
+(`ok par_run on the core count: one answer (68719476283181056) and 141 ms against 750 ms on one
+core (5.3x, v1.00)`).
+
+Measured: stage 0 796,672 B (324 functions, 764,136 B of x86-64, 732 strings), fixpoint
+1,024,512 B, the `c` route 812,107 B, `thread.exe` 60,416 B, `thread2.exe` 61,952 B, `net.exe`
+60,416 B (+1,024 B over v0.99 for an image that never calls `par_run`, which is the two routines
+and nothing else); `bootstrap/karatn.ps1` **189/189**.
 ## v0.99 — the arena takes a lock, and a control that shows it matters
 
 v0.98 left the arena with one cursor, so two threads could take the same block. The fix is a

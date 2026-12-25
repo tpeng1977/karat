@@ -3109,3 +3109,39 @@ had measured and a gate that had been silently unable to finish.
   `--bare` imports nothing, so it has neither a terminator word nor `CreateThread`; guarding the
   three lock fragments with `S[S_BARE] == 0` keeps `12 § 8.70`'s measurement intact instead of
   quietly changing it. `kept`.
+## Pass 124 — v1.00, `par_run` on the core count
+
+- **R124-01 — a thread can be given one pointer, so the work function travels as an immediate.**
+  `CreateThread` passes `lpParameter` and nothing else, and Karat has no function values, so the
+  runner cannot take `work` as an argument. `call rax` (`FF D0`) is the only instruction that can
+  call a function a routine was not compiled against, and the address has to reach the runner
+  through a cell that the runner fills from `r9`. The alternative — emitting the runner per call
+  site — would have put a copy of two hundred instructions in every crate that calls `par_run`.
+  `kept`.
+- **R124-02 — every scratch register belongs to the callee, so the cell is rebuilt after the
+  call.** The first draft kept the cell in `r11` across `CreateThread` and stored the handle into
+  it. `r11` is caller-saved: the handle would have landed in *some* cell and the cell that owns
+  the thread would have kept the zero it was initialised with, so `WaitForSingleObject(0)` would
+  have returned at once — a program that printed a smaller sum on a loaded machine and the right
+  one when idle, which is the worst shape a defect can have. Found by reading the register use,
+  not by running. `kept`.
+- **R124-03 — an empty range must answer 0 instead of dividing by `n`.** The worker's first
+  instruction would have been `idiv` by `PAR_N`, and `n = 0` is a division fault, not a wrong
+  number. The serial loop answered 0 for an empty range, so the runner answers 0 before it starts
+  anything, and the only cost is one compare. `kept`.
+- **R124-04 — the gate asserts the slower number too.** A section that only compared the threaded
+  sum with `seq` would pass on a compiler whose `par_run` is still the loop. The new check reads the
+  two figures the crate printed, requires the one-core line to be at least twice the threaded line,
+  and prints the ratio so that a later version has to move a number rather than repeat a word.
+  `kept`.
+- **R124-05 — a placeholder in a document is a claim.** While writing `12 § 8.79` the measurement
+  block was first laid out as `seq 750 ms · par 141 ms · gpu 1,024 ms?` — a guess with a question
+  mark in a table whose neighbours are measurements. It was caught before the file was written and
+  replaced with the figure three runs printed. The rule the version keeps: a number in a table is
+  copied from a log, and a number nobody ran does not go in one. `kept`.
+- **R124-06 — a line-based rewrite normalises line endings, and that is a diff of its own.**
+  `12` and `docs/00` are all CRLF, so reading them into lines and joining with CRLF moved nothing
+  but the section that was added. This file is mixed — older passes are LF, the recent ones CRLF —
+  and the same splice rewrote 837 lines that nobody touched, which the diff stat showed before the
+  commit and `git checkout` undid. The fix is the rule: a file whose endings are mixed is appended
+  to as text, never rewritten line by line. `kept`.

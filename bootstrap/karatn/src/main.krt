@@ -324,7 +324,19 @@ const LBL_JNUM_DN = 214;
 const LBL_AFBUF = 215;   // `(rcx = a `[f64]` buffer)` → `[str]`: element k through `F2SH`
 const LBL_AFBUF_LP = 216;
 const LBL_AFBUF_DN = 217;
-const LBL_FIRST = 218; // the first label user code may take
+const LBL_PART = 218;    // `par_run`: the runner — split `[lo, hi)` over the core count, join
+const LBL_PATHUNK = 219; // the worker a thread starts in: one pointer in, its own partial sum out
+const LBL_PART_TOP = 220;
+const LBL_PART_TCAP = 221;
+const LBL_PART_JOIN = 222;
+const LBL_PART_JTOP = 223;
+const LBL_PART_SUM = 224;
+const LBL_PART_STOP = 225;
+const LBL_PART_END = 226;
+const LBL_PART_ZERO = 227;
+const LBL_PTH_TOP = 228;
+const LBL_PTH_DONE = 229;
+const LBL_FIRST = 230; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -7629,7 +7641,16 @@ fn lit_obj(S: [i64], C: [i64], s: str) -> bool {
 /// `[lo, hi)`, added up. Both lower to the *same* code, because both are asked for the same
 /// integer: the difference between them is which engine runs the pieces, and this one runs them
 /// here (`12 § 8.48`).
-fn expr_accel(src: str, S: [i64], C: [i64]) -> bool {
+fn expr_accel(src: str, S: [i64], C: [i64], par: i64) -> bool {
+    if par == 1 {
+        if S[S_BARE] != 0 {
+            // A bare image has no import table and no allocator, so it has no `CreateThread` to
+            // start and no arena to hand the worker: `par_run` is refused by name, and the
+            // reason travels with the check number (`12 § 8.71`).
+            S[S_ERR] = 101;
+            return false;
+        }
+    }
     if !expect(src, S, "(") {
         return false;
     }
@@ -7684,6 +7705,18 @@ fn expr_accel(src: str, S: [i64], C: [i64]) -> bool {
     // `d + 3` is `i`, `d + 4` is the running sum, `d + 5` the span, `d + 6` and `d + 7` the two
     // bounds of the piece. Nothing below parses an expression, so the depth only has to clear them.
     S[S_DEPTH] = d + 8;
+    // `par_run` gets the machine's cores (`12 § 8.79`). The three arguments are already in slots,
+    // and the fourth is a label, so this is four moves and a call: the runner below takes the
+    // same four values a call would, and the answer comes back in `rax` like any other call.
+    if par == 1 {
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+        mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+        mov_load_r(S, C, R_8, slot_of(S, S[S_NSYM] + d + 2));
+        movabs_code(S, C, R_9, lbl);
+        call_l(S, C, LBL_PART);
+        S[S_DEPTH] = d;
+        return true;
+    }
     mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 1));    // hi
     mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));        // lo
     x_sub(S, C, R_AX, R_CX);
@@ -7715,6 +7748,350 @@ fn expr_accel(src: str, S: [i64], C: [i64]) -> bool {
     mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d + 4));
     S[S_DEPTH] = d;
     true
+}
+
+// ---- the parallel runner, on threads (`12 § 8.79`) -------------------------------------
+//
+// `par_run` used to be the same loop as `gpu_run`: the split `chunk_bounds` describes, run one
+// piece at a time, because an image this compiler writes had no way to start a second stack. It
+// has one now (`12 § 8.77`), so `par_run` splits by the *host's* core count and runs the pieces
+// at once; `gpu_run` keeps the serial loop, because there is still no device — the two names
+// differ by which engine runs the pieces, which is the difference `12 § 9` claims for them.
+//
+// The two halves below are emitted once and are work-agnostic: the runner takes the function
+// address as its fourth argument and writes it into each cell, and the worker calls it through
+// `rax`. That is the only way a thread entry can carry a function, because `CreateThread` hands
+// its start routine exactly one pointer and Karat has no function values.
+//
+// A cell is one cache line: the whole range, the two piece bounds, the partial sum and the
+// handle the parent joins on. The parent keeps its thread count, its base and its cursor in its
+// own frame and reloads them around every call the way any routine here does.
+
+const PAR_WORK = 0;    // the `work` address, the one thing a thread cannot be told twice
+const PAR_LO = 8;      // the whole range, copied so the worker never reaches into the parent
+const PAR_HI = 16;
+const PAR_N = 24;
+const PAR_I0 = 32;     // the pieces this thread owns: `[i0, i1)`
+const PAR_I1 = 40;
+const PAR_SUM = 48;    // its partial answer
+const PAR_HDL = 56;    // the handle the parent waits on
+const PAR_CELL = 64;   // bytes per cell — one line, and the allocator's own rounding
+
+/// `mov qword [r11 + off], r` — a cell is a heap object, so the base is named and the
+/// displacement is the one-byte form of a 64-byte struct.
+fn c_st(S: [i64], C: [i64], off: i64, r: i64) {
+    rexw(S, C, r, 11);
+    tb(S, C, 137);
+    tb(S, C, 67 + (r & 7) * 8);
+    tb(S, C, off);
+}
+
+/// `mov r, qword [r11 + off]`
+fn c_ld(S: [i64], C: [i64], r: i64, off: i64) {
+    rexw(S, C, r, 11);
+    tb(S, C, 139);
+    tb(S, C, 67 + (r & 7) * 8);
+    tb(S, C, off);
+}
+
+/// `add r, qword [r11 + off]`
+fn c_add(S: [i64], C: [i64], r: i64, off: i64) {
+    rexw(S, C, r, 11);
+    tb(S, C, 3);
+    tb(S, C, 67 + (r & 7) * 8);
+    tb(S, C, off);
+}
+
+/// `imul rax, qword [rbp - off]` — the one-operand form, low half only, which is what
+/// `span * i` needs: a piece boundary is exact in 64 bits and both factors are under 2^33.
+fn m_imul(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 175);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+}
+
+/// `idiv qword [rbp - off]` — truncating, so a piece boundary rounds the way `chunk_bounds`
+/// rounds it and the pieces still tile the range with no gap and no overlap.
+fn m_idiv(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 125);
+    tb(S, C, 0 - off);
+}
+
+fn idiv_rcx(S: [i64], C: [i64]) {
+    tb(S, C, 72);
+    tb(S, C, 247);
+    tb(S, C, 249);
+}
+
+/// `cqo` — sign-extend `rax` into `rdx`, which `idiv` divides as a 128-bit pair.
+fn cqo_(S: [i64], C: [i64]) {
+    tb(S, C, 72);
+    tb(S, C, 153);
+}
+
+fn shl_rcx6(S: [i64], C: [i64]) {
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 225);
+    tb(S, C, 6);
+}
+
+fn shl_rdx6(S: [i64], C: [i64]) {
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 226);
+    tb(S, C, 6);
+}
+
+/// `inc qword [rbp - off]`
+fn inc_m(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 72);
+    tb(S, C, 255);
+    tb(S, C, 69);
+    tb(S, C, 0 - off);
+}
+
+/// `call rax` — the worker's one indirect call, and the reason the runner can be emitted once.
+fn call_rax(S: [i64], C: [i64]) {
+    tb(S, C, 255);
+    tb(S, C, 208);
+}
+
+/// Zero the 32 bytes of shadow space a Windows call may write above its own return address.
+fn zero_shadow(S: [i64], C: [i64]) {
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 32);
+    t32(S, C, 0);
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 40);
+    t32(S, C, 0);
+}
+
+/// `mov r, imm64` holding the address of a label — the same immediate `__caddr` writes, which
+/// is how `CreateThread` is handed a start routine.
+fn movabs_code(S: [i64], C: [i64], r: i64, lbl: i64) {
+    let mut v = 72;
+    if r >= 8 {
+        v += 1;
+    }
+    tb(S, C, v);
+    tb(S, C, 184 + (r & 7));
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_ABSL, site, lbl);
+}
+
+/// The worker: `rcx` is the cell — the only argument a thread entry can receive. It walks its
+/// own pieces with `chunk_bounds`'s arithmetic and leaves its partial sum in the cell at
+/// `PAR_SUM`, then returns, which is how a thread ends.
+fn emit_pathunk(S: [i64], C: [i64]) {
+    mark(S, LBL_PATHUNK);
+    prologue(S, C, 128);
+    x_store(S, C, 8, R_CX);           // the cell
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 16, R_AX);          // sum = 0
+    x_load(S, C, R_11, 8);
+    c_ld(S, C, R_AX, PAR_I0);
+    x_store(S, C, 24, R_AX);          // i
+    x_load(S, C, R_11, 8);
+    c_ld(S, C, R_AX, PAR_I1);
+    x_store(S, C, 32, R_AX);          // i1
+    mark(S, LBL_PTH_TOP);
+    x_load(S, C, R_AX, 24);
+    x_load(S, C, R_CX, 32);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PTH_DONE);
+    // span = hi - lo, once per piece: the cell is shared and read-only, so this costs nothing
+    x_load(S, C, R_11, 8);
+    c_ld(S, C, R_AX, PAR_HI);
+    c_ld(S, C, R_CX, PAR_LO);
+    x_sub(S, C, R_AX, R_CX);
+    x_store(S, C, 40, R_AX);
+    // b0 = lo + span * i / n
+    x_load(S, C, R_11, 8);
+    m_imul(S, C, 24);
+    cqo_(S, C);
+    x_load(S, C, R_11, 8);
+    c_ld(S, C, R_CX, PAR_N);
+    idiv_rcx(S, C);
+    c_add(S, C, R_AX, PAR_LO);
+    x_store(S, C, 48, R_AX);
+    // b1 = lo + span * (i + 1) / n
+    x_load(S, C, R_AX, 40);
+    x_load(S, C, R_CX, 24);
+    x_inc(S, C, R_CX);
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 175);
+    tb(S, C, 193);                    // imul rax, rcx
+    cqo_(S, C);
+    x_load(S, C, R_11, 8);
+    c_ld(S, C, R_CX, PAR_N);
+    idiv_rcx(S, C);
+    c_add(S, C, R_AX, PAR_LO);
+    x_store(S, C, 56, R_AX);
+    // work(b0, b1)
+    x_load(S, C, R_CX, 48);
+    x_load(S, C, R_DX, 56);
+    x_load(S, C, R_11, 8);
+    c_ld(S, C, R_AX, PAR_WORK);
+    zero_shadow(S, C);
+    call_rax(S, C);
+    x_load(S, C, R_CX, 16);
+    x_add(S, C, R_AX, R_CX);
+    x_store(S, C, 16, R_AX);          // sum += the piece
+    x_load(S, C, R_AX, 24);
+    x_inc(S, C, R_AX);
+    x_store(S, C, 24, R_AX);          // i += 1
+    x_jmp(S, C, LBL_PTH_TOP);
+    mark(S, LBL_PTH_DONE);
+    x_load(S, C, R_11, 8);
+    x_load(S, C, R_AX, 16);
+    c_st(S, C, PAR_SUM, R_AX);
+    x_leave(S, C);
+}
+
+/// The runner: `lo` in `rcx`, `hi` in `rdx`, `n` in `r8` and the work address in `r9`, back in
+/// `rax`. It splits `n` into as many pieces as the host has processors — never more pieces than
+/// `n`, never fewer than one thread — gives each thread a cell, starts them all, waits on every
+/// handle, and adds what they left behind. `n < 1` is the empty range and answers 0, which is
+/// what the serial loop answered.
+fn emit_part(S: [i64], C: [i64]) {
+    mark(S, LBL_PART);
+    prologue(S, C, 192);
+    x_store(S, C, 8, R_CX);           // lo
+    x_store(S, C, 16, R_DX);          // hi
+    x_store(S, C, 24, R_8);           // n
+    x_store(S, C, 32, R_9);           // work
+    x_load(S, C, R_AX, 24);
+    x_mov32(S, C, R_CX, 1);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_L, LBL_PART_ZERO);
+    x_mov32(S, C, R_CX, 65535);       // ALL_PROCESSOR_GROUPS
+    call_iat(S, C, 9);                // GetActiveProcessorCount
+    tb(S, C, 137);
+    tb(S, C, 192);                    // mov eax, eax — a DWORD back
+    x_load(S, C, R_CX, 24);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, 142, LBL_PART_TCAP);  // jle — already no more threads than pieces
+    x_mov(S, C, R_AX, R_CX);          // T = n
+    mark(S, LBL_PART_TCAP);
+    x_store(S, C, 40, R_AX);          // T
+    x_mov(S, C, R_DX, R_AX);
+    shl_rdx6(S, C);                   // T * PAR_CELL bytes of cells
+    x_xor32(S, C, R_CX, R_CX);
+    call_l(S, C, LBL_ALLOC);
+    x_store(S, C, 48, R_AX);          // base
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 56, R_AX);          // t = 0
+    mark(S, LBL_PART_TOP);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_CX, 40);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PART_JOIN);
+    // r11 = base + t * PAR_CELL
+    x_load(S, C, R_CX, 56);
+    shl_rcx6(S, C);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov(S, C, R_11, R_CX);
+    x_load(S, C, R_AX, 32);
+    c_st(S, C, PAR_WORK, R_AX);
+    x_load(S, C, R_AX, 8);
+    c_st(S, C, PAR_LO, R_AX);
+    x_load(S, C, R_AX, 16);
+    c_st(S, C, PAR_HI, R_AX);
+    x_load(S, C, R_AX, 24);
+    c_st(S, C, PAR_N, R_AX);
+    // i0 = t * n / T
+    x_load(S, C, R_AX, 56);
+    m_imul(S, C, 24);
+    cqo_(S, C);
+    m_idiv(S, C, 40);
+    c_st(S, C, PAR_I0, R_AX);
+    // i1 = (t + 1) * n / T
+    x_load(S, C, R_AX, 56);
+    x_inc(S, C, R_AX);
+    m_imul(S, C, 24);
+    cqo_(S, C);
+    m_idiv(S, C, 40);
+    c_st(S, C, PAR_I1, R_AX);
+    x_xor32(S, C, R_AX, R_AX);
+    c_st(S, C, PAR_SUM, R_AX);        // the worker fills this in
+    // CreateThread(NULL, 0, worker, cell, 0, NULL)
+    x_xor32(S, C, R_CX, R_CX);
+    x_xor32(S, C, R_DX, R_DX);
+    movabs_code(S, C, R_8, LBL_PATHUNK);
+    x_mov(S, C, R_9, R_11);
+    zero_shadow(S, C);
+    call_iat(S, C, 64);
+    // the call owned every scratch register, so the cell is rebuilt from `t` before the handle
+    // is stored — a handle written to the wrong cell would be waited on twice and never joined
+    x_load(S, C, R_CX, 56);
+    shl_rcx6(S, C);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov(S, C, R_11, R_CX);
+    c_st(S, C, PAR_HDL, R_AX);
+    inc_m(S, C, 56);
+    x_jmp(S, C, LBL_PART_TOP);
+    // every handle, in the order they were started
+    mark(S, LBL_PART_JOIN);
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 56, R_AX);
+    mark(S, LBL_PART_JTOP);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_CX, 40);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PART_SUM);
+    x_load(S, C, R_CX, 56);
+    shl_rcx6(S, C);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov(S, C, R_11, R_CX);
+    c_ld(S, C, R_CX, PAR_HDL);
+    mov_imm(S, C, 4294967295);        // INFINITE
+    x_mov(S, C, R_DX, R_AX);
+    zero_shadow(S, C);
+    call_iat(S, C, 65);               // WaitForSingleObject
+    inc_m(S, C, 56);
+    x_jmp(S, C, LBL_PART_JTOP);
+    mark(S, LBL_PART_SUM);
+    x_xor32(S, C, R_AX, R_AX);
+    x_store(S, C, 64, R_AX);          // sum
+    x_store(S, C, 56, R_AX);          // t = 0
+    mark(S, LBL_PART_STOP);
+    x_load(S, C, R_AX, 56);
+    x_load(S, C, R_CX, 40);
+    x_cmp(S, C, R_AX, R_CX);
+    x_jcc(S, C, CC_GE, LBL_PART_END);
+    x_load(S, C, R_CX, 56);
+    shl_rcx6(S, C);
+    x_load(S, C, R_DX, 48);
+    x_add(S, C, R_CX, R_DX);
+    x_mov(S, C, R_11, R_CX);
+    x_load(S, C, R_AX, 64);
+    c_add(S, C, R_AX, PAR_SUM);
+    x_store(S, C, 64, R_AX);
+    inc_m(S, C, 56);
+    x_jmp(S, C, LBL_PART_STOP);
+    mark(S, LBL_PART_END);
+    x_load(S, C, R_AX, 64);
+    x_leave(S, C);
+    mark(S, LBL_PART_ZERO);
+    x_xor32(S, C, R_AX, R_AX);
+    x_leave(S, C);
 }
 
 fn expr_prim(src: str, S: [i64], C: [i64]) -> bool {
@@ -9095,7 +9472,11 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         return true;
     }
     if byte_at(src, g) == 40 && (name_is(src, p, e, "par_run") || name_is(src, p, e, "gpu_run")) {
-        return expr_accel(src, S, C);
+        let mut parp = 0;
+        if name_is(src, p, e, "par_run") {
+            parp = 1;                // the one of the two that has threads to run on (`12 § 8.79`)
+        }
+        return expr_accel(src, S, C, parp);
     }
     if byte_at(src, g) == 40 && name_is(src, p, e, "gpu_device") {
         if !expect(src, S, "(") {
@@ -14378,4 +14759,6 @@ fn emit_runtime(S: [i64], C: [i64], bare: i64) {
     emit_ksetbyte(S, C);
     emit_kwbytes(S, C);
     emit_ksubstr(S, C);
+    emit_part(S, C);          // `par_run`'s runner (`12 § 8.79`)
+    emit_pathunk(S, C);       // ... and the stack it starts
 }

@@ -4399,11 +4399,113 @@ that cannot: the numbers were expected before the run, and 18 of 20 is what "no 
 Measured: stage 0 775,168 B (309 functions, 742,615 B of x86-64, 732 strings), `thread.exe` 59,392 B,
 `thread2.exe` 60,928 B; gate 10 **188/188**.
 
-Still missing before the word "parallel": `par_run` and `gpu_run` are serial loops in `karatn`
-(`§ 9`), and the arena never returns a block and never divides one, so a thread that allocates
-without bound costs address space until the process ends. The lock makes two threads correct; it
-does not make them faster, and the `accel` twelve-core row stays a measurement of one core until a
-gate measures more.
+The lock makes two threads correct; it does not make them faster. That is `§ 8.79`, which is where
+the `accel` row stopped being a measurement of one core, and where the arena's remaining defect —
+it never returns a block and never divides one, so a thread that allocates without bound costs
+address space until the process ends — is written down as the next thing rather than the last.
+What a thread still does not have is named there too: a scheduler, a channel, and a way to hand a
+value back.
+### 8.79 The pieces on the core count: `par_run` starts threads
+
+`§ 8.78` ends with a lock that makes two threads correct and with the word that correctness is not
+speed. Every image `karatn` wrote until now ran `par_run` and `gpu_run` as the *same* serial loop,
+so the `accel` crate's three columns — one core, every core, the device — printed one number
+because two of the three were the same loop under a different name. This is the version where
+`par_run` is the machine's, and where the "every core" column is a measurement.
+
+The two names differ now by which engine runs the pieces, which is exactly what `§ 9` claims for
+them and not a nickname. `gpu_run` keeps the serial loop, because an image has no OpenCL loader
+and therefore no device to run anything on: a name that said "on a device" while running the
+pieces on one core would contradict the `device none (karatn)` line the same crate prints two
+lines above it. `par_run` has threads, so it uses them.
+
+**A thread entry receives one pointer.** `CreateThread` passes its start routine exactly one
+`lpParameter`, and Karat has no function values, so the *work function* cannot travel as an
+argument of a thread. The runner is therefore emitted **once** for the whole image and is
+work-agnostic: the call site loads `lo`, `hi` and `n` out of the three slots their expressions were
+evaluated into, writes the work label into `r9` as an `imm64` — the same immediate `__caddr` writes,
+`FIX_ABSL` (`§ 8.41`) — and calls it. The runner copies that address into every cell, which is the
+only place a thread can read it from:
+
+    PAR_WORK = 0     the work address, the one thing a thread cannot be told twice
+    PAR_LO   = 8     the whole range, copied so the worker never reaches into the parent
+    PAR_HI   = 16
+    PAR_N    = 24
+    PAR_I0   = 32    the pieces this thread owns: [i0, i1)
+    PAR_I1   = 40
+    PAR_SUM  = 48    its partial answer
+    PAR_HDL  = 56    the handle the parent waits on
+    PAR_CELL = 64    bytes per cell: one cache line, and the allocator's own rounding
+
+One cell per thread, `T * PAR_CELL` bytes, taken from the same arena every other object in the
+image comes from. That is why `§ 8.78` had to come first: this section's *own* first allocation
+happens while the threads it is about to start will allocate from the same bump pointer, so the
+one piece of shared state is written by the code that creates the sharing.
+
+**The split is `chunk_bounds`'s split, run `T` at a time.** `T = min(cores(), n)` and never below
+one; `n < 1` answers 0 without starting anything, which is what the serial loop answered for an
+empty range. Thread `t` owns chunks `[t * n / T, (t + 1) * n / T)` and walks them with the same
+arithmetic as before — `lo + span * i / n`, `imul` then `idiv` on a sign-extended pair, truncating
+— so the pieces tile `[lo, hi)` with no gap and no overlap, and the sum is the serial sum for the
+same reason a program's own decomposition always was.
+
+**Two routines, and the discipline in each.** The runner keeps `lo`, `hi`, `n`, `work`, `T`, the
+base, its cursor and the sum in its own frame and reloads them around every call, because
+`CreateThread` and `WaitForSingleObject` own every scratch register — which is also why the cell
+address is *rebuilt from the cursor* after the thread is created: a handle stored into the wrong
+cell would be waited on twice and never joined. Each Windows call gets its 32 bytes of shadow
+space zeroed first, and both routines open with `push rbp` / `and rsp, -16` so a thread's stack
+arrives in the state a Karat function expects.
+
+The worker is four locals and one loop: its `i` and `i1`, the span, the two bounds, the sum. It
+calls `work` through `rax`, so piece boundaries cost two divides per piece and nothing per element,
+and it leaves its partial sum in the cell at `PAR_SUM` before returning — returning from a thread
+entry *is* how a thread ends.
+
+**The join, and no atomics.** The parent waits on every handle in the order it started them, then
+walks the cells once more and adds the partial sums into its own frame slot. There is no shared
+accumulator and no lock on the answer: each thread owns its slice, so a wrong sum can only come
+from the split or the join, and the gate compares the threaded answer against the serial one every
+time it runs the crate.
+
+**The measurement.** `examples/accel`, 64,000,000 elements of `mix` in 4096 chunks, timed by the
+crate's own `now_ms()`:
+
+    device   none (karatn)
+    cores    12
+    seq 750 ms · par 141 ms · gpu 750 ms
+
+Three runs of the same image printed `719 / 140`, `750 / 156`, `766 / 156` — the pair is
+`seq / par` — and every run printed the same 18-digit sum from all three engines. On this box
+(6 cores / 12 threads) a body of three dependent 64-bit multiplies reaches **5.3×** on twelve
+threads: six physical cores cannot be hyper-threaded into twelve of one, and `§ 9` measures the
+same shape at 5.0× through the library runtime, which is where the agreement between the two
+paths comes from.
+
+Gate 10 asserts both halves of that sentence and not only the flattering one:
+
+    ok   par_run on the core count: one answer (68719476283181056) and 141 ms against 750 ms
+         on one core (5.3x, v1.00)
+
+The sum is compared against `seq` and against `gpu`, the one-core line is required to be at least
+twice the threaded line, and the ratio is *printed* — a number a future version moves rather than
+a claim this version repeats.
+
+**What the name promises now, and what it still does not.** `work` may allocate, because the arena
+is locked (`§ 8.78`); it may not read or write anything another piece also touches; and `par_run`
+cannot hand it state, because the fourth argument is still a path and the language still has no
+closures. A `--bare` image has no import table and no arena, so there is no `CreateThread` to start
+and no cell to give a worker: `par_run` is refused by name with check 101, the same shape of
+refusal every other name a bare image cannot honour already has (`§ 8.71`).
+
+Measured: stage 0 796,672 B (324 functions, 764,136 B of x86-64, 732 strings), the fixpoint
+1,024,512 B, `thread.exe` 60,416 B, `thread2.exe` 61,952 B, `net.exe` 60,416 B — an image that
+never calls `par_run` grew by exactly the two routines (1,024 B). Gate 10 **189/189**.
+
+Still missing: `gpu_run` in an image is the serial loop and stays one until an image can load
+`OpenCL.dll` (the runner above is the shape a device path would replace), the arena still never
+returns a block, and the standard library still has no `thread::spawn` — no scheduler, no channel,
+no join that hands a value back (`docs/09`).
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
@@ -4509,6 +4611,15 @@ fail, and a failed build is a *fallback*, so the program printed the right answe
 while reporting the GPU's name. `KARAT_OCL_LOG=1` exists because of that hour: the fastest wrong
 answer this backend can give is a correct answer from the wrong engine.
 
+**The image path since v1.00.** `karatn` writes no `krt_par_run` — an image has no library — but
+since v1.00 its `par_run` is this shape in emitted code: `min(cores(), chunks)` threads, each with
+a contiguous run of chunks, each with its own slice and a handle the parent joins on, and the sum
+taken afterwards rather than under a lock (`§ 8.79`). Measured on the same laptop by the crate's
+own clock, 64,000,000 elements in 4096 chunks: `seq` 750 ms, `par_run` 141 ms, `gpu_run` 750 ms —
+5.3× against the table's 5.0×, which is the same latency-bound body and the same six physical
+cores, so the two rows are comparable rather than two different experiments. `gpu_run` in an
+image is still the serial loop: there is no `OpenCL.dll` to `LoadLibrary`, no kernel to translate
+and no device to pick, and `gpu_device()` says `none (karatn)` rather than naming one.
 ## 10. Speed: the requirements, not the wish list
 
 `00 § AI compute` says which workloads decide whether this language is worth writing: the ones

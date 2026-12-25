@@ -1170,6 +1170,21 @@ $cAccel0 = RunSay $accelExe @() (Join-Path $work 'accel-s0.err2') 'accel-s0'
 $gotAccel = & $maskDev (Join-Path $work 'accel-s0.out')
 Say ($cAccelI -eq 0 -and $cAccel0 -eq 0 -and $gotAccel -eq $wantAccel) `
     ("examples/accel compiled with no C agrees with the evaluator on one answer from three engines (v0.67)")
+# 19b. `par_run` is the machine's cores, and a claim like that is a measurement or it is nothing
+#     (`12 § 8.79`). The same crate, the same 4096 chunks, a range big enough for `now_ms()` to
+#     see: the pieces must still add up to the single-core answer, and the threaded line must be
+#     at least twice as quick as the one-core line. Those two numbers are printed by the crate
+#     itself, so nothing here has to trust a stopwatch around a process.
+$cParBig = RunSay $accelExe @('64000000', '4096') (Join-Path $work 'accel-par.err') 'accel-par'
+$parText = ((Get-Content (Join-Path $work 'accel-par.out') -Raw) -replace "`r`n","`n")
+$parSeq = [regex]::Match($parText, '(?m)^seq\s+(\d+)$').Groups[1].Value
+$parPar = [regex]::Match($parText, '(?m)^par\s+(\d+)$').Groups[1].Value
+$parGpu = [regex]::Match($parText, '(?m)^gpu\s+(\d+)$').Groups[1].Value
+$msSeq = [int][regex]::Match($parText, 'seq (\d+) ms').Groups[1].Value
+$msPar = [int][regex]::Match($parText, 'par (\d+) ms').Groups[1].Value
+$parRatio = [math]::Round(($msSeq / [math]::Max($msPar, 1)), 1)
+Say ($cParBig -eq 0 -and $parSeq -eq $parPar -and $parSeq -eq $parGpu -and $msSeq -gt 100 -and $msPar * 2 -lt $msSeq) `
+    ("par_run on the core count: one answer ($parSeq) and $msPar ms against $msSeq ms on one core (${parRatio}x, v1.00)")
 
 # 20. `examples/gui-demo` — a window drawn by an image. This is the crate the whole `ui` layer
 #     exists for, and until v0.88 the only engine that could draw it was the evaluator: the
