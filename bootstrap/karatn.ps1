@@ -239,9 +239,14 @@ $expected = @{
     # `WSAStartup` answers 0, a stream socket answers a handle above zero, and the handle closes —
     # the two printed numbers being the startup status and whether all three steps held (`12 § 8.73`).
     'net'     = "0 1`n"
+    # Rung E's first step: a thread created by the program itself, joined before the program reads
+    # what it wrote. __th0 is CreateThread and __th1 is WaitForSingleObject: the handle is
+    # not zero, the wait answers 0 (WAIT_OBJECT_0), and the cell holds all 200 counts because the
+    # join is the barrier (12 § 8.77).
+    'thread'  = "th 0 0 0 50`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear', 'net')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear', 'net', 'thread')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -305,10 +310,10 @@ $impDirRva = [BitConverter]::ToInt32($impImg, $impPe + 24 + 120)
 $impDirSize = [BitConverter]::ToInt32($impImg, $impPe + 24 + 124)
 $impDesc = Raw $impImg $impDirRva
 $impTerm = $true
-for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 100 + $k] -ne 0) { $impTerm = $false } }
-Say (($impDirSize -eq 120) -and $impTerm) ("import table: five descriptors and a 20-byte terminator, $impDirSize B")
+for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 120 + $k] -ne 0) { $impTerm = $false } }
+Say (($impDirSize -eq 140) -and $impTerm) ("import table: six descriptors and a 20-byte terminator, $impDirSize B")
 
-$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'ucrtbase.dll', 'ws2_32.dll')
+$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'ucrtbase.dll', 'ws2_32.dll', 'kernel32.dll')
 $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadFile', 'CreateFileA',
               'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'CreateDirectoryA',
               'GetSystemMetrics', 'GetDC', 'ReleaseDC', 'SetProcessDPIAware', 'RegisterClassExW',
@@ -321,10 +326,10 @@ $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadF
               'GetTextExtentPoint32W', 'CreateFontW', 'BitBlt', 'Ellipse', 'RoundRect', 'MoveToEx', 'LineTo',
               'SetTextAlign', 'sin', 'cos',
               'WSAStartup', 'socket', 'connect', 'bind', 'listen', 'accept', 'recv', 'send', 'closesocket',
-        'inet_pton')
+        'inet_pton', 'CreateThread', 'WaitForSingleObject')
 $dllOk = $true; $rowOk = $true; $hintOk = $true
 $slot = 0
-for ($d = 0; $d -lt 5; $d++) {
+for ($d = 0; $d -lt 6; $d++) {
     $do = $impDesc + $d * 20
     $iltRva = [BitConverter]::ToInt32($impImg, $do)
     $dllRva = [BitConverter]::ToInt32($impImg, $do + 12)
@@ -344,8 +349,8 @@ for ($d = 0; $d -lt 5; $d++) {
         $n += 1
     }
 }
-Say ($dllOk) 'each descriptor names its own DLL, in order: kernel32, user32, gdi32, ucrtbase, ws2_32'
-Say (($rowOk -and $slot -eq 64)) 'sixty-four hint/name entries in slot order, each ILT slot mirrored in the IAT'
+Say ($dllOk) 'each descriptor names its own DLL, in order: kernel32, user32, gdi32, ucrtbase, ws2_32, kernel32 again'
+Say (($rowOk -and $slot -eq 66)) 'sixty-six hint/name entries in slot order, each ILT slot mirrored in the IAT'
 Say ($hintOk) 'every entry begins with the ordinal 0 and ends with a NUL'
 
 # 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one

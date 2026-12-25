@@ -1,0 +1,40 @@
+// `thread.krt` — rung E's first step: a thread the program creates, and work the program waits for
+// (`12 § 8.77`).
+//
+// `__th0(__caddr(worker), cell)` is `CreateThread`: the start address is this image's own code,
+// fixed up by the loader, and the parameter is one pointer — here a `bytes` object both threads
+// touch. `__th1(h)` is `WaitForSingleObject(h, INFINITE)`.
+//
+// The four numbers are the evidence, and none of them is a race:
+//   * the handle is not zero, so a thread exists (`fail`);
+//   * the wait answers 0 — `WAIT_OBJECT_0`, the thread ended (`w`);
+//   * `before` is 0 because the worker cannot count until `main` opens the gate at byte 0;
+//   * the last number is 50 because the join is the barrier after that gate opened.
+// A body called inline instead of on a second thread could not produce the first 0 — it would have
+// spun on the closed gate for ever — so the pair `0 50` is what "there is really a second stack"
+// means here. Nothing in the worker allocates: the arena's cursor is still single, and making it
+// per-thread is rung E's next item, which this fixture says rather than hides.
+
+fn worker(cell: bytes) -> i64 {
+    let mut i = 0;
+    while byte_at(cell, 0) == 0 {      // spin until `main` opens the gate
+        i += 1;
+    }
+    let mut k = 0;
+    while k < 50 {
+        set_byte(cell, 1, byte_at(cell, 1) + 1);
+        k += 1;
+    }
+    byte_at(cell, 1)
+}
+
+fn main() {
+    let cell = zeros(8);
+    let h = __th0(__caddr(worker), cell);   // CreateThread(0, 0, worker, cell, 0, 0)
+    let fail = if h == 0 { 1 } else { 0 };  // a handle of 0 is the one answer that means "no thread"
+    let before = byte_at(cell, 1);          // 0: the gate is shut, so the worker cannot have counted
+    set_byte(cell, 0, 1);                   // open it
+    let w = __th1(h);                       // WaitForSingleObject(h, INFINITE)
+    println!("th {} {} {} {}", fail, w, before, byte_at(cell, 1));
+    0
+}

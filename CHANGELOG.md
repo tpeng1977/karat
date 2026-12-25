@@ -1,3 +1,39 @@
+## v0.98 — a second stack: `CreateThread` and a join
+
+Rung E's first item, and the table had nowhere to put it: the slots stopped at 63. Instead of
+moving 0–63, the sixth descriptor is `kernel32.dll` again — a PE image may name a module twice —
+with slot 64 `CreateThread` and slot 65 `WaitForSingleObject`. Every offset that is a prefix sum
+over the table followed on its own: the object base from 120 to 140, the ILT, hint/name and name
+blocks each one descriptor longer, `kernel32.dll` twice in the name block. Gate 10's 4a section
+now asserts 140 B of descriptors and 66 hint/name rows in slot order.
+
+`CreateThread` takes six arguments and `__ws` has four, so the call gets its own shape:
+`__th0(start, param)` parks both values in its frame, writes zeros at `[rsp+32]` and `[rsp+40]`
+(creation flags 0, thread id NULL), moves them into `r8` and `r9`, zeroes `rcx` and `rdx` and calls
+slot 64; `__th1(h)` parks the handle, loads `rdx` with `INFINITE` and calls slot 65. The start
+address is `__caddr(f)`, an immediate the loader fixes up, and the parameter is one pointer because
+`LPTHREAD_START_ROUTINE` takes one; shared state therefore goes through a `bytes` object and
+`set_byte`, since `__poke` is a no-op in this build.
+
+`examples/thread.krt` is the proof and it is not a race: the worker spins on byte 0 until `main`
+writes a 1 there, `main` reads byte 1 *before* opening the gate (it must be 0, because a shut gate
+cannot be counted through), opens it, joins, then reads 50. `th 0 0 0 50` — handle not zero, the
+wait answered 0 (`WAIT_OBJECT_0`), count before the gate, count after the join. A body called
+inline instead of on a second thread would have spun on the closed gate for ever, so the first 0
+is order rather than luck.
+
+The first version of that fixture counted to 500 in one byte and printed 244 — eight bits hold 256
+and `set_byte` truncates. The number was a byte wrapping, which is exactly what a broken join would
+look like too, so the fixture counts to 50 now and the wrap is written down here.
+
+Both other engines refuse by name: `karat run` says `runtime: unknown function __th0`, `karat build`
+says `error[E-0001]: c backend: cannot infer the type of __th0()`. `12 § 8.8` carries the row,
+`12 § 8.77` the encodings, and `docs/00 § Path`'s E row now says what exists and what the word
+"parallel" still waits on: an arena that is locked or per-thread.
+
+Measured: stage 0 773,120 B (309 functions, 740,718 B of x86-64, 732 strings), fixpoint 993,280 B,
+the `c` route 792,967 B, `thread.exe` 59,392 B, the import table 140 B; `bootstrap/karatn.ps1`
+**185/185**.
 ## v0.97 — the address comes from text
 
 Slot 63 was the last imported call with no caller. The four socket fixtures wrote an address as

@@ -2063,3 +2063,14 @@ fixtures copy `"127.0.0.1"` / `"::1"` into a NUL-terminated `bytes` through `byt
 
 Measured: `bootstrap/karatn.ps1` **182/182**; `net-srv`/`net6-srv` 62,976 B, `net-cli`/`net6-cli`
 61,440 B; compiler unchanged — stage 0 766,976 B, fixpoint 985,600 B from 14,221 lines.
+v0.98 — a second stack. The table gains a sixth descriptor that names `kernel32.dll` again, so
+slots 64 `CreateThread` and 65 `WaitForSingleObject` leave 0–63 where they were; the object base
+moves 120 → 140 by the prefix sum, and gate 10 asserts 140 B of descriptors and 66 hint/name rows.
+`__th0(start, param)` and `__th1(h)` emit the six- and two-argument forms (`sub rsp, 160` with the
+last two arguments at `[rsp+32]` and `[rsp+40]`, `INFINITE` in `rdx`), and `examples/thread.krt`
+proves a second stack by order instead of timing: it reads 0 through a shut gate, opens it, joins,
+and reads 50.
+
+Measured: `bootstrap/karatn.ps1` **185/185**; `thread.exe` 59,392 B; stage 0 773,120 B (309
+functions), fixpoint 993,280 B from 14,345 lines; the `c` route 792,967 B.
+

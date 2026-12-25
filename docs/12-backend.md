@@ -831,6 +831,7 @@ What is left, all refused **by name with a file and a line**, none of them silen
 | `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
 | `{}` on a runtime value (`Color`, `Rect`) | `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet; `karat run` prints `Color { … }` `` | a `krt_show_N_Color` per runtime type, emitted the way `krt_show_S_…` is for a struct a crate declares (`§ 8.50`) — the value is the runtime's `krt_color`, so the rendering has to be the runtime's too (`§ 8.64`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
+| `__th0`/`__th1` — a thread a program starts and joins | `error[E-0001]: cannot infer the type of __th0()`, and `runtime: unknown function __th0` from the evaluator | a thread is a second stack and neither engine has one; the direct backend's half is `§ 8.77`, and what is still missing on both sides is a per-thread arena before a thread that allocates may exist |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
 any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
@@ -4273,6 +4274,83 @@ The conversation is unchanged, which is the point. Both halves still exchange th
 `KARAT` and still print numbers rather than handles; what changed is where the address came from.
 A program can now take a host name from `arg(0)` and hand it to `inet_pton` — the text path exists,
 and it is exercised on both families in the one gate that also runs the conversations.
+### 8.77 A second stack: `CreateThread` in the table, and a gate the fixture shuts
+
+The socket table stopped at slot 63, so rung E had nowhere to put its two calls. Renumbering 0–63
+to make room would have moved every offset a fixture and a section already quotes, and a PE image
+may name the same module twice: the sixth descriptor is `kernel32.dll` again, slots 64 and 65 are
+`CreateThread` and `WaitForSingleObject`, and the five rows above them are not touched. Everything
+that is a prefix sum over the table follows without an edit — the object base moves from 120 to
+140 (`(6 + 1) * 20`), the ILT, hint/name and DLL-name blocks each gain one descriptor's worth of
+entries, and `kernel32.dll` appears twice in the name block, which the loader accepts because two
+descriptors may share a module (`§ 8.61`).
+
+`__ws` takes four values in `rcx`, `rdx`, `r8` and `r9`; `CreateThread` takes six. The fifth and
+sixth go on the stack, so the call is its own shape instead of a slot number in somebody else's:
+
+    sub rsp, 160                 ; 32 B of shadow space, two parked values, two stack arguments
+    <expr>                       ; the start address
+    mov [rsp + 128], rax
+    <expr>                       ; the parameter
+    mov [rsp + 136], rax
+    xor eax, eax
+    mov [rsp + 32], rax          ; dwCreationFlags = 0: it runs now
+    mov [rsp + 40], rax          ; lpThreadId = NULL: the id is not wanted
+    mov r8, [rsp + 128]          ; lpStartAddress
+    mov r9, [rsp + 136]          ; lpParameter
+    xor ecx, ecx                 ; lpThreadAttributes = NULL, the default
+    xor edx, edx                 ; dwStackSize = 0, the default
+    call qword [rip + slot 64]
+    add rsp, 160
+
+`__th1(h)` is the mirror image with `INFINITE` in `rdx`, which is 4294967295:
+
+    sub rsp, 48                  ; 32 B of shadow space and one parked value
+    <expr>
+    mov [rsp + 40], rax          ; the handle
+    mov rcx, [rsp + 40]
+    mov rdx, 4294967295          ; INFINITE: wait until the thread ends
+    call qword [rip + slot 65]
+    add rsp, 48
+
+The start address is `__caddr(f)`, an immediate the loader fixes up when it relocates the image,
+so a program starts a function of its own code without knowing where the image was placed. The
+parameter is one pointer, because `LPTHREAD_START_ROUTINE` takes one; shared state therefore goes
+through a `bytes` object and `set_byte`, and the fixture says why: `__poke` compiles to nothing in
+this build, so a byte the two threads can both see cannot come from it.
+
+**The fixture shuts a gate, and that is what proves a second stack.** `examples/thread.krt` hands
+the worker a `bytes` object and makes it spin on byte 0 until `main` writes a 1 there. `main` reads
+byte 1 *before* opening the gate — it must be 0, because the worker cannot count through a shut
+gate — then opens it, then calls `__th1(h)`, then prints the count, which is 50 because the join is
+the barrier after the gate opened:
+
+    th 0 0 0 50       ; handle not zero, wait answered 0, count before the gate, count after the join
+
+A body called inline instead of on a second thread would spin on the closed gate for ever, so the
+first 0 is not a timing accident a fast machine could turn into a 50: the order comes from the
+gate. The gate 10 line is `th 0 0 0 50`, and those four numbers are the whole claim.
+
+The first version of this fixture counted to 500 in one byte and printed 244. Eight bits hold 256
+and `set_byte` truncates, so the counter wrapped — a byte, not a thread, and worth writing down
+because "the thread stopped at 244" is exactly what a broken join would look like too.
+
+`karat run` has no handle and no `CreateThread`, so it refuses by name rather than pretending, and
+the message is `runtime: unknown function __th0`. The `c` backend refuses too, as it does for every
+builtin it has no lowering for: `error[E-0001]: c backend: cannot infer the type of __th0()`. Both
+the one-engine line `§ 8.8` asks for, and the reason is the one rung D's sockets had: the
+interpreter is a Karat program that evaluates, and a thread is a second stack the evaluator does
+not have.
+
+Measured on this machine: stage 0 773,120 B (309 functions, 740,718 B of x86-64, 732 strings), the
+fixpoint 993,280 B, the `c` route 792,967 B, the import table 140 B with six descriptors and 66
+hint/name entries in slot order, and `thread.exe` 59,392 B.
+
+What this is not yet: the arena still has one cursor, so a thread that allocates and a thread that
+allocates at the same time can still take the same block. Making the cursor per-thread is rung E's
+next item, and until it is done `par_run` and `gpu_run` stay serial loops in `karatn` — the
+twelve-core row in `accel` will not say "parallel" until a gate measures it faster than one core
+(rule 10).
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -3042,3 +3042,45 @@ had measured and a gate that had been silently unable to finish.
   a fixture's source into `bootstrap/karatn.ps1` died at parse time — the inner `@'` closed the
   outer one — so the probe is now an array of single-quoted lines joined with a newline, which is
   the form that survives both quote characters. `kept`.
+## Pass 122 — v0.98, a second stack
+
+- **R122-01 — a table that stops at 63 does not have to be renumbered.** The next two calls could
+  have been numbers 64 and 65 in a sixth row *by shifting every row up*, which is what the first
+  sketch did; instead the sixth descriptor names `kernel32.dll` a second time, which a PE image
+  allows, and slots 0–63 keep the numbers four fixtures, five sections and one gate already quote.
+  The cost is that `kernel32.dll` appears twice in the name block; the benefit is that no offset
+  anywhere moved except the ones a prefix sum computes. `kept`.
+- **R122-02 — a shape is the ABI, not a slot number.** `CreateThread` wants six values and `__ws`
+  carries four, so the honest move was a second builtin with its own frame (`sub rsp, 160`, two
+  parked values, two stack arguments) rather than a slot that quietly reads the wrong registers.
+  Two builtins that each name one entry of the table is the pattern `__ws` already set. `kept`.
+- **R122-03 — the proof of a second stack is an order, not a timing.** The first design printed a
+  counter and trusted that a fast machine would show a smaller number before the join; that is a
+  race and a gate would have flaked. The fixture now shuts a gate: the worker cannot count until
+  `main` opens byte 0, `main` reads byte 1 before opening it and must see 0, then joins and must see
+  50. An inline body would have spun for ever, so `th 0 0 0 50` is order. `kept`.
+- **R122-04 — 244 was a byte wrapping, and it looks exactly like a broken join.** The first version
+  counted to 500 in one `set_byte` cell and printed 244: 500 mod 256, because eight bits hold 256
+  and `set_byte` truncates. That number was read as "the thread stopped early" for a minute — the
+  cost of a counter that does not fit its cell is a wrong diagnosis, so the fixture counts to 50
+  and the arithmetic is written down in `12 § 8.77`. `kept`.
+- **R122-05 — `x_mov` is register←register, and zeroing is `x_xor32`.** The emitter has no
+  immediate form of `x_mov`; writing `x_mov(S, C, R_AX, 0)` moves `rax` into `rax`, which compiles
+  and is a no-op. `xor eax, eax` is `x_xor32(S, C, d, d)` with the same register twice, and the
+  `mov [rsp + d], rax` / `mov r8, [rsp + d]` encodings were copied byte for byte from `__ws` rather
+  than derived from the modrm rule — the third time that block has paid for itself. `kept`.
+- **R122-06 — a 12-minute gate cannot run inside one tool call, and the detached launch needed a
+  second try.** `Start-Process pwsh … -RedirectStandardOutput` returned an approval timeout once and
+  started on the retry; the gate itself then wrote its log the whole way. The rule that survives:
+  launch detached, poll with a read-only `[IO.File]::Open(..., Read, ReadWrite)` handle, and do not
+  touch `main.krt` or the gate while it runs. `kept`.
+- **R122-07 — one CJK character in a comment, caught before the build.** While typing the `__th1`
+  block by hand a stray character landed at the start of a comment line; the repository is English
+  only and every file is checked for non-ASCII after a write, so it was one `Edit` away from a parse
+  error rather than a version. The check is now part of the routine, not a step taken after a
+  failure. `kept`.
+- **R122-08 — the ASCII scan found a character from v0.88, not from this version.** One doc comment
+  in `main.krt` carried a mojibake byte where `§` belonged since `55d53eca` — a mojibake three versions
+  older than this one — and the scan of the files this version touched surfaced it. It is a comment,
+  so no image byte moves; it is fixed here because "the repository is English only" is a rule about
+  every file rather than about the files a version happens to open. `kept`.

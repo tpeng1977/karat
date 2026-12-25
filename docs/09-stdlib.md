@@ -161,3 +161,13 @@ path (`/health` 200, `/echo` 201, else 404), a response built as text and sent i
 `http-cli.krt` printing the status it parsed off the wire (`12 § 8.75`). The four builtins above
 are still the shape `net` should have in *both* engines; what exists today is the compiled half of
 the capability and the protocol half in the interpreter, and neither is described as the other.
+
+A thread is the same shape one rung up: `__th0(start, param)` is `CreateThread` and `__th1(h)` is
+`WaitForSingleObject`, both emitted rather than called through a library, with `__caddr(f)` as the
+start address so a program can name a function of its own code (`12 § 8.77`). `bootstrap/karatn/
+examples/thread.krt` is the fixture: a worker, a gate it spins on until `main` opens it, and a join
+that turns the gate into an order. There is no `thread::spawn` in the standard library yet, and the
+reason is stated where the fixture is: the arena has one cursor, so a thread that allocates is a race
+until the allocator is locked or per-thread. A library that wrapped the two builtins today would be
+selling a spawn that can corrupt the heap, which is the kind of claim this repository does not make.
+
