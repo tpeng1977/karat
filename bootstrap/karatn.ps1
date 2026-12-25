@@ -231,9 +231,13 @@ $expected = @{
     # through a struct answer, an associated call as the receiver, a `}` inside a string field that
     # must not end the literal scan, and a field read at the end of the chain (`12 § 8.66`).
     'literal-receiver' = "3`n10`n26`n10`n2`n9`n"
+    # `a.clear()`: the length word back to zero with the capacity kept, so the same buffer takes
+    # the next pass — on a number array and on a `[str]`, twice in a row on an empty one, and a
+    # `join` after the clear that must see nothing (`12 § 8.69`).
+    'clear'   = "len 3 first 11`nlen 0 after clear`nlen 2 first 7 last 8`nlen 0 cleared twice`n2 alice|bob`nnames 0`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

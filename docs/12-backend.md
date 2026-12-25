@@ -3895,7 +3895,7 @@ the drawing: `docs/00 § Open` stays open, with layer 1 done and layer 2's first
 `§ 8.67` ended by naming layer 1 as done and saying the *drawing* — a `BITMAPINFOHEADER`, the
 `Canvas` methods, the closure in `App::on_draw`, and a window procedure — was the whole of layer 2
 onward. This version closes all five layers: `bootstrap/karatn` compiles `examples/gui-demo/src/
-main.krt` (69,120 bytes of image, no C anywhere) and the image it writes draws the same 780×500 frame the
+main.krt` (69,632 bytes of image, no C anywhere) and the image it writes draws the same 780×500 frame the
 evaluator draws, byte for byte, and opens a real window of its own when there is no `--shot`.
 
 The shape of the answer is one sentence: **the prelude is Karat source, and `karatn` compiles it
@@ -4014,14 +4014,14 @@ one byte at three or four places per character, so a 500 KB source was three mil
 frees, so one `(pointer, length)` pair cached in a static is a *true* answer for every string:
 `if (s != last) { last = s; lastlen = strlen(s); }`, then the same bounds test as before, the same
 `0` outside the buffer, the same byte inside. Compiling `bootstrap/karatn/src/main.krt` went from
-*over five minutes, no image* to **48.3 s, 969,728 bytes** — and those bytes are the image `karatn`
+*over five minutes, no image* to **48.3 s, 969,728 bytes** in v0.88 (972,288 B since `clear`, v0.90) — and those bytes are the image `karatn`
 itself writes (SHA-256 `EF0A5AD033EFA3AC…`), so the C route and the direct backend now produce one
 compiler byte for byte through three paths: native stage 0, the fixpoint, and one `cc`.
 
-**Measured.** `karat native bootstrap/karatn` writes a 756,224-byte image (308 functions, 724,440
-bytes of x86-64, 713 strings); that image writes itself as 970,752 bytes and the next generation
-writes the same 970,752; `karat build bootstrap/karatn` links a 780,462-byte `karatn.exe` whose
-image is those same 970,752 bytes — stage 0 is up from 686,080 B in v0.87 because of the
+**Measured.** `karat native bootstrap/karatn` writes a 757,760-byte image (308 functions, 725,699
+bytes of x86-64, 714 strings); that image writes itself as 972,288 bytes and the next generation
+writes the same 972,288; `karat build bootstrap/karatn` links a 781,486-byte `karatn.exe` whose
+image is those same 972,288 bytes — stage 0 is up from 686,080 B in v0.87 because of the
 779-line prelude, `__caddr`, `__pokeq`, `FIX_ABSL`, `FIX_GCON` and the global constant block.
 `karatn` compiles `examples/gui-demo` to a 69,632-byte `gui.exe`,
 and `--shot 8` renders 8 frames of 1,170,653 bytes each, identical to `karat run --shot 8`'s — the
@@ -4048,6 +4048,31 @@ backend still refuses `ui` by name (`§ 8.8`) and `karatc` with it — that is a
 `docs/00 § Open`, not a line in this section, because the C route has to lower the same prelude
 before it can draw, and the prelude is Karat, which `karatc` cannot read (`§ 8.27`).
 
+### 8.69 `a.clear()` — the length word, and the buffer that stays
+
+An array object is `[capacity][length][elements]` and the pointer a program holds is the *length*
+word (`8.42`), so the two ends of a collection are one instruction and one runtime call apart:
+`push` may double the buffer, `clear` may not need to. The lowering is seven bytes —
+`mov qword ptr [rcx], 0` (`48 C7 01 00 00 00 00`) after the receiver is loaded into `rcx` — and the
+capacity word at `[rcx-8]` is untouched, which is the whole point: a program that fills one buffer
+per frame, or per request, allocates once and then never again. The element bytes below the old
+length are left as they were; no reader below the new length can reach them, and zeroing them
+would cost a pass over a buffer about to be overwritten.
+
+`karat run` answers unit from `clear`, and so does this compiler — `mov eax, 0` — because
+`a.clear();` is a statement and the value is discarded. `examples/clear.krt` is the fixture: three
+numbers pushed and read, cleared, two more pushed into the *same* buffer and read back through
+`a[0]` and `a[1]`, a double clear on an empty array, then a `[str]` cleared and `join`ed after —
+six lines of output, identical from stages 0, 1 and 2 and checked against the expectation written
+from the spec before the image existed (`bootstrap/karatn.ps1`, `12 § 8.11`).
+
+**What is not here is `pop`.** The evaluator answers `unit` for a `pop` on an empty array
+(`interp.rs`), and an image has no unit kind: the honest lowerings are "0", "an empty string",
+and "a trap", and each of the three is a different language. A `pop` that answers 0 would make
+`let x = a.pop(); println!("{}", x)` print `0` where `karat run` prints nothing, which is the
+one thing this repository does not do; so the method stays refused by name (`check 64`) and the
+decision — which of the three an empty `pop` is — is rung A of `00 § Path to applications and an
+OS`.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -2892,3 +2892,26 @@ had measured and a gate that had been silently unable to finish.
 - **R113-04 — `bootstrap/karatn.ps1` reported 168 checks when there were 169.** The gate counts
   what it prints; the new stay-open check is one more, and the canonical row and both `measured:`
   lines in `00 § Canonical numbers` move with it. `fixed`.
+
+## Pass 114 — v0.90, a collection you can empty, and a path to an OS (2026-12-25)
+
+- **R114-01 — every collection could grow and none could be emptied.** `push` doubles a buffer;
+  nothing returned it. `clear` is the length word and nothing else, which is exactly right for
+  `[capacity][length][elements]`: no pointer moves, no copy, no free (there is no free). `12 § 8.69`
+  and a fixture that reads back through the same buffer after the clear, so a lowering that
+  allocated a fresh one would fail the gate rather than pass it. `fixed`.
+- **R114-02 — `pop` is a language question, not an opcode.** The evaluator answers unit for an
+  empty `pop`; an image has no unit kind. Lowering it as 0, as an empty string, or as a trap are
+  three different languages, and the repository's rule is to state the decision before taking it.
+  Refused by name (`check 64`), named in `12 § 8.69`, and listed as rung A of the new roadmap.
+  `kept`, with a decision required.
+- **R114-03 — "any application and an OS" was an ambition, not a document.** It is now
+  `00 § Path to applications and an OS`: six rungs, each with today's measured state and the exit
+  criterion that would move it, ordered by what buys application capability first and saying
+  plainly that an OS wants the last rung — zero imports — which nothing in the repository does.
+  A reader can now ask "which rung is this version moving?" instead of "how far along is it?".
+  `fixed`.
+- **R114-04 — the numbers a gate prints and the numbers a document claims drifted again.** Every
+  size in `00 § Canonical numbers`, `12 § 8.68`'s Measured paragraph and this file moved with one
+  build of one source: 757,760 B stage 0, 972,288 B fixpoint, 781,486 B C route, 172/172 checks.
+  `fixed`.

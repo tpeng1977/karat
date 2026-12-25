@@ -1960,3 +1960,28 @@ exiting 0 with an empty stderr, and a window that is **still open after 3 s** wh
 named. `bootstrap/ladder.ps1` **7/7**: 421,699 B `karatc` → **494,502 B** of C for `karatn` → one
 `cc -O2` → 523,317 B → a 970,752 B image → the same 970,752 B from the compiler that image is →
 `karatc` as machine code at 339,456 B → the same 494,502 B of C out of it.
+
+## Baseline, re-measured 2026-12-25, after a collection learned to empty itself
+
+`a.clear()` is the length word of `[capacity][length][elements]` and nothing else: the capacity at
+`[ptr-8]` stays, so a program that fills one array per frame or per request allocates once
+(`12 § 8.69`). `examples/clear.krt` reads back through the *same* buffer after the clear — a
+lowering that allocated would fail the gate. `pop` stays refused by name on purpose: the evaluator
+answers unit for an empty `pop` and an image has no unit kind (`12 § 8.69`, `00 § Path to
+applications and an OS` rung A), and that roadmap is now a section of `docs/00`: six rungs —
+collections, text, files, sockets, threads, freestanding — with today's measured state and the
+exit criterion for each.
+
+`check` exits 0 over **20 crates / 22 files**; `diff` **69 files / 159,281 tokens / 0**; `shape`
+**1,103 items / 1 skipped form / 0**; `census` **708 functions / 15,098 statements / 0**;
+`tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures; `tests/native.ps1` 26/26 over
+328,704 B; `tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0; `tests/bench.ps1` inside
+every ceiling; `bootstrap/subset.ps1` 9/9 + 3 refused; `bootstrap/gui.ps1` 21/21;
+`bootstrap/selfhost.ps1` the C fixpoint at 158,912 B and 4/4; `bootstrap/karatn.ps1` **172/172** —
+stage 0 **757,760 B** (308 fn, 725,699 B of x86-64, 714 strings), the fixpoint **972,288 B**
+identical from the pipe, an argument, the compiler's own write and the C route (**781,486 B** of
+exe), 38 listed fixtures from stages 0, 1 and 2 (the newest is `clear`), `gui-demo` 69,632 B and
+eight `--shot` frames byte-identical to `karat run`'s, a window that stays open with no
+`--frames`; `bootstrap/ladder.ps1` **7/7**: 421,699 B `karatc` → **495,216 B** of C for `karatn` →
+one `cc -O2` → 523,829 B → a 972,288 B image → the same 972,288 B from the compiler that image is
+→ `karatc` as machine code at 339,456 B → the same 495,216 B of C out of it.

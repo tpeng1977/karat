@@ -1,3 +1,30 @@
+## v0.90 — a collection you can empty, and a path that says where an OS is
+
+`a.push(v)` had a buffer that could double; nothing could take it back. `a.clear()` is one
+instruction — `mov qword ptr [rcx], 0`, the length word of `[capacity][length][elements]` — and
+the capacity word at `[rcx-8]` is left alone, so a program that fills one array per frame or per
+request allocates once and never again. `examples/clear.krt` is the fixture: three numbers pushed,
+read, cleared, two more into the *same* buffer, a double clear, then a `[str]` cleared and read
+after; six lines, identical from stages 0, 1 and 2, against an expectation written from the spec
+before the image existed (`12 § 8.69`). Gate 10 reads **172/172**.
+
+`pop` is deliberately *not* in this version, and the reason is a language question rather than a
+missing opcode: `karat run` answers unit for a `pop` on an empty array, an image has no unit kind,
+and a `pop` that answered 0 would print `0` where the evaluator prints nothing. That decision is
+rung A of the new `00 § Path to applications and an OS`, which is the other half of this version:
+six rungs — collections, text, files, sockets, threads, freestanding — each with what exists
+today (measured) and the exit criterion that would move it. It says out loud what the ambition
+costs: "any application and an OS" is M3, M6, M7 and M10 of `00 § Milestones`, about 46 of its
+116 weeks, and the two rungs that matter most are sockets (a program that cannot open one cannot
+be a service) and a target with **zero imports** (nothing `karatn` writes today is free of
+`kernel32`).
+
+Measured: stage 0 **757,760 B** (308 fn, 725,699 B of x86-64, 714 strings), the fixpoint
+**972,288 B** byte for byte from the pipe, from an argument, from the compiler's own write and
+from the C route (**781,486 B** of exe); `check` 20 crates / 22 files, `diff` 69 files / 159,281
+tokens, `shape` 69 files / 1,103 items, `census` 708 functions / 15,098 statements, `native`
+26/26, `proofs` 113 comparisons, `ladder` 7/7 (495,216 B of C for `karatn`, `karatc` as machine
+code 339,456 B), `subset` 9/9 + 3 refused, `gui` 21/21, `karatn` 172/172.
 ## v0.89 — a window that stays
 
 `§ 8.68` closed with a compiled `gui-demo` that opened a window, drew two frames and exited 0. A

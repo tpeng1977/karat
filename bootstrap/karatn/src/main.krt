@@ -7265,6 +7265,27 @@ fn rt_method(src: str, S: [i64], C: [i64], slot: i64, q: i64) -> bool {
             mov_imm(S, C, 0);            // `push` answers unit, as it does in both full engines
             return true;
         }
+        // `a.clear()`: the length word goes to zero and the capacity stays, because an array here
+        // never shrinks and the buffer is already paid for — so a program that reuses one array
+        // for a second pass allocates nothing (`12 § 8.69`). The element bytes are left alone:
+        // they are past the length, and no reader below it can see them.
+        if name_is(src, a, b, "clear") && byte_at(src, g) == 40 {
+            let e = skipws(src, g + 1);
+            if byte_at(src, e) != 41 {
+                return false;
+            }
+            S[S_POS] = e + 1;
+            mov_load_r(S, C, R_CX, slot_of(S, slot));
+            tb(S, C, 72);
+            tb(S, C, 199);
+            tb(S, C, 1);
+            tb(S, C, 0);
+            tb(S, C, 0);
+            tb(S, C, 0);
+            tb(S, C, 0);                 // mov qword ptr [rcx], 0 — the length
+            mov_imm(S, C, 0);            // and the answer is unit
+            return true;
+        }
     }
     return rt_method_kind(src, S, C, S[S_SFLAG + slot], q);
 }

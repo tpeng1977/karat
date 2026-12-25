@@ -1,0 +1,24 @@
+// `a.clear()`: the length word goes back to 0 and the capacity stays, so a buffer a program has
+// finished with can be filled again without a second allocation (`12 § 8.69`).
+fn main() {
+    let mut a = [];
+    a.push(11);
+    a.push(22);
+    a.push(33);
+    println!("len {} first {}", a.len(), a[0]);
+    a.clear();
+    println!("len {} after clear", a.len());
+    a.push(7);
+    a.push(8);
+    println!("len {} first {} last {}", a.len(), a[0], a[1]);
+    a.clear();
+    a.clear();
+    println!("len {} cleared twice", a.len());
+
+    let mut names = [];
+    names.push("alice");
+    names.push("bob");
+    println!("{} {}", names.len(), names.join("|"));
+    names.clear();
+    println!("names {}", names.len());
+}
