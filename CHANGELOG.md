@@ -1,3 +1,48 @@
+## v0.86 — a value with no slot can be a receiver
+
+`§ 8.65` ended by writing down what its own probe found: `Body { n: 4 }.twice()` was `check 63` in
+`karatn`, while `karat run` and `karat build` both printed `8`. The sentence said what it would take
+— the call has to take the block the literal just built — and that part was already true. The block
+is in `rax`, which is where a method reads its receiver. What the literal did not have was a *kind*
+for the `.` to be answered with.
+
+`expr_prim` reads a primary and loops on `.`, asking `rt_method_kind` what the receiver is. A
+literal has no slot, so nothing said. It says now: `expr_struct_new` ends with `S[S_MK] =
+KIND_STRUCT + sd`, `expr_assoc` ends with `S[S_MK] = fn_ret_kind(S, lbl)` — so `Body::new(5).twice()`
+is the same shape — and the loop has a branch that hands a struct kind to `expr_member`, the walker
+a bound local already used.
+
+The same shape has a second face, in the binding. `let b = Body { n: 4 }.twice();` asked
+`expr_struct_kind` what `b` holds, and that function answered `KIND_STRUCT + sd` at the literal and
+stopped reading: `b` was a struct, `{}` walked `8` as a block address, and the image died where the
+interpreter printed `8`. The repair is `chain_kind`, which walks `.field` and `.method(..)` hops from
+a struct id and answers what the chain ends on. The literal branch steps over its `}` first,
+counting nested literals and skipping string bodies, so `S { name: "}", k: 2 }.k` is not cut at the
+quote; the associated-call branch steps over its argument list, then walks the same helper.
+
+One write was tried and removed: `S[S_MK]` set at both ends of `expr_member`. `S[S_MK]` is a single
+scratch word, so a field read *inside an argument* — `len(p.v).to_string()` in `strmeth` — wrote the
+argument's kind into the receiver's slot, and two fixtures printed the wrong bytes until the write
+was taken out rather than guarded.
+
+What is still refused, by number: a method that answers a number, followed by `.to_string()`, in a
+chain that started at a literal — `P { x: 4 }.sum().to_string()` is `check 55` where the interpreter
+prints `4`. `rt_is_str` stops its scan at a `{`, so a literal receiver cannot be known to end on
+text, and a printer that guessed would write the string's address instead of its bytes.
+
+`bootstrap/karatn/examples/literal-receiver.krt` is the thirty-seventh fixture — 13,312 B of image,
+15 B of output, `3`, `10`, `26`, `10`, `2`, `9` — with a `}` inside a string field on purpose.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **166/166**; stage 0 **684,544 B** (304
+fn, 678,558 B of x86-64, 166 strings); the fixpoint **822,272 B**, identical from the pipe, from an
+argument, from the compiler's own file write and from the C route (**710,697 B**). `check` 20
+crates, 22 files, 634 fn, 380 goals; `run` 6/6; `agree` 19 checks, 0 failures; `diff` 68 files /
+151,475 tokens; `shape` 1,092 items, 1 skip; `census` 703 functions / 13,971 statements; `selfhost`
+417,507 B `karatc` → 158,912 B of C → 4/4, FNV `1DC04031E6BEE7B9`; `ladder` 7/7 — 417,507 B `karatc`
+→ 431,732 B of C → one `cc -O2` → 457,638 B → an 822,272 B image → the same 822,272 B from the
+compiler that image is → `karatc` as machine code at 292,864 B → the same 431,732 B of C out of it;
+`native` 26/26, 328,704 B; `proofs` 11 crates, 113 comparisons, 0 failures; `bench` both engines
+agree; `subset` 9/9 and 3 refused by name; `gui` 21/21.
 ## v0.85 — a `const` inside an `impl` holding a number is a value
 
 v0.84 made `Type::NAME` a value in all three engines and, one paragraph later, wrote down what it

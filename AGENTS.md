@@ -1826,27 +1826,25 @@ strings), the fixpoint **811,520 B** identical from the pipe, an argument, the c
 **454,963 B** after one `cc -O2`, the 811,520 B image from stages 3 and 4, `karatc` as machine code at
 292,864 B, and stage 0b at 240,640 B of machine code writing the same 423,169 B of C.
 
-## Baseline, re-measured 2026-12-25, after a numeric `const` inside an `impl` became a value
+## Baseline, re-measured 2026-12-25, after a value with no slot became a receiver
 
-v0.84 wrote down what it still refused: a constant inside an `impl` whose value is a number or a
-string is `check 94` in `karatn`. Half of that row is empty. The obstruction was never the value —
-`S_CONST`, `S_TCONST` and `S_FCONST` are keyed by the packed name alone, so two `impl`s declaring
-`SIDES` had one row between them and `const_find` answered the first match. `S_CONST` entries are
-three words now (packed name, value, owner), `const_find` takes the owner and compares it,
-`expr_prim` passes `0` for a crate-level read, and `assoc_const` falls through to a new
-`assoc_number` that emits `mov_imm` at the read instead of loading a slot. Rows widened from 2 to 3
-and the table's span did not move: 1,024 words, 341 entries, a capacity now written in
-`12 § 8.65`. The single guard in `parse_const` became two — a quote or a sign at the top, the float
-refusal inside its own branch — because one guard would have let `1.5` fall through as a
-crate-level float with the wrong owner.
+`§ 8.65` recorded the gap its probe found and `§ 8.66` closed it: `Body { n: 4 }.twice()` is `8` in
+`karat run`, in `karat build` and now in an image. A literal's block is already in `rax`, so what
+was missing was a kind, and the primary says it — `expr_struct_new` and `expr_assoc` end with
+`S[S_MK] = KIND_STRUCT + sd` / `fn_ret_kind`, and the postfix loop hands a struct kind to
+`expr_member`. The other face is the binding: `expr_struct_kind` read the literal and stopped,
+which made `let b = Body { n: 4 }.twice()` a struct and `{}` walk `8` as a block address; `chain_kind`
+now walks `.field`/`.method(..)` hops and answers what the chain ends on, skipping string bodies
+while it steps over a literal's `}`. `S[S_MK]` is not written inside `expr_member`: one scratch word
+shared with argument parsing made `len(p.v).to_string()` announce the argument's kind as the
+receiver's, and two fixtures failed until the write was removed.
 
-What is still `check 94` is the other half, one missing word short of the number case twice over: a
-`str` needs `S_SFLAG` set at the fold before `{}` can print it, and an `f64` needs `S_FCONST` to
-carry an owner. A gap the probe hit is recorded and not fixed: `Body { n: 4 }.twice()` is `check
-63` in `karatn` while `run` and `build` accept it (Pass 109, `kept`).
+Still refused by number: a number-answering method followed by `.to_string()` in a chain that
+starts at a literal (`check 55`), because `rt_is_str` stops at a `{` and a printer that guessed
+would write the string's address.
 
-Four engines, one table: `check` 0 over **20 crates / 22 files**, 633 functions, 376 goals;
-`diff`/`shape`/`census` **67 files / 150,456 tokens / 1,087 items / 698 functions / 13,868
+Four engines, one table: `check` 0 over **20 crates / 22 files**, 634 functions, 380 goals;
+`diff`/`shape`/`census` **68 files / 151,475 tokens / 1,092 items / 703 functions / 13,971
 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures;
 `tests/native.ps1` 26/26 over 328,704 B of image; `tests/proofs.ps1` 11 crates / 113 comparisons /
 0 failures; `tests/bench.ps1` both engines agree inside every ceiling; `bootstrap/selfhost.ps1`
@@ -1854,11 +1852,11 @@ the C fixpoint at **158,912 B** (`stage2.c == stage1.c`, FNV-1a `1DC04031E6BEE7B
 `bootstrap/subset.ps1` 9/9 by `karatc` and identical to `karat run`, 3 refused by name;
 `bootstrap/gui.ps1` 21/21 (3/3 frames, 1,170,653 B of PNG, 379,621 B of P3).
 
-`bootstrap/karatn.ps1` **163/163** — the new fixture is `examples/impl-number.krt`, 12,288 B of
-image and 11 B of output, and two `impl`s carry the same constant name on purpose — with stage 0 at
-**679,424 B** (303 fn, 673,478 B of x86-64, 166 strings) and the fixpoint at **816,640 B**,
-identical from the pipe, from an argument, from the compiler's own file write and from the C route
-(**709,111 B**). `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc` → **426,612 B** of C → one
-`cc -O2` → 456,557 B → an 816,640 B image → the same 816,640 B from the compiler that image is →
-`karatc` as machine code at 292,864 B → the same 426,612 B of C out of it; the rung before the
-`cc`, `karat native bootstrap/karatc`, is still 240,640 B and writes that same C.
+`bootstrap/karatn.ps1` **166/166** — the new fixture is `examples/literal-receiver.krt`, 13,312 B of
+image and 15 B of output, with a `}` inside a string field on purpose — with stage 0 at **684,544 B**
+(304 fn, 678,558 B of x86-64, 166 strings) and the fixpoint at **822,272 B**, identical from the
+pipe, from an argument, from the compiler's own file write and from the C route (**710,697 B**).
+`bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc` → **431,732 B** of C → one `cc -O2` → 457,638 B
+→ an 822,272 B image → the same 822,272 B from the compiler that image is → `karatc` as machine
+code at 292,864 B → the same 431,732 B of C out of it; the rung before the `cc`, `karat native
+bootstrap/karatc`, is still 240,640 B and writes that same C.
