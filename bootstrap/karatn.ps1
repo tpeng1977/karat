@@ -1204,6 +1204,58 @@ if ($env:SESSIONNAME) {
 } else {
     Say $true 'gui-demo without --shot: skipped (no desktop session)'
 }
-Remove-Item -Recurse -Force $work
+# ---- 21. A bare image: no import table, and its status is its answer (v0.91, 12 § 8.70) --------
+#    `--bare` writes an image that names no DLL at all. "No imports" is a byte question — the
+#    import directory's RVA and size are zero and none of the four DLL names appears anywhere in
+#    the file — and "the answer" is a process question: `main`'s value is the status the process
+#    exits with, which is the only channel an image with no imports has.
+$bareSrc = Join-Path $root 'bootstrap\karatn\examples\bare.krt'
+$bareExe = Join-Path $work 'bare.exe'
+$bareErr = Join-Path $work 'bare.err'
+$bp = Start-Process $s2 -ArgumentList ('--bare "' + $bareSrc + '" "' + $bareExe + '"') -RedirectStandardOutput (Join-Path $work 'bare.out') -RedirectStandardError $bareErr -PassThru -NoNewWindow
+#    A poll, not `WaitForExit($ms)`: that call answers `false` when the process has already exited
+#    before it looks, and this compiler finishes a two-function program in milliseconds (measured:
+#    `WaitForExit(30000)` false, `HasExited` true, status 0 on the next line).
+$deadline = (Get-Date).AddSeconds(120)
+while (-not $bp.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+if (-not $bp.HasExited) { $bp.Kill(); throw 'bare: the compiler did not finish in 120 s' }
+$bb = Read-Bytes $bareExe
+$brace = [Text.Encoding]::ASCII.GetString($bb)
+$impRva = [BitConverter]::ToUInt32($bb, 208)
+$impSize = [BitConverter]::ToUInt32($bb, 212)
+$dllNames = 0
+foreach ($nm in @('KERNEL32.dll', 'user32.dll', 'gdi32.dll', 'ucrtbase.dll')) {
+    if ($brace.Contains($nm)) { $dllNames += 1 }
+}
+Say ($bp.ExitCode -eq 0 -and $impRva -eq 0 -and $impSize -eq 0 -and $dllNames -eq 0) ('a bare image names no import directory and no DLL: import RVA ' + $impRva + ', size ' + $impSize + ', ' + (Get-Item $bareExe).Length + ' B')
+#    And it runs. `main` returns 1 + 2 + … + 99, and 4950 is the status the process ends with.
+#    It ends there by syscall and not by returning: measured on this machine, an image that only
+#    returned stayed alive with four threads waiting, because Windows ends a process when its
+#    *last* thread exits and the host had injected threads of its own.
+$brun = Start-Process $bareExe -RedirectStandardOutput (Join-Path $work 'bare-run.out') -RedirectStandardError (Join-Path $work 'bare-run.err') -PassThru -NoNewWindow
+$bcode = -1
+$bdead = (Get-Date).AddSeconds(30)
+while (-not $brun.HasExited -and (Get-Date) -lt $bdead) { Start-Sleep -Milliseconds 50 }
+if ($brun.HasExited) { $bcode = $brun.ExitCode } else { $brun.Kill() }
+Say ($bcode -eq 4950) ("a bare image runs and exits with main's value: status $bcode (1 + 2 + … + 99 = 4950)")
+#    A bare image that prints is refused by name, before an image is written: a call site into an
+#    import directory that is not there would be a crash and not a program.
+$barep = Join-Path $work 'barep.krt'
+[IO.File]::WriteAllText($barep, "fn main() {`n    println!(`"hi`");`n}`n", (New-Object Text.UTF8Encoding($false)))
+$berr = Join-Path $work 'barep.err'
+$bx = Start-Process $s2 -ArgumentList ('--bare "' + $barep + '" "' + (Join-Path $work 'barep.exe') + '"') -RedirectStandardOutput (Join-Path $work 'barep.out') -RedirectStandardError $berr -PassThru -NoNewWindow
+$bxdead = (Get-Date).AddSeconds(60)
+while (-not $bx.HasExited -and (Get-Date) -lt $bxdead) { Start-Sleep -Milliseconds 50 }
+if (-not $bx.HasExited) { $bx.Kill() }
+$bxmsg = (Get-Content $berr -Raw).Trim()
+Say ($bx.ExitCode -eq 65 -and $bxmsg.Contains('WriteFile')) ('a bare print is refused by name: exit ' + $bx.ExitCode + ', "' + $bxmsg + '"')
+
+#    Defender, a scanner and a just-ended process can each hold one of the files in `$work` for a
+#    moment; a gate that turns green and then throws on `Remove-Item` is a gate that fails for a
+#    reason that is not a claim.
+$tries = 0
+while ($tries -lt 20) {
+    try { Remove-Item -Recurse -Force $work -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500; $tries += 1 }
+}
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

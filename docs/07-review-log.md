@@ -2915,3 +2915,27 @@ had measured and a gate that had been silently unable to finish.
   size in `00 § Canonical numbers`, `12 § 8.68`'s Measured paragraph and this file moved with one
   build of one source: 757,760 B stage 0, 972,288 B fixpoint, 781,486 B C route, 172/172 checks.
   `fixed`.
+
+## Pass 115 — v0.91, a bare image
+
+- **R115-01 — an image could not end by returning.** The first bare epilogue was `leave; ret`, on
+  the reasoning that the loader calls the entry point as a thread and a returning thread ends the
+  process. Measured on this box it does not: the process stayed alive after the return with four
+  threads waiting, so "return from entry" is a rule about the loader, not about the process, and
+  any host that injects a DLL breaks it. The epilogue is now `NtTerminateProcess(0, status)`
+  (`0x2C`), and the status is `main`'s value. `fixed`.
+- **R115-02 — the refusal had to come before a print, not after.** A bare image that names
+  `WriteFile` through `println!` would have written a call site into an import directory that is
+  not there: a crash with no sentence. `stmt_print` now stops compilation with the reason and
+  exit 65, and `emit_runtime` returns before its first routine, so no fixup is ever registered for
+  a slot the image does not carry. `fixed`.
+- **R115-03 — the prelude was leaking imports into every program.** `ui_prelude()` is Karat source
+  and its PNG helper prints one line with `WriteFile`; prepending it to a bare program made every
+  bare program the refused kind. A bare image now takes no prelude and no `ui_rewrite`, so `Canvas`
+  fails on "no such struct" — which is what a program with no window should be told. `fixed`.
+- **R115-04 — two gate harness bugs, both mine.** `WaitForExit($ms)` answers `false` when the
+  process already exited before it looks, and this compiler finishes a two-function program in
+  milliseconds: the first bare check reported status -1 on a process that had exited 4950. Both
+  process checks now poll `HasExited`. And `Remove-Item` on the gate's work directory threw because
+  a just-ended image still held a redirected handle; cleanup now retries twenty times instead of
+  turning a green run into a red one. `fixed`.

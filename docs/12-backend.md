@@ -4073,6 +4073,50 @@ and "a trap", and each of the three is a different language. A `pop` that answer
 one thing this repository does not do; so the method stays refused by name (`check 64`) and the
 decision — which of the three an empty `pop` is — is rung A of `00 § Path to applications and an
 OS`.
+
+### 8.70 `--bare` — an image that asks the loader for nothing
+
+Every image this compiler wrote before v0.91 asked for something: `VirtualAlloc` for the arena,
+`WriteFile` for a print, `RegisterClassExW` for a window, `sin`/`cos` for a curve. `--bare` writes
+the other kind. The import directory is an RVA of zero and a size of zero, the descriptor trim,
+both ILT runs, the hint/name block and the four DLL names are absent, `.rdata` begins at the first
+string object because there is nothing before it — `obj_base`, `ilt_bytes`, `hn_bytes` and
+`dll_names_bytes` answer 0 when the flag is set, and the three fill loops in `build` are skipped
+rather than made to write past the end of a block that is no longer there.
+
+**What it refuses, by name.** A bare program may not print: `println!` stops compilation with
+`karatn: bare: a print needs \`WriteFile\`, and a bare image has no import table` and exit 65, which
+is the honest answer — a call site into an import directory that is not there is a crash, not a
+program. The window prelude is not prepended either, because it is Karat source whose bodies end
+in `CreateDIBSection`, `RegisterClassExW` and `WriteFile`; a bare program that names `Canvas`
+therefore fails on "no such struct" instead of on a dead call. And the runtime is not emitted: each
+of its thirty-eight routines ends in an import, so `emit_runtime` returns before the first of them
+(`LBL_FIRST` then numbers from an empty label table, which is what keeps the two stages byte
+identical).
+
+**How it ends, and why not by returning.** Measured on this box: an image whose `main` was
+`return 7;` and whose epilogue was `leave; ret` outlived its return, with four threads waiting.
+Windows ends a process when its *last* thread exits, and a host that injects a DLL — an antivirus
+hook, a debugger, the sandbox this gate runs under — leaves threads of its own behind, so "return
+from the entry point" is a rule about the loader and not about the process. The exit that needs no
+import is the one the import would have ended in:
+
+    0 ; NtTerminateProcess(0, status)      0x2C on x86-64, 0 = the calling process
+
+so the bare epilogue is nine instructions — `xor ecx,ecx` for the handle, `mov rdx,rax` for the
+status `main` computed, `mov r10,rcx`, `mov eax,44`, `syscall` — followed by the two bytes that are
+now unreachable, `leave; ret`, kept so that a kernel which does not know this number traps inside
+the image instead of falling into the next function.
+
+**Measured.** `examples/bare.krt` is `1 + 2 + … + 99` through a call and a loop; compiled with
+`--bare` it is 5,632 B, its import directory is RVA 0 / size 0, no `KERNEL32.dll`, `user32.dll`,
+`gdi32.dll` or `ucrtbase.dll` appears in the file, and running it exits with 4950. Gate 10 asserts
+the bytes, the status and the refusal (`175/175`). That is rung F's first measured step — zero
+imports, and a status as the answer. The rest of rung F's exit criterion is not here: a heap the
+program supplies itself (a bare image has no `VirtualAlloc`, so this fixture keeps its answer in
+locals), a caller-named entry (`main` is the entry today), and an image format our own loader
+defines (`docs/03`).
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

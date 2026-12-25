@@ -43,6 +43,7 @@ const S_NSYM = 10;     // variables declared so far
 const S_DEPTH = 11;    // expression temporaries in flight
 const S_MAIN = 12;     // where the entry's code begins
 const S_INMAIN = 18;   // 1 while the body being compiled is `main`: its `return` exits the process
+const S_BARE = 29;     // 1 when `--bare` was named: no import table, and `main`'s value is the status
 
 // Each region is sized for a compiler compiling a compiler, not for the fixtures: 8,192
 // symbols, 21,000 fixups, 1,024 functions. A region that overflows would silently overwrite
@@ -2174,6 +2175,34 @@ fn emit_kwstr(S: [i64], C: [i64]) {
 }
 
 fn epilogue(S: [i64], C: [i64]) {
+    if S[S_BARE] == 1 {
+        // A bare image cannot call `ExitProcess`, and returning from the entry point is not the
+        // same thing: Windows ends a process when its *last* thread exits, and anything the host
+        // injected — an antivirus hook, a debugger, a sandbox — leaves a thread behind, so an
+        // image that merely returned would still be alive afterwards (measured: a `return 7`
+        // image outlived its return with four threads waiting). The one exit that needs no import
+        // is the syscall the import would have ended in anyway:
+        //
+        //     NtTerminateProcess(0, status)     0 = the calling process, 0x2C on x86-64
+        //
+        // `rcx` is the handle, `rdx` the status, `r10` takes `rcx` for the kernel, and `rax` the
+        // number. The `leave; ret` after it is unreachable except on a kernel that does not know
+        // this number, which is why it is kept: a bare image that traps is better than one that
+        // falls through into the next function (`12 § 8.70`).
+        tb(S, C, 49);
+        tb(S, C, 201);               // xor ecx, ecx
+        x_mov(S, C, R_DX, R_AX);     // mov rdx, rax: main's value is the status
+        tb(S, C, 76);
+        tb(S, C, 139);
+        tb(S, C, 209);               // mov r10, rcx
+        tb(S, C, 184);
+        t32(S, C, 44);               // mov eax, 44
+        tb(S, C, 15);
+        tb(S, C, 5);                 // syscall
+        tb(S, C, 201);
+        tb(S, C, 195);               // leave; ret
+        return;
+    }
     tb(S, C, 49);
     tb(S, C, 201);                   // xor ecx, ecx
     call_iat(S, C, 2);               // ExitProcess(0)
@@ -10721,6 +10750,13 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
 }
 
 fn stmt_print(src: str, S: [i64], C: [i64], mode: i64, end: i64) -> bool {
+    // A bare image cannot print. `WriteFile` is an import, a bare image names no imports, and a
+    // compiler that quietly left the call site pointing at nothing would produce an image that
+    // crashes instead of one that says why (`12 § 8.70`).
+    if S[S_BARE] == 1 {
+        eprintln!("karatn: bare: a print needs `WriteFile`, and a bare image has no import table");
+        exit(65);
+    }
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
         return false;
@@ -11292,7 +11328,10 @@ const NIMP = 54;        // NK32 + NUSER + NGDI + NUCRT, the row count of `imp_na
 /// of the terminator. It was `OBJ_BASE = 40` written down by hand while there was one descriptor;
 /// a second DLL would have needed a second hand-computed number, which is the kind of constant
 /// that goes stale (`12 § 8.61`).
-fn obj_base() -> i64 {
+fn obj_base(S: [i64]) -> i64 {
+    if S[S_BARE] == 1 {
+        return 0;
+    }
     (NDLL + 1) * 20
 }
 
@@ -11361,7 +11400,10 @@ fn dll_ilt_off(d: i64) -> i64 {
     off
 }
 
-fn ilt_bytes() -> i64 {
+fn ilt_bytes(S: [i64]) -> i64 {
+    if S[S_BARE] == 1 {
+        return 0;
+    }
     dll_ilt_off(NDLL)
 }
 
@@ -11554,7 +11596,10 @@ fn hn_off(idx: i64) -> i64 {
     off
 }
 
-fn hn_bytes() -> i64 {
+fn hn_bytes(S: [i64]) -> i64 {
+    if S[S_BARE] == 1 {
+        return 0;
+    }
     hn_off(NIMP)
 }
 
@@ -11570,7 +11615,10 @@ fn dll_name_off(d: i64) -> i64 {
     off
 }
 
-fn dll_names_bytes() -> i64 {
+fn dll_names_bytes(S: [i64]) -> i64 {
+    if S[S_BARE] == 1 {
+        return 0;
+    }
     dll_name_off(NDLL)
 }
 
@@ -11610,7 +11658,7 @@ fn obj_bytes(src: str, S: [i64], k: i64) -> i64 {
 
 /// Where the `k`th string object lands inside `.rdata`.
 fn obj_off(src: str, S: [i64], k: i64) -> i64 {
-    let mut off = obj_base();
+    let mut off = obj_base(S);
     let mut i = 0;
     while i < k invariant { i >= 0 } decreases { k - i } {
         off += obj_bytes(src, S, i);
@@ -11620,7 +11668,7 @@ fn obj_off(src: str, S: [i64], k: i64) -> i64 {
 }
 
 fn rdata_body(src: str, S: [i64]) -> i64 {
-    obj_off(src, S, S[S_NSTR]) + ilt_bytes() * 2 + hn_bytes() + dll_names_bytes()
+    obj_off(src, S, S[S_NSTR]) + ilt_bytes(S) * 2 + hn_bytes(S) + dll_names_bytes(S)
 }
 
 /// The global block: one eight-byte word per struct-valued constant, holding the address of the
@@ -11642,9 +11690,9 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     let rdata_raw = align(len, 512);
     let image_size = align(rdata_va + len, 4096);
     let ilt = obj_off(src, S, S[S_NSTR]);
-    let iat = ilt + ilt_bytes();
-    let hn = iat + ilt_bytes();
-    let dll = hn + hn_bytes();
+    let iat = ilt + ilt_bytes(S);
+    let hn = iat + ilt_bytes(S);
+    let dll = hn + hn_bytes(S);
 
     h8(M, 0, 77);
     h8(M, 1, 90);
@@ -11676,8 +11724,15 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h64(M, 176, 67108864);
     h64(M, 184, 4096);
     h32(M, 196, 16);                 // 16 directories
-    h32(M, 208, rdata_va);           // import directory
-    h32(M, 212, obj_base());
+    if S[S_BARE] == 1 {
+        // No import directory at all: an RVA of zero and a size of zero is the PE way of saying
+        // "this image asks the loader for nothing" (`12 § 8.70`).
+        h32(M, 208, 0);
+        h32(M, 212, 0);
+    } else {
+        h32(M, 208, rdata_va);       // import directory
+        h32(M, 212, obj_base(S));
+    }
     h8(M, 328, 46);
     h8(M, 329, 116);
     h8(M, 330, 101);
@@ -11722,8 +11777,11 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     }
     // One import descriptor per DLL, then the twenty zero bytes that terminate the table. Each
     // descriptor names its own run of ILT slots, the same run inside the IAT, and its own name.
+    // A bare image has no descriptors, no slots and no DLL names: the three loops below are the
+    // whole contents of `.rdata`'s import half, and without them there is nothing to write.
+    let bare = S[S_BARE];
     let mut d = 0;
-    while d < NDLL invariant { d >= 0 } decreases { NDLL - d } {
+    while d < NDLL && bare == 0 invariant { d >= 0 } decreases { NDLL - d } {
         let doff = base + d * 20;
         h32(M, doff, rdata_va + ilt + dll_ilt_off(d));
         h32(M, doff + 12, rdata_va + dll + dll_name_off(d));
@@ -11739,7 +11797,7 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     // from a DLL other than kernel32: `user32!GetSystemMetrics`, the metric `ui` will ask for
     // first when it needs a screen (`12 § 8.61`).
     let mut q = 0;
-    while q < NIMP invariant { q >= 0 } decreases { NIMP - q } {
+    while q < NIMP && bare == 0 invariant { q >= 0 } decreases { NIMP - q } {
         let o = slot_off(q);
         let hno = hn_off(q);
         h64(M, base + ilt + o, rdata_va + hn + hno);
@@ -11749,7 +11807,7 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
         q += 1;
     }
     let mut c = 0;
-    while c < NDLL invariant { c >= 0 } decreases { NDLL - c } {
+    while c < NDLL && bare == 0 invariant { c >= 0 } decreases { NDLL - c } {
         wstr(dll_file(c), M, base + dll + dll_name_off(c));
         c += 1;
     }
@@ -12112,8 +12170,11 @@ fn parse_fn_at(src: str, S: [i64], C: [i64], sd: i64) -> bool {
         i += 1;
     }
     // Only now may anything else be called: `GetStdHandle` returns in `rax` and takes `rcx`,
-    // which are two of the four argument registers.
-    getstdout(S, C);
+    // which are two of the four argument registers. A bare image skips it, because the handle is
+    // an import and a bare image prints nothing (`12 § 8.70`).
+    if S[S_BARE] == 0 {
+        getstdout(S, C);
+    }
     if !compile_body(src, S, C) {
         return false;
     }
@@ -13815,39 +13876,66 @@ fn main() {
     // stream and the driver has a stream; `write_bytes` is what makes the compiler a driver that
     // needs no shell at all (`docs/01 § 19`, `12 § 8.11`).
     let k = argn();
+    // `--bare` is a flag, not an input: it says the image this run writes must ask the loader for
+    // nothing (`12 § 8.70`). Every other argument keeps its meaning, whichever side of the flag it
+    // was written on.
+    let mut bare = 0;
+    let mut npos = 0;
+    let mut a = 0;
+    while a < k invariant { a >= 0 } decreases { k - a } {
+        if arg(a) == "--bare" {
+            bare = 1;
+        } else {
+            npos += 1;
+        }
+        a += 1;
+    }
     let mut out = "";
-    let mut nin = k;                  // every argument is an input, and the image goes to the stream
-    if k >= 2 {
-        out = arg(k - 1);
-        nin = k - 1;
+    let mut nin = npos;               // every positional argument is an input, image to the stream
+    if npos >= 2 {
+        // The output is the last positional argument: step back over any flags after it.
+        let mut j = k - 1;
+        while j >= 0 invariant { j >= -1 } decreases { j + 1 } {
+            if arg(j) != "--bare" {
+                out = arg(j);
+                break;
+            }
+            j -= 1;
+        }
+        nin = npos - 1;
     }
     let mut src = "";
     if nin > 0 {
         // A file that cannot be read is a diagnostic with its name in it, not a zero-byte source:
         // the two are told apart by the caller, who would otherwise see `no fn main`.
+        let mut taken = 0;
         let mut i = 0;
-        while i < nin
-            invariant { i >= 0 && i <= nin }
-            decreases { nin - i }
+        while i < k && taken < nin
+            invariant { i >= 0 && i <= k && taken <= nin }
+            decreases { k - i }
         {
-            let piece = read_file(arg(i));
-            if len(piece) == 0 {
-                eprintln!("karatn: cannot read `{}`", arg(i));
-                exit(66);
+            if arg(i) != "--bare" {
+                let piece = read_file(arg(i));
+                if len(piece) == 0 {
+                    eprintln!("karatn: cannot read `{}`", arg(i));
+                    exit(66);
+                }
+                // A newline between files, because the last line of one and the first of the next are
+                // two tokens only if something separates them.
+                src = src + piece + "\n";
+                taken += 1;
             }
-            // A newline between files, because the last line of one and the first of the next are
-            // two tokens only if something separates them.
-            src = src + piece + "\n";
             i += 1;
         }
     } else {
         src = read_stdin();
         if len(src) == 0 {
-            eprintln!("usage: karatn src.krt … out.exe   (or: karatn src.krt > out.exe)");
+            eprintln!("usage: karatn [--bare] src.krt … out.exe   (or: karatn src.krt > out.exe)");
             return;
         }
     }
     let S = zeros(S_CAP + 64);
+    S[S_BARE] = bare;
     // One megabyte of code and four of image: the compiler compiling itself is 470 KB of x86-64
     // today, and the two buffers are the only sizes in this file that a larger source can outgrow.
     // A run past the end traps with `E-0700`, which is how v0.54 found this: its own source had
@@ -13860,50 +13948,20 @@ fn main() {
     // and its PNG writer are a prelude of ordinary Karat, prepended to the crate, so a `Canvas`
     // method is compiled by the same path as the crate's own methods and a `fill_rect` in a prelude
     // is checked like a `fill_rect` in a program (`12 § 8.68`).
-    src = ui_prelude() + src;
-    // ... and the one shape a prelude cannot express: `on_draw(|canvas| { .. })` hands a closure to
-    // the host, and this subset has no function values. The call is removed and its body becomes
-    // `fn __draw0(canvas: Canvas)`, which `App::run` in the prelude calls once per frame.
-    src = ui_rewrite(src);
+    // A bare image takes no prelude. The window prelude is Karat source that ends in imports —
+    // `CreateDIBSection` for the framebuffer, `RegisterClassExW` for the window, `WriteFile` for
+    // the one line `save_png` prints — and a bare image has no import table for any of them to
+    // point into. Skipping it also means skipping `ui_rewrite`, which exists only to rewrite the
+    // prelude's `on_draw` (`12 § 8.70`).
+    if bare == 0 {
+        src = ui_prelude() + src;
+        // ... and the one shape a prelude cannot express: `on_draw(|canvas| { .. })` hands a closure to
+        // the host, and this subset has no function values. The call is removed and its body becomes
+        // `fn __draw0(canvas: Canvas)`, which `App::run` in the prelude calls once per frame.
+        src = ui_rewrite(src);
+    }
 
-    emit_kalloc(S, C);
-    emit_kput_i64(S, C);
-    emit_kbool(S, C);
-    emit_kfix(S, C);
-    emit_i2s(S, C);
-    emit_f2s(S, C);
-    emit_f2sh(S, C);
-    emit_rep(S, C);
-    emit_join(S, C);
-    emit_pad(S, C);
-    emit_b2s(S, C);
-    emit_parse(S, C);
-    emit_trim(S, C);
-    emit_lower(S, C);
-    emit_upper(S, C);
-    emit_swith(S, C);
-    emit_contains(S, C);
-    emit_split(S, C);
-    emit_astr(S, C);
-    emit_anum(S, C);
-    emit_afbuf(S, C);
-    emit_bytes(S, C);
-    emit_kwbyte(S, C);
-    emit_kzeros(S, C);
-    emit_kpush(S, C);
-    emit_kreadin(S, C);
-    emit_kwstr(S, C);
-    emit_kreadfile(S, C);
-    emit_karg(S, C);
-    emit_kbytes(S, C);
-    emit_koob(S, C);
-    emit_kbat(S, C);
-    emit_kcat(S, C);
-    emit_kseq(S, C);
-    emit_kichk(S, C);
-    emit_ksetbyte(S, C);
-    emit_kwbytes(S, C);
-    emit_ksubstr(S, C);
+    emit_runtime(S, C, bare);
     S[S_NLBL] = LBL_FIRST;
     // A struct's name before its fields, because a field may be one; and all of that before any
     // function, because a signature or a body may name one.
@@ -13990,5 +14048,56 @@ fn main() {
         i += 1;
     }
 }
-
-
+/// Every routine this compiler emits before it reads a byte of the source. All of them are
+/// emitted together and in this order, because `LBL_FIRST` is the first label after the last of
+/// them: a routine moved here without being moved in the same order would silently take another
+/// routine's label (`12 § 8.9`).
+///
+/// A bare image gets none of them. Each one ends in an import — `VirtualAlloc` for the arena,
+/// `WriteFile` for a print, `ReadFile` for a read — and a bare image has no import table for a
+/// call site to point into. Emitting them anyway would write fixups for slots that do not exist,
+/// which is out-of-bounds writes into the image buffer, so the flag is read here rather than at
+/// each call site (`12 § 8.70`).
+fn emit_runtime(S: [i64], C: [i64], bare: i64) {
+    if bare == 1 {
+        return;
+    }
+    emit_kalloc(S, C);
+    emit_kput_i64(S, C);
+    emit_kbool(S, C);
+    emit_kfix(S, C);
+    emit_i2s(S, C);
+    emit_f2s(S, C);
+    emit_f2sh(S, C);
+    emit_rep(S, C);
+    emit_join(S, C);
+    emit_pad(S, C);
+    emit_b2s(S, C);
+    emit_parse(S, C);
+    emit_trim(S, C);
+    emit_lower(S, C);
+    emit_upper(S, C);
+    emit_swith(S, C);
+    emit_contains(S, C);
+    emit_split(S, C);
+    emit_astr(S, C);
+    emit_anum(S, C);
+    emit_afbuf(S, C);
+    emit_bytes(S, C);
+    emit_kwbyte(S, C);
+    emit_kzeros(S, C);
+    emit_kpush(S, C);
+    emit_kreadin(S, C);
+    emit_kwstr(S, C);
+    emit_kreadfile(S, C);
+    emit_karg(S, C);
+    emit_kbytes(S, C);
+    emit_koob(S, C);
+    emit_kbat(S, C);
+    emit_kcat(S, C);
+    emit_kseq(S, C);
+    emit_kichk(S, C);
+    emit_ksetbyte(S, C);
+    emit_kwbytes(S, C);
+    emit_ksubstr(S, C);
+}

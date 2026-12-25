@@ -1985,3 +1985,18 @@ eight `--shot` frames byte-identical to `karat run`'s, a window that stays open 
 `--frames`; `bootstrap/ladder.ps1` **7/7**: 421,699 B `karatc` → **495,216 B** of C for `karatn` →
 one `cc -O2` → 523,829 B → a 972,288 B image → the same 972,288 B from the compiler that image is
 → `karatc` as machine code at 339,456 B → the same 495,216 B of C out of it.
+### v0.91 — an image that asks the loader for nothing
+
+`karatn --bare` writes the first image in this repository with **no import directory**: RVA 0,
+size 0, no `kernel32`/`user32`/`gdi32`/`ucrtbase` name in the file, no runtime routines, and
+`main`'s value as the process status through `NtTerminateProcess(0, status)` (`0x2C`) — because an
+image that only returned stayed alive here with four threads waiting. `examples/bare.krt` is
+5,632 B and exits **4950**; a bare print is refused by name, and a bare program takes no `ui`
+prelude (`12 § 8.70`).
+
+Measured: stage 0 **761,344 B** (309 fn); fixpoint **978,432 B** from 14,103 lines, byte-identical
+from the pipe, an argument and a self-written file; `karat build` route `karatn-c.exe` **783,210 B**;
+`karatc` as machine code still **339,456 B**; `gui-demo` 69,632 B and its eight `--shot` frames
+byte-identical to `karat run`; `bootstrap/karatn.ps1` **175/175**. Not re-measured in this version:
+`ladder`'s C size for `karatn` (495,216 B at v0.90 — it moves with the source) and the other
+thirteen gates, which the change does not touch.

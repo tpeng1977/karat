@@ -1,0 +1,24 @@
+// A program that asks the loader for nothing.
+//
+// Compiled with `--bare`, this image has no import directory at all: no kernel32, no user32, no
+// gdi32, no ucrtbase. It has no heap either — there is no `VirtualAlloc` to build one with — so it
+// holds its answer in registers and locals, and it reports that answer the only way an image with
+// no imports can: `main` is the entry point, the loader calls it as a thread, and whatever it
+// returns is the process's status (`docs/12 § 8.70`).
+fn checksum(n: i64) -> i64 {
+    let mut i = 1;
+    let mut sum = 0;
+    while i <= n
+        invariant { i >= 1 && sum >= 0 }
+        decreases { n - i + 1 }
+    {
+        sum = sum + i;
+        i += 1;
+    }
+    sum
+}
+
+fn main() {
+    // 1 + 2 + … + 99 = 4950, and 4950 is what this process exits with.
+    return checksum(99);
+}

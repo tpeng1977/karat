@@ -1,3 +1,33 @@
+## v0.91 — an image that asks the loader for nothing
+
+Rung F of the ladder opened with one measured step rather than a paragraph: `--bare`. Every image
+`karatn` wrote until today names four DLLs and ends in `ExitProcess`; this one names none. The
+import directory is an RVA of zero and a size of zero, the descriptor trim, both ILT runs, the
+hint/name block and the four DLL names are absent, and `.rdata` starts at the first string object
+because there is nothing before it (`obj_base`, `ilt_bytes`, `hn_bytes` and `dll_names_bytes`
+answer 0 and the three fill loops are skipped). The thirty-eight runtime routines are not emitted
+either: every one of them ends in an import.
+
+Two things had to be said out loud rather than papered over. **A print in a bare image is
+refused by name** — `karatn: bare: a print needs \`WriteFile\`, and a bare image has no import
+table`, exit 65 — because a call site into an import directory that is not there is a crash and not
+a program; and the window prelude is not prepended, since it is Karat whose bodies end in GDI and
+user32 calls. **An image cannot end by returning.** Measured here: a `return 7;` image with a
+`leave; ret` epilogue outlived its return with four threads waiting, because Windows ends a process
+when its *last* thread exits and a host that injects a DLL leaves threads of its own. The exit that
+needs no import is the one the import would have ended in — `NtTerminateProcess(0, status)`, `0x2C`
+on x86-64 — so the epilogue is nine instructions and `main`'s value becomes the process's status.
+
+`examples/bare.krt` is `1 + 2 + … + 99` through a call and a loop: 5,632 B, import RVA 0 / size 0, no
+`KERNEL32.dll`/`user32.dll`/`gdi32.dll`/`ucrtbase.dll` anywhere in the file, and status **4950**
+when run. Gate 10 reads **175/175**. What rung F still wants — a heap the program supplies, a
+caller-named entry, an image format our own loader defines — is stated in `00 § Path` and not
+claimed here.
+
+Measured: stage 0 **761,344 B** (309 fn, 729,041 B of x86-64, 716 strings); the fixpoint moved with
+the source and still closes — stage 1 and stage 2 both write **978,432 B** from the same 14,103
+lines, byte for byte; gate 10 reads 175/175.
+
 ## v0.90 — a collection you can empty, and a path that says where an OS is
 
 `a.push(v)` had a buffer that could double; nothing could take it back. `a.clear()` is one
