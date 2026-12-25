@@ -1,0 +1,56 @@
+// `http-cli.krt` — the other half of `12 § 8.75`: a client that sends a real request line, with a
+// path given on the command line, and reads the answer back as numbers.
+//
+// The request is a `str`, and what goes on the wire is its data pointer and its length — the same
+// rule that governs every buffer handed to Win32 (`12 § 8.73`). The answer is read until the
+// server closes, and the three digits after `HTTP/1.1 ` are turned back into a number, so the
+// printed status is the one the peer actually sent and not a constant this file wrote down.
+//
+//   http-cli /health
+//   http-cli /echo
+//   http-cli /missing
+
+fn digit(buf: bytes, at: i64) -> i64 {
+    byte_at(buf, at) - 48
+}
+
+fn main() {
+    let given = arg(0);
+    let path = if len(given) == 0 { "/health" } else { given };
+    let wsa = zeros(512);
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);         // WSAStartup(0x0202, &wsa)
+    let s = __ws(1, 2, 1, 6, 0);               // socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    let sa = zeros(16);
+    set_byte(sa, 0, 2);                        // sin_family = AF_INET
+    set_byte(sa, 2, 186);                      // sin_port = htons(47808) = 0xBA 0xC0
+    set_byte(sa, 3, 192);
+    set_byte(sa, 4, 127);                      // sin_addr = 127.0.0.1
+    set_byte(sa, 7, 1);
+    let con = __ws(2, s, __bptr(sa, 0), 16, 0);          // connect(s, &sa, 16)
+
+    let req = "GET " + path + " HTTP/1.1\r\nHost: karat\r\n\r\n";
+    let sent = __ws(7, s, __bptr(req, 0), len(req), 0);  // send(s, req, len(req), 0)
+
+    let buf = zeros(1024);
+    let mut got = 0;
+    let mut open = 1;
+    while open == 1
+        invariant { 0 <= got }
+        decreases { 1024 - got }
+    {
+        if got >= 1024 {
+            open = 0;
+        } else {
+            let n = __ws(6, s, __bptr(buf, got), 1024 - got, 0);       // recv into the buffer
+            if n <= 0 {
+                open = 0;
+            } else {
+                got += n;
+            }
+        }
+    }
+    let code = digit(buf, 9) * 100 + digit(buf, 10) * 10 + digit(buf, 11);
+    let cl = __ws(8, s, 0, 0, 0);              // closesocket(s)
+    println!("cli {} {} {} {}", up, con, code, got);
+    0
+}

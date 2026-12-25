@@ -152,3 +152,12 @@ row each in `12 § 8.8`'s parity table, and a fixture in `tests/`. `examples/htt
 already the half above the socket: parse, route, serialise, with the malformed cases as the
 test. Until those four exist, a "server" demo would be the interpreter printing what a server
 would have said, which is exactly the kind of claim this repository does not make.
+
+The compiled engine took a different route to the same capability, and it is measured: since
+`12 § 8.72` the ten Win32 calls are import slots, `12 § 8.73` hands them to Karat source as
+`__ws(call, a, b, c, d)`, and `bootstrap/karatn/examples/http-srv.krt` is a real server — three
+connections in one accept loop, a request line parsed off bytes, a status decided by comparing the
+path (`/health` 200, `/echo` 201, else 404), a response built as text and sent in one write, with
+`http-cli.krt` printing the status it parsed off the wire (`12 § 8.75`). The four builtins above
+are still the shape `net` should have in *both* engines; what exists today is the compiled half of
+the capability and the protocol half in the interpreter, and neither is described as the other.

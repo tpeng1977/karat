@@ -1,4 +1,13 @@
 //! The socket and request surface the `net-service` example is written against.
+//!
+//! These bodies are stubs, and the reason is a fact about the engines rather than about the
+//! protocol: this crate is written in the interpreter's dialect, the interpreter has no `__ws`,
+//! and the ten Win32 calls that make a socket exist only in the compiled engine (`docs/12 §
+//! 8.73`). What a socket conversation looks like there is measured in
+//! `bootstrap/karatn/examples/net-srv.krt` and, with a protocol on top of it,
+//! `bootstrap/karatn/examples/http-srv.krt` — three connections in one accept loop, a request
+//! line parsed off bytes, a status decided by comparing the path, a response sent as text
+//! (`docs/12 § 8.74–8.75`). Wiring `Conn` to those calls is rung D's first remaining item.
 
 pub struct Error {
     pub offset: usize,

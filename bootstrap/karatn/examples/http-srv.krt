@@ -1,0 +1,192 @@
+// `http-srv.krt` — rung D's last mile: a socket that speaks HTTP/1.1 (`12 § 8.75`).
+//
+// `net-srv.krt` proved the ten calls make a conversation; this proves the conversation can be a
+// protocol. The server accepts three connections in a loop, reads each request until the blank
+// line that ends its headers, decides a status by comparing the path's bytes — `/`, `/health`,
+// `/echo`, and 404 for everything else — builds a response as text, and sends the whole thing as
+// one write. Every line it prints is a number, so gate 10 can compare one.
+//
+// The router ignores the method on purpose: `examples/http-demo` carries the parse that answers
+// 405 and 505, and this carries the socket under that answer. Joining the two is the next step,
+// not this one.
+
+// The index of the first byte equal to `c` at or after `from`, or -1.
+fn find_byte(buf: bytes, from: i64, n: i64, c: i64) -> i64 {
+    let mut i = from;
+    while i < n
+        invariant { from <= i }
+        decreases { n - i }
+    {
+        if byte_at(buf, i) == c {
+            return i;
+        }
+        i += 1;
+    }
+    0 - 1
+}
+
+// The end of the request: the index just past the first `\r\n\r\n`, or -1 when the buffer does
+// not hold it yet. This is the whole of HTTP framing at this rung — a request is over when its
+// blank line arrives, and a body would be read after it.
+fn header_end(buf: bytes, n: i64) -> i64 {
+    let mut i = 0;
+    while i + 3 < n
+        invariant { 0 <= i }
+        decreases { n - i }
+    {
+        if byte_at(buf, i) == 13 {
+            if byte_at(buf, i + 1) == 10 {
+                if byte_at(buf, i + 2) == 13 {
+                    if byte_at(buf, i + 3) == 10 {
+                        return i + 4;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    0 - 1
+}
+
+// A run of expected bytes against the run at `p`. `n` is how many of them `c0..c6` to look at,
+// so one function answers for a path of one byte and for a path of seven.
+fn run_is(buf: bytes, p: i64, n: i64, c0: i64, c1: i64, c2: i64, c3: i64, c4: i64, c5: i64, c6: i64) -> bool {
+    if n >= 1 {
+        if byte_at(buf, p) != c0 {
+            return false;
+        }
+    }
+    if n >= 2 {
+        if byte_at(buf, p + 1) != c1 {
+            return false;
+        }
+    }
+    if n >= 3 {
+        if byte_at(buf, p + 2) != c2 {
+            return false;
+        }
+    }
+    if n >= 4 {
+        if byte_at(buf, p + 3) != c3 {
+            return false;
+        }
+    }
+    if n >= 5 {
+        if byte_at(buf, p + 4) != c4 {
+            return false;
+        }
+    }
+    if n >= 6 {
+        if byte_at(buf, p + 5) != c5 {
+            return false;
+        }
+    }
+    if n >= 7 {
+        if byte_at(buf, p + 6) != c6 {
+            return false;
+        }
+    }
+    true
+}
+
+// The router, on bytes: `/` and `/health` answer 200, `/echo` answers 201, the rest 404.
+fn status_for(buf: bytes, p: i64, pl: i64) -> i64 {
+    if pl == 1 {
+        if run_is(buf, p, 1, 47, 0, 0, 0, 0, 0, 0) {
+            return 200;
+        }
+    }
+    if pl == 7 {
+        if run_is(buf, p, 7, 47, 104, 101, 97, 108, 116, 104) {
+            return 200;
+        }
+    }
+    if pl == 5 {
+        if run_is(buf, p, 5, 47, 101, 99, 104, 111, 0, 0) {
+            return 201;
+        }
+    }
+    404
+}
+
+fn status_text(code: i64) -> str {
+    if code == 200 {
+        return "200 OK";
+    }
+    if code == 201 {
+        return "201 Created";
+    }
+    if code == 404 {
+        return "404 Not Found";
+    }
+    "400 Bad Request"
+}
+
+fn body_for(code: i64) -> str {
+    if code == 200 {
+        return "ok\n";
+    }
+    if code == 201 {
+        return "stored\n";
+    }
+    "not found\n"
+}
+
+fn main() {
+    let wsa = zeros(512);
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);         // WSAStartup(0x0202, &wsa)
+    let s = __ws(1, 2, 1, 6, 0);               // socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    let sa = zeros(16);
+    set_byte(sa, 0, 2);                        // sin_family = AF_INET
+    set_byte(sa, 2, 186);                      // sin_port = htons(47808) = 0xBA 0xC0
+    set_byte(sa, 3, 192);
+    set_byte(sa, 4, 127);                      // sin_addr = 127.0.0.1
+    set_byte(sa, 7, 1);
+    let b = __ws(3, s, __bptr(sa, 0), 16, 0);            // bind(s, &sa, 16)
+    let l = __ws(4, s, 1, 0, 0);              // listen(s, 1)
+    println!("serve {} {} {}", up, b, l);
+
+    let buf = zeros(1024);
+    let mut k = 0;
+    while k < 3
+        invariant { 0 <= k }
+        decreases { 3 - k }
+    {
+        let c = __ws(5, s, 0, 0, 0);                    // accept — a connection per round
+        let mut got = 0;
+        let mut over = 0;
+        while over == 0
+            invariant { 0 <= got }
+            decreases { 1023 - got }
+        {
+            if got >= 1023 {
+                over = 2;                                // no room left for another read
+            } else {
+                let n = __ws(6, c, __bptr(buf, got), 1023 - got, 0);   // recv into the buffer
+                if n <= 0 {
+                    over = 2;                            // the peer closed or failed
+                } else {
+                    got += n;
+                    if header_end(buf, got) > 0 {
+                        over = 1;                        // the headers are whole
+                    }
+                }
+            }
+        }
+        let s1 = find_byte(buf, 0, got, 32);              // the space after the method
+        let s2 = find_byte(buf, s1 + 1, got, 32);         // the space after the path
+        let pl = s2 - s1 - 1;
+        let code = status_for(buf, s1 + 1, pl);
+        let body = body_for(code);
+        let wire = "HTTP/1.1 " + status_text(code) + "\r\n" + "Content-Type: text/plain\r\n"
+            + "Content-Length: " + len(body).to_string() + "\r\n"
+            + "Connection: close\r\n\r\n" + body;
+        let sent = __ws(7, c, __bptr(wire, 0), len(wire), 0);          // send(c, wire, len, 0)
+        let cl = __ws(8, c, 0, 0, 0);                     // closesocket(c)
+        println!("srv {} {} {} {} {} {}", k, code, len(body), got, sent, cl);
+        k += 1;
+    }
+    let sl = __ws(8, s, 0, 0, 0);              // closesocket(s)
+    println!("done {}", sl);
+    0
+}

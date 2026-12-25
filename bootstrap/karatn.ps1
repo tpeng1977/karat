@@ -1277,6 +1277,37 @@ foreach ($fam in @(@('net-srv', 'net-cli', 'srv 0 0 0 5 5 1', 'cli 0 5 5 1'),
     if (Test-Path $srvOut) { $srvTxt = ((Get-Content $srvOut -Raw) + '').Trim() }
     Say (($srvTxt -eq $fam[2]) -and ($cliTxt -eq $fam[3])) ("$srv -> $cli on loopback: server '" + $srvTxt + "', client '" + $cliTxt + "'")
 }
+#    And the conversation can be a protocol (`12 § 8.75`): `http-srv.krt` accepts three
+#    connections in a loop, reads each request until its blank line, decides a status by
+#    comparing the path bytes — `/health` 200, `/echo` 201, anything else 404 — builds the
+#    response as text and sends it in one write. `http-cli.krt` takes the path as an argument,
+#    sends a real request line and reads the status digits back off the wire, so the number it
+#    prints is the peer's and not one this file wrote down. The sizes below are what the wire
+#    arithmetic gives: a 37-byte request, and 86, 95 and 101 bytes back for bodies of 3, 7 and 10 — the status line grows from `200 OK` to `201 Created` to `404 Not Found`, and so does `Content-Length`.
+$httpSrv = Compile $s2 (Join-Path $crate 'examples\http-srv.krt') 'http-srv.exe'
+$httpCli = Compile $s2 (Join-Path $crate 'examples\http-cli.krt') 'http-cli.exe'
+$httpOut = Join-Path $work 'http-srv.out'
+$hp = Start-Process $httpSrv -RedirectStandardOutput $httpOut -PassThru -WindowStyle Hidden
+Start-Sleep -Milliseconds 900
+$hCli = @()
+foreach ($path in @('/health', '/echo', '/missing')) {
+    $hCli += ((& $httpCli $path 2>&1 | Out-String) + '').Trim()
+}
+$hdead = (Get-Date).AddSeconds(15)
+while (-not $hp.HasExited -and (Get-Date) -lt $hdead) { Start-Sleep -Milliseconds 50 }
+$hkilled = -not $hp.HasExited
+if ($hkilled) { $hp.Kill() }
+$hSrvTxt = ''
+if (Test-Path $httpOut) { $hSrvTxt = (((Get-Content $httpOut -Raw) + '') -replace "`r`n", "`n").Trim() }
+$hWant = @(  # what the server must print, one connection per line
+    'serve 0 0 0'
+    'srv 0 200 3 37 86 0'
+    'srv 1 201 7 35 95 0'
+    'srv 2 404 10 38 101 0'
+    'done 0'
+) -join "`n"
+$hWantCli = @('cli 0 0 200 86', 'cli 0 0 201 95', 'cli 0 0 404 101')
+Say ((-not $hkilled) -and ($hSrvTxt -eq $hWant) -and (($hCli -join "`n") -eq ($hWantCli -join "`n"))) ("http-srv -> http-cli on loopback: three paths served in one accept loop, server '" + ($hSrvTxt -replace "`n", '; ') + "', clients '" + ($hCli -join '; ') + "'")
 #    Defender, a scanner and a just-ended process can each hold one of the files in `$work` for a
 #    moment; a gate that turns green and then throws on `Remove-Item` is a gate that fails for a
 #    reason that is not a claim.

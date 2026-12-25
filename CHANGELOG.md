@@ -1,3 +1,27 @@
+## v0.96 — a protocol on loopback, in one accept loop
+
+`net-srv.krt` proved the ten socket calls make a conversation. `http-srv.krt` proves the
+conversation can carry a protocol: three connections accepted in one loop, each request read until
+the `\r\n\r\n` that ends its headers, each status decided by comparing the path's bytes (`/health`
+200, `/echo` 201, everything else 404), each response built as text and sent in one write.
+`http-cli.krt` takes a path from `arg(0)`, sends a real request line and prints the status digits it
+parsed off the wire at offsets 9, 10 and 11 — `HTTP/1.1 ` is nine characters — so a client cannot
+pass by agreeing with a constant it wrote itself.
+
+Gate 10 asserts the sizes the wire arithmetic gives rather than the sizes a run printed: a 37-byte
+request answered with 86 bytes for `/health`, 95 for `/echo` and 101 for `/missing`, the growth
+being the status line (`200 OK` → `201 Created` → `404 Not Found`) and `Content-Length` (one digit
+to two). The run agreed with all six numbers on the first attempt, which is what a hand-computed
+expectation is for.
+
+Two documents stopped claiming a socket that now exists: `examples/http-demo`'s closing lines name
+`http-srv.krt` instead of "a promise this crate cannot keep in either engine", and `docs/09 § net`
+says where the capability landed. `vendor/net`'s header says why its bodies are still stubs — the
+interpreter has no `__ws`, so a `Conn` wired to the calls belongs to the compiled engine, and that
+is rung D's first remaining item.
+
+Measured: `bootstrap/karatn.ps1` **181/181**; `http-srv.exe` 68,096 B, `http-cli.exe` 62,464 B;
+compiler unchanged — stage 0 766,976 B, fixpoint 985,600 B from 14,221 lines; `gui-demo` 70,144 B.
 ## v0.95 — a conversation on loopback, in IPv4 and IPv6
 
 Rung D closes with two images talking. `net-srv.krt`/`net-cli.krt` bind, listen, accept, connect

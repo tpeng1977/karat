@@ -4217,6 +4217,41 @@ With `__bptr`, `bind` answers 0 and the handshake runs on both families.
 Gate 10 starts the server, waits nine hundred milliseconds, runs the client, waits for the
 server to exit, and compares both lines to the strings above — twice, once per family. A
 mismatch in either line is a red check; so is a server that has to be killed.
+### 8.75 A protocol on loopback, in one accept loop
+
+`12 § 8.74` proved the ten calls make a conversation. This proves the conversation can carry a
+protocol: `examples/http-srv.krt` accepts three connections in a loop and answers a real HTTP/1.1
+request on each, and `examples/http-cli.krt` takes the path from `arg(0)`, sends a request line
+built around it, and reads the answer's status back as a number.
+
+Three pieces make the server: `header_end` finds the `\r\n\r\n` that ends the headers and answers
+-1 until it is there; `find_byte` finds the two spaces of the request line, so the path is the run
+between them; `run_is` compares that run against an expected sequence of bytes, `n` of them, one
+byte at a time. The router is therefore three comparisons — `/` and `/health` answer 200, `/echo`
+answers 201, everything else 404 — and the body and status line follow from the status. The
+response is built as a `str` and handed to `send` as its data pointer and its length, which is the
+`__bptr` rule of `12 § 8.73` applied to text.
+
+The read is a loop with a flag, not a single `recv`: `over` stays 0 while the headers are
+incomplete, becomes 1 when `header_end` sees the blank line, and becomes 2 when `recv` answers 0 or
+less (the peer closed) or the buffer is full. A request that arrives in two pieces is therefore
+read as one request, and a client that dies mid-request ends the round instead of hanging it.
+
+Gate 10 measures the sizes the arithmetic predicts rather than the sizes a run happened to print:
+a client that asks for `/health` sends 37 bytes and gets 86 back; `/echo` sends 35 and gets 95;
+`/missing` sends 38 and gets 101. The three numbers differ because the status line grows from
+`200 OK` to `201 Created` to `404 Not Found` and `Content-Length` grows from one digit to two —
+which is exactly the kind of claim a hand-computed expectation catches and a copied run does not.
+The client prints the status it *parsed* from bytes 9, 10 and 11 of the response (`HTTP/1.1 ` is
+nine characters), so a server that answered the wrong thing could not pass by the client agreeing
+with it.
+
+`examples/http-demo` still stops at the socket, and the reason is a fact about the engines rather
+than about the protocol: its parse and router live in the interpreter's dialect, the interpreter
+has no `__ws`, and a service loop there would be a promise neither engine keeps. The compiled
+engine is where a socket exists, so that is where the loop is — one accept loop, three
+connections, one request each. Keep-alive, bodies read after the headers, and `inet_pton` filling
+the address from text are the next rungs, not this one.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

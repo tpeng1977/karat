@@ -2044,3 +2044,14 @@ answers 0 and writes over that header.
 Measured: `bootstrap/karatn.ps1` **180/180**; fixture images 59,392 B (`net`), 61,952 B
 (`net-srv`, `net6-srv`), 60,928 B (`net-cli`, `net6-cli`); compiler unchanged — stage 0
 766,976 B, fixpoint 985,600 B from 14,221 lines; `gui-demo` 70,144 B, frames byte-identical.
+v0.96 — a protocol on loopback. `http-srv.krt` accepts three connections in one loop, reads each
+request until `\r\n\r\n`, decides a status by comparing the path bytes (`/health` 200, `/echo` 201,
+else 404) and sends the response as text; `http-cli.krt` takes the path from `arg(0)` and prints the
+status parsed from bytes 9–11 of the answer. Gate 10 asserts a 37-byte request answered with 86,
+95 and 101 bytes — the sizes the wire arithmetic gives, not the ones a run printed.
+
+`examples/http-demo` and `docs/09 § net` no longer say a socket cannot exist; `vendor/net`'s header
+says why its `Conn` bodies are still stubs (the interpreter has no `__ws`).
+
+Measured: `bootstrap/karatn.ps1` **181/181**; `http-srv.exe` 68,096 B, `http-cli.exe` 62,464 B;
+compiler unchanged — stage 0 766,976 B, fixpoint 985,600 B from 14,221 lines.

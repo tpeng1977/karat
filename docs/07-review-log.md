@@ -3000,3 +3000,28 @@ had measured and a gate that had been silently unable to finish.
 - **R119-04 — the gate waits, then compares.** The client runs 900 ms after the server starts
   and the server gets 15 s to exit before it is killed; a killed server is itself a red check,
   because "it passed while I killed it" is a claim about the kill. `kept`.
+## Pass 120 — v0.96, a protocol on one accept loop
+
+- **R120-01 — the read is a loop with a flag, not a `recv`.** A request can arrive in two pieces,
+  and a single `recv` that happened to see all 37 bytes on loopback would hide that. `over` goes
+  0 → 1 when `header_end` finds the blank line and 0 → 2 when the peer closes or the buffer fills,
+  so a half-request ends the round instead of hanging it. `kept`.
+- **R120-02 — the router compares bytes, not text.** The path is the run between the request line's
+  two spaces, and `run_is` checks it against a sequence of byte values, `n` of them. One function
+  answers for `/` and for `/health`, and the comparison is the router rather than a parser that
+  would need the interpreter's `str`. `kept`.
+- **R120-03 — the sizes were computed before the run.** 37 in, 86/95/101 back; every one of the six
+  matched on the first attempt. The point of writing them down first is that a mismatch is a
+  finding and not a baseline. `kept`.
+- **R120-04 — the client prints what it parsed.** The status comes from bytes 9–11 of the response,
+  so the server cannot pass by the client echoing a constant. `kept`.
+- **R120-05 — two documents were lying, and the fix is a sentence not a feature.** `http-demo`
+  printed "until they exist a service loop would be a promise this crate cannot keep in either
+  engine" and `docs/09 § net` implied the same; both now name `http-srv.krt`, one because the claim
+  became false and the other because it was a schedule rather than a fact. `kept`.
+- **R120-06 — a rewrite of a PowerShell file taught the marker rule twice.** `IndexOf("$hSrvTxt…")`
+  interpolated an empty variable and matched at character 10,035, and a block splice there cut a
+  1,288-line gate to 191 lines; `git checkout` restored it. The second attempt used single-quoted
+  here-strings for both markers, and the third needed them for the replacement text as well —
+  `'`, `"` and `` `n `` cannot share a quoting style, and the file is pure LF so a here-string's
+  own EOLs must be normalised after the fact. `kept`.
