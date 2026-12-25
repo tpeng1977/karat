@@ -11317,12 +11317,13 @@ fn one_stmt(src: str, S: [i64], C: [i64], end: i64) -> bool {
 
 // ---- the PE image ---------------------------------------------------------------
 
-const NDLL = 4;         // the kernel, the window, the drawing half, and the C runtime sin/cos
+const NDLL = 5;         // the kernel, the window, the drawing half, the C runtime, and the socket
 const NK32 = 11;        // imports resolved from kernel32.dll
 const NUSER = 22;       // ... and the window, from user32.dll
 const NGDI = 19;        // ... and the drawing half, from gdi32.dll
 const NUCRT = 2;        // ... and sin/cos, from ucrtbase.dll: the CRT's own, not x87's
-const NIMP = 54;        // NK32 + NUSER + NGDI + NUCRT, the row count of `imp_name`
+const NWSA = 8;         // ... and the socket half, from ws2_32.dll: rung D's first eight calls
+const NIMP = 62;        // NK32 + NUSER + NGDI + NUCRT + NWSA, the row count of `imp_name`
 
 /// Bytes the trim of the import descriptors occupies: twenty per DLL, then the twenty zero bytes
 /// of the terminator. It was `OBJ_BASE = 40` written down by hand while there was one descriptor;
@@ -11346,7 +11347,10 @@ fn imp_dll(idx: i64) -> i64 {
     if idx < NK32 + NUSER + NGDI {
         return 2;
     }
-    3
+    if idx < NK32 + NUSER + NGDI + NUCRT {
+        return 3;
+    }
+    4
 }
 
 fn dll_file(d: i64) -> str {
@@ -11359,7 +11363,10 @@ fn dll_file(d: i64) -> str {
     if d == 2 {
         return "gdi32.dll";
     }
-    "ucrtbase.dll"
+    if d == 3 {
+        return "ucrtbase.dll";
+    }
+    "ws2_32.dll"
 }
 
 fn dll_count(d: i64) -> i64 {
@@ -11372,7 +11379,10 @@ fn dll_count(d: i64) -> i64 {
     if d == 2 {
         return NGDI;
     }
-    NUCRT
+    if d == 3 {
+        return NUCRT;
+    }
+    NWSA
 }
 
 fn dll_first(d: i64) -> i64 {
@@ -11385,7 +11395,10 @@ fn dll_first(d: i64) -> i64 {
     if d == 2 {
         return NK32 + NUSER;
     }
-    NK32 + NUSER + NGDI
+    if d == 3 {
+        return NK32 + NUSER + NGDI;
+    }
+    NK32 + NUSER + NGDI + NUCRT
 }
 
 /// Start of DLL `d`'s own run of ILT slots — and, in the IAT, the same offset: every DLL gets
@@ -11578,7 +11591,31 @@ fn imp_name(idx: i64) -> str {
     if idx == 53 {
         return "cos";
     }
-    "cos"
+    if idx == 54 {
+        return "WSAStartup";
+    }
+    if idx == 55 {
+        return "socket";
+    }
+    if idx == 56 {
+        return "bind";
+    }
+    if idx == 57 {
+        return "listen";
+    }
+    if idx == 58 {
+        return "accept";
+    }
+    if idx == 59 {
+        return "recv";
+    }
+    if idx == 60 {
+        return "send";
+    }
+    if idx == 61 {
+        return "closesocket";
+    }
+    "closesocket"
 }
 
 

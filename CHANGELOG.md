@@ -1,3 +1,26 @@
+## v0.92 — the fifth DLL, and nothing calling it yet
+
+Rung D of the ladder starts with a table rather than a socket: a socket call is a slot number, and
+a slot number is a row in `imp_name`. `ws2_32.dll` is now the fifth DLL, `NWSA = 8` appended at
+54–61 — `WSAStartup`, `socket`, `bind`, `listen`, `accept`, `recv`, `send`, `closesocket` — with no
+existing slot renumbered and no line added to `build`, because every offset in the import block is
+a prefix sum over that one list (`12 § 8.71`).
+
+Gate 10 now asserts sixty-two slots instead of fifty-four: five descriptors and a 20-byte
+terminator in **120 B**, each descriptor naming its own DLL in order — kernel32, user32, gdi32,
+ucrtbase, ws2_32 — and sixty-two hint/name entries in slot order with every ILT slot mirrored in
+the IAT. The `.rdata` import block grew and `gui-demo`'s 69,632 B did not, because that block sits
+below a page boundary the image already paid for.
+
+**What this is not.** Sockets. Nothing calls these eight slots: `vendor/net` is still a declared
+surface whose bodies are stubs and `examples/http-demo` still stops at the socket. Rung D's exit
+criterion is unchanged — `WSAStartup` and six calls made from Karat, a `Conn` that reads and writes,
+and a gate running a client against a server on loopback — and this version is the numbering and
+the structural gate that those will be asserted by, not the calls.
+
+Measured: stage 0 **762,368 B** (309 fn, 725 strings); fixpoint **979,456 B** from 14,140 lines,
+byte-identical from the pipe and from an argument; `karat build` route **783,751 B**; `karatc`'s C
+for `karatn` **498,534 B**; gate 10 **175/175**.
 ## v0.91 — an image that asks the loader for nothing
 
 Rung F of the ladder opened with one measured step rather than a paragraph: `--bare`. Every image

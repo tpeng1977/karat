@@ -2939,3 +2939,17 @@ had measured and a gate that had been silently unable to finish.
   process checks now poll `HasExited`. And `Remove-Item` on the gate's work directory threw because
   a just-ended image still held a redirected handle; cleanup now retries twenty times instead of
   turning a green run into a red one. `fixed`.
+## Pass 116 — v0.92, the fifth DLL
+
+- **R116-01 — a gate expectation that pinned a literal.** `examples/imports` prints `8 54` because
+  the fixture says `54`, not because the table has fifty-four slots; changing the slot count broke
+  a check that never measured the slot count. The expectation went back to `8 54` and the table is
+  asserted structurally instead — where it belongs. `fixed`.
+- **R116-02 — fifty-four was written down in four places.** The slot count lived in `imp_name`'s
+  row count, in gate 10's `$slotWant`, in its descriptor loop bound and in three sentences of
+  documentation. After v0.92 it is `NIMP = 62` in the compiler and `62` in the gate, and the
+  documents say sixty-two; any future import is still one line in `imp_name` (`12 § 8.61`).
+  `fixed`.
+- **R116-03 — tests were run before the claim, not after.** Both gate runs in this version started
+  from a rebuilt stage 0 and finished with a full log; the first one failed on the expectation
+  above and was not waved through. `kept`.

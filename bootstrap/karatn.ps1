@@ -301,10 +301,10 @@ $impDirRva = [BitConverter]::ToInt32($impImg, $impPe + 24 + 120)
 $impDirSize = [BitConverter]::ToInt32($impImg, $impPe + 24 + 124)
 $impDesc = Raw $impImg $impDirRva
 $impTerm = $true
-for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 80 + $k] -ne 0) { $impTerm = $false } }
-Say (($impDirSize -eq 100) -and $impTerm) ("import table: four descriptors and a 20-byte terminator, $impDirSize B")
+for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 100 + $k] -ne 0) { $impTerm = $false } }
+Say (($impDirSize -eq 120) -and $impTerm) ("import table: five descriptors and a 20-byte terminator, $impDirSize B")
 
-$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'ucrtbase.dll')
+$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'ucrtbase.dll', 'ws2_32.dll')
 $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadFile', 'CreateFileA',
               'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'CreateDirectoryA',
               'GetSystemMetrics', 'GetDC', 'ReleaseDC', 'SetProcessDPIAware', 'RegisterClassExW',
@@ -315,10 +315,11 @@ $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadF
               'CreateCompatibleDC', 'CreateDIBSection', 'SelectObject', 'DeleteObject', 'DeleteDC',
               'CreateSolidBrush', 'CreatePen', 'GetStockObject', 'SetTextColor', 'SetBkMode', 'TextOutW',
               'GetTextExtentPoint32W', 'CreateFontW', 'BitBlt', 'Ellipse', 'RoundRect', 'MoveToEx', 'LineTo',
-              'SetTextAlign', 'sin', 'cos')
+              'SetTextAlign', 'sin', 'cos',
+              'WSAStartup', 'socket', 'bind', 'listen', 'accept', 'recv', 'send', 'closesocket')
 $dllOk = $true; $rowOk = $true; $hintOk = $true
 $slot = 0
-for ($d = 0; $d -lt 4; $d++) {
+for ($d = 0; $d -lt 5; $d++) {
     $do = $impDesc + $d * 20
     $iltRva = [BitConverter]::ToInt32($impImg, $do)
     $dllRva = [BitConverter]::ToInt32($impImg, $do + 12)
@@ -338,8 +339,8 @@ for ($d = 0; $d -lt 4; $d++) {
         $n += 1
     }
 }
-Say ($dllOk) 'each descriptor names its own DLL: kernel32.dll, user32.dll and gdi32.dll'
-Say (($rowOk -and $slot -eq 54)) 'fifty-four hint/name entries in slot order, each ILT slot mirrored in the IAT'
+Say ($dllOk) 'each descriptor names its own DLL, in order: kernel32, user32, gdi32, ucrtbase, ws2_32'
+Say (($rowOk -and $slot -eq 62)) 'sixty-two hint/name entries in slot order, each ILT slot mirrored in the IAT'
 Say ($hintOk) 'every entry begins with the ordinal 0 and ends with a NUL'
 
 # 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one

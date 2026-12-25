@@ -4117,6 +4117,33 @@ program supplies itself (a bare image has no `VirtualAlloc`, so this fixture kee
 locals), a caller-named entry (`main` is the entry today), and an image format our own loader
 defines (`docs/03`).
 
+### 8.71 The fifth DLL — `ws2_32` in the table, and nothing calling it yet
+
+Rung D of `00 § Path` starts with a table rather than a socket, because a socket call is a slot
+number and a slot number is a row in `imp_name`. The table that had four DLLs and fifty-four slots
+now has five and sixty-two: `ws2_32.dll` (`NWSA = 8`) appended at 54–61 — `WSAStartup`, `socket`,
+`bind`, `listen`, `accept`, `recv`, `send`, `closesocket` — and not one existing slot renumbered.
+
+Everything downstream is a prefix sum over that list, which is the point of the `§ 8.61` shape:
+`obj_base` went from 100 to 120 bytes of descriptors, `hn_off` and `dll_name_off` moved on their
+own, `slot_off` still answers "where this slot sits inside its DLL's run", and `build` needed no
+new line at all. Gate 10 asserts the three things a table can be wrong about: five descriptors
+plus a 20-byte terminator in 120 B, each descriptor naming its own DLL in order, and sixty-two
+hint/name entries in slot order with every ILT slot mirrored in the IAT.
+
+**What this is not.** It is not sockets. No program calls these eight slots; `vendor/net` is still a
+declared surface whose bodies are stubs, and `examples/http-demo` still stops at "the named missing
+half". Every image now carries eight dead hint/name entries — which is why `gui-demo`'s `.rdata`
+grew and its 69,632 B did not: the import block lives below the first page boundary it already paid
+for. Rung D's exit criterion is unchanged and one line closer: `WSAStartup` and six calls **made
+from Karat**, a `Conn` that reads and writes, and a gate that runs a client against a server on
+loopback and compares bytes. What landed here is the slot numbering and the structural gate those
+three will be asserted by.
+
+Measured in the same build: stage 0 **762,368 B** (309 fn, 725 strings), fixpoint **979,456 B**
+byte-identical from the pipe and from an argument, `karat build` route **783,751 B**, `karatc`'s C
+for `karatn` **498,534 B**, `examples/imports` unchanged at 17 B (it prints a literal, not the
+table), gate 10 **175/175**.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -2000,3 +2000,14 @@ from the pipe, an argument and a self-written file; `karat build` route `karatn-
 byte-identical to `karat run`; `bootstrap/karatn.ps1` **175/175**. Not re-measured in this version:
 `ladder`'s C size for `karatn` (495,216 B at v0.90 — it moves with the source) and the other
 thirteen gates, which the change does not touch.
+### v0.92 — the fifth DLL
+
+`ws2_32.dll` is the fifth DLL in the import table: `NWSA = 8`, slots **54–61** (`WSAStartup`,
+`socket`, `bind`, `listen`, `accept`, `recv`, `send`, `closesocket`), no slot renumbered, nothing
+added to `build` — every offset is a prefix sum over `imp_name` (`12 § 8.71`). **Nothing calls them
+yet**; `vendor/net` is still stubs and `http-demo` still stops at the socket.
+
+Measured: stage 0 **762,368 B** (309 fn, 725 strings); fixpoint **979,456 B** from 14,140 lines,
+byte-identical from the pipe and from an argument; `karat build` route **783,751 B**; `karatc`'s C
+for `karatn` **498,534 B**; `gui-demo` 69,632 B and eight `--shot` frames byte-identical to
+`karat run`; `bootstrap/karatn.ps1` **175/175** (descriptors 120 B, sixty-two hint/name rows).
