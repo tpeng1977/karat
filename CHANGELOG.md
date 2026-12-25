@@ -1,3 +1,32 @@
+## v0.89 — a window that stays
+
+`§ 8.68` closed with a compiled `gui-demo` that opened a window, drew two frames and exited 0. A
+reader who double-clicked the image saw a flash and their desktop again, because the image drew
+**one** frame and returned: `__run_body` handed `__window` the value `1` where `--frames` had not
+been named, and `ui.rs` reads an absent `--frames` as `frames: None`, whose comment is *"until the
+window is closed"*. The same program answered a different question on the two engines — rule 14's
+shape exactly — and the answer is one argument and one loop shape:
+
+- `__run_body` passes `__flagnum("--frames", 0)` into `__window`; a `total` of 0 or less is *no
+  budget*. `--frames 2` still draws two and exits 0 in 0.4 s; no argument keeps the window until it
+  is closed, which is what `karat run examples/gui-demo` does and what `AGENTS.md` promises.
+- The loop is `while quit == 0 … decreases { 2147483647 - f }` with the budget applied *after* the
+  draw (`if total > 0 && f >= total { quit = 2; }`). The number is the variant a terminating loop
+  needs when it has no bound of its own; it is not a frame ceiling, and no document calls it one
+  (rule 10).
+
+Gate 10 grew the claim that this is not a regression: the image is started with no arguments,
+left alone for 3 s, and must still be running — a gate cannot press the close box, so the process
+is then ended from the gate, but a program that returns after one frame cannot pass. `169/169`.
+
+Measured: stage 0 **756,224 B** (308 fn, 724,440 B of x86-64, 713 strings), the fixpoint
+**970,752 B** byte for byte from the pipe, from an argument, from the compiler's own write and from
+the C route (**780,462 B** of exe), `gui-demo`'s image **69,632 B**; eight `--shot` frames are
+1,170,653 B each and identical to `karat run`'s (`D2933FE7708AFD55…`, `E6A9E9125E091813…`); the
+fifteen gates are green with `check` 20 crates / 22 files, `diff` 68 files / 158,946 tokens,
+`shape` 1,102 items, `census` 707 functions / 15,064 statements, `native` 26/26, `proofs` 113
+comparisons, `ladder` 7/7 (494,502 B of C for `karatn`, `karatc` as machine code 339,456 B),
+`subset` 9/9 + 3 refused, `gui` 21/21, `karatn` 169/169.
 ## v0.88 — an image that draws, and a window it opens itself
 
 `§ 8.67` grew the import table to three DLLs and said nothing called a `gdi32` slot yet. This

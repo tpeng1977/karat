@@ -4018,15 +4018,30 @@ frees, so one `(pointer, length)` pair cached in a static is a *true* answer for
 itself writes (SHA-256 `EF0A5AD033EFA3AC…`), so the C route and the direct backend now produce one
 compiler byte for byte through three paths: native stage 0, the fixpoint, and one `cc`.
 
-**Measured.** `karat native bootstrap/karatn` writes a 756,224-byte image (308 functions, 724,382
-bytes of x86-64, 711 strings); that image writes itself as 969,728 bytes and the next generation
-writes the same 975,872; `karat build bootstrap/karatn` links a 779,950-byte `karatn.exe` whose
-image is those same 969,728 bytes — stage 0 is up from 686,080 B in v0.87 because of the
-777-line prelude, `__caddr`, `__pokeq`, `FIX_ABSL`, `FIX_GCON` and the global constant block.
-`karatn` compiles `examples/gui-demo` to a 69,120-byte `gui.exe`,
+**Measured.** `karat native bootstrap/karatn` writes a 756,224-byte image (308 functions, 724,440
+bytes of x86-64, 713 strings); that image writes itself as 970,752 bytes and the next generation
+writes the same 970,752; `karat build bootstrap/karatn` links a 780,462-byte `karatn.exe` whose
+image is those same 970,752 bytes — stage 0 is up from 686,080 B in v0.87 because of the
+779-line prelude, `__caddr`, `__pokeq`, `FIX_ABSL`, `FIX_GCON` and the global constant block.
+`karatn` compiles `examples/gui-demo` to a 69,632-byte `gui.exe`,
 and `--shot 8` renders 8 frames of 1,170,653 bytes each, identical to `karat run --shot 8`'s — the
-same SHA-256 for all eight; without `--shot` it opens the window, runs its message loop and exits
-0 with an empty stderr.
+same SHA-256 for all eight; `--frames 2` without `--shot` opens the window, draws two frames,
+closes its message loop and exits 0 with an empty stderr.
+
+**A window that ran once.** The first `karatn`-built `gui-demo` drew one frame and returned: the
+window appeared and vanished, which is what a page opened from Explorer looked like (`R113-01`).
+`karat run` does not do that, and it says so in one line — `ui.rs`'s `RunOpts.frames` is an
+`Option<u64>` whose `None` is *"until the window is closed"*, and the desktop path has always meant
+it. The image passed `--frames`'s default as `1`, so the same program answered a different question
+on one engine — rule 14's shape; the old loop was `while f < total`, which is why a budget of one
+ended after one pass. `__run_body` passes
+`__flagnum("--frames", 0)` into `__window` now, and `total <= 0` means *no budget*: the loop is
+`while quit == 0 … decreases { 2147483647 - f }` — a variant that strictly decreases for any run a
+machine can finish, and *not* a frame ceiling (rule 10: the number is a proof artefact, not a limit):
+the budget is applied after the draw, `if total > 0 && f >= total { quit = 2; }`. Run with no
+argument the image is still alive after 3 s and stops when the window is closed; run with
+`--frames 2` it exits 0 in 0.4 s. Gate 10 asserts both, because "it opened a window" and "it kept
+the window" are different claims and only the second is what `karat run` promises.
 
 **What is still refused.** Nothing about `ui` in `karatn`; `gui-demo` is inside its subset. The `c`
 backend still refuses `ui` by name (`§ 8.8`) and `karatc` with it — that is a paragraph in

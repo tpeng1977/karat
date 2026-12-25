@@ -2869,3 +2869,26 @@ had measured and a gate that had been silently unable to finish.
   runs prints LF, and three checks that had nothing to do with `ui` failed — the failure was in
   the checker's alphabet, not in the compiler. `fixed`, and the file is asserted pure LF.
 
+## Pass 113 — v0.89, a window that stays (2026-12-25)
+
+- **R113-01 — the image drew one frame and returned; the evaluator keeps the window.** `ui.rs`'s
+  `RunOpts.frames` is `Option<u64>` and its `None` is documented as *until the window is closed*;
+  `__run_body` passed `1` when `--frames` was absent, so the same program left a flash on the
+  screen where `karat run` left a window. `fixed`: `__flagnum("--frames", 0)` and `total <= 0`
+  meaning no budget, in `12 § 8.68`, with gate 10 now asserting that the process is still alive
+  after 3 s. This is rule 14's shape — one engine lowering a shape the other has — and the reason
+  it is worth a pass entry: the gate that existed checked *that a window opened*, which both
+  answers satisfy.
+- **R113-02 — `decreases { 2147483647 - f }` is not a frame ceiling.** An unbounded loop needs a
+  variant, and the loop has no bound of its own, so the variant is `INT32_MAX - f`: strictly
+  decreasing for any run a machine can finish, and not a number the product enforces (rule 10). A
+  reader who sees a large constant inside `decreases` will ask whether Karat caps frames; the
+  section says what the number is for. `fixed` in the text, `kept` as a design.
+- **R113-03 — the C route's `karatn.exe` had been stale since v0.88.** Every number in the
+  canonical table is now from the same build of the same source: `780,462 B`, and the image it
+  writes is the 970,752-byte one the direct backend writes. A size that is not rebuilt after a
+  source change is a number about the previous version, and `ladder` re-derives it every run so the
+  stale copy is only a documentation hazard. `fixed`.
+- **R113-04 — `bootstrap/karatn.ps1` reported 168 checks when there were 169.** The gate counts
+  what it prints; the new stay-open check is one more, and the canonical row and both `measured:`
+  lines in `00 § Canonical numbers` move with it. `fixed`.

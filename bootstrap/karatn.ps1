@@ -1181,9 +1181,22 @@ for ($f = 0; $f -lt 8; $f++) {
 }
 Say ($cGuiI -eq 0 -and $cGuiA -eq 0 -and $frames -eq 8) ("gui-demo --shot: 8 frames, image == karat run, byte for byte (" + (Get-Item (Join-Path $fa 'frame_0000.png')).Length + ' B each)')
 if ($env:SESSIONNAME) {
+    #    A frame budget, when one is asked for: `--frames 2` draws two and leaves.
     $gw = Join-Path $work 'gui-win.err'
     $cGuiW = RunSay $guiExe[0] @('--frames', '2') $gw 'gui-win'
     Say ($cGuiW -eq 0 -and (Get-Item $gw).Length -eq 0) 'gui-demo without --shot: a window, two frames, a closed message loop, exit 0'
+    #    And with no budget at all the window must *stay*: `ui.rs` reads `frames: None` as "until the
+    #    window is closed", and a compiled frame that drew once and returned was the same program
+    #    answering a different question — the user saw a flash (`12 § 8.68`, R113-01). Three
+    #    seconds is long enough that one frame and a return cannot pass and short enough to be a
+    #    gate; the process is then ended from here because a gate cannot press the close box.
+    $wi = Start-Process -FilePath $guiExe[0] -RedirectStandardError (Join-Path $work 'gui-idle.err') -PassThru -NoNewWindow
+    Start-Sleep -Seconds 3
+    $alive = -not $wi.HasExited
+    if ($alive) { Stop-Process -Id $wi.Id -Force }
+    $idleErr = Get-Content (Join-Path $work 'gui-idle.err') -Raw -ErrorAction SilentlyContinue
+    if ($null -eq $idleErr) { $idleErr = '' }
+    Say ($alive -and $idleErr.Trim() -eq '') 'gui-demo with no --frames: the window is still open after 3 s (it runs until it is closed)'
 } else {
     Say $true 'gui-demo without --shot: skipped (no desktop session)'
 }

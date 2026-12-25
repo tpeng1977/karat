@@ -1895,7 +1895,7 @@ same 433,265 B of C out of it.
 The last `00 § Open` item closed: `bootstrap/karatn` compiles `examples/gui-demo` — the crate that
 draws — into a **69,120 B** PE32+ with no C anywhere, and the image draws the same 780×500 frames
 `karat run` draws and opens a window from its own window procedure (`12 § 8.68`). The prelude is
-**Karat source**: `ui_prelude()` returns 777 lines — the `BITMAPINFOHEADER`, `__surface`,
+**Karat source**: `ui_prelude()` returns 779 lines — the `BITMAPINFOHEADER`, `__surface`,
 `impl Canvas`, `__txt`, the stored-deflate PNG writer, `__wndproc`, `__window` — prepended to the
 crate, so a `Canvas` method is compiled by the same path as the crate's own methods. Four compiler
 gaps closed with it: `FIX_GCON` and a 512-word global constant area (a crate-level struct constant
@@ -1931,3 +1931,32 @@ message loop and exits 0 with an empty stderr. `bootstrap/ladder.ps1` **7/7**: 4
 **494,201 B** of C for `karatn` → one `cc -O2` → 522,805 B → a 969,728 B image → the same 969,728 B
 from the compiler that image is → `karatc` as machine code at 339,456 B → the same 494,201 B of C
 out of it.
+
+## Baseline, re-measured 2026-12-25, after the window learned to wait for its close box
+
+`karat run examples/gui-demo` with no `--frames` keeps the window until it is closed; `ui.rs`
+says why in one line (`RunOpts.frames: Option<u64>`, whose `None` is "until the window is
+closed"). The `karatn`-built image drew one frame and returned, so a double-click gave a flash —
+the same program answering a different question on the two engines (rule 14). `__run_body` now
+passes `__flagnum("--frames", 0)` and `total <= 0` means no budget; the loop is `while quit == 0 …
+decreases { 2147483647 - f }` with the budget applied after the draw, which is a termination
+variant and not a frame ceiling (`12 § 8.68`, rule 10). Gate 10 runs the image with no arguments,
+waits 3 s and requires it to still be alive, then ends it — a gate cannot press the close box.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 638
+functions; `diff` **68 files / 158,946 tokens / 0 mismatches**; `shape` **1,102 items / 1 skipped
+form / 0**; `census` **707 functions / 15,064 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1`
+19 checks / 0 failures; `tests/native.ps1` 26/26 over 328,704 B of image;
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1` both
+engines agree inside every ceiling; `bootstrap/subset.ps1` 9/9 compiled and identical to `karat
+run`, 3 refused by name; `bootstrap/gui.ps1` 21/21; `bootstrap/selfhost.ps1` the C fixpoint at
+**158,912 B** and 4/4; `bootstrap/karatn.ps1` **169/169** — stage 0 **756,224 B** (308 fn, 724,440 B
+of x86-64, 713 strings), the fixpoint **970,752 B** identical from the pipe, an argument, the
+compiler's own `write_bytes` and the C route (**780,462 B** of exe), the import section reading
+**100 B** of directory with four descriptors, a 20-byte terminator, four DLL names and **54**
+mirrored slots, section 20 — `gui-demo` identical from stages 0, 1 and 2 (**69,632 B**), eight
+`--shot` frames of 1,170,653 B byte-identical to `karat run`'s, `--frames 2` drawing two and
+exiting 0 with an empty stderr, and a window that is **still open after 3 s** when no budget is
+named. `bootstrap/ladder.ps1` **7/7**: 421,699 B `karatc` → **494,502 B** of C for `karatn` → one
+`cc -O2` → 523,317 B → a 970,752 B image → the same 970,752 B from the compiler that image is →
+`karatc` as machine code at 339,456 B → the same 494,502 B of C out of it.

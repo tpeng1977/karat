@@ -13063,7 +13063,7 @@ fn ui_prelude() -> str {
     s = s + "    }\n";
     s = s + "    let mut c = __surface(app.w, app.h);\n";
     s = s + "    if len(dir) == 0 {\n";
-    s = s + "        return __window(app, c, nf);\n";
+    s = s + "        return __window(app, c, __flagnum(\"--frames\", 0));\n";
     s = s + "    }\n";
     s = s + "    __mkdir(dir);\n";
     s = s + "    let mut ev = __flagnum(\"--every\", 1);\n";
@@ -13109,7 +13109,8 @@ fn ui_prelude() -> str {
     s = s + "}\n";
     s = s + "\n";
     s = s + "/// A window, a DIB, and a loop: `__draw0` into the surface, `BitBlt` onto the window, one\n";
-    s = s + "/// `PeekMessageW` pass between frames. `total` frames and out, or the window closes.\n";
+    s = s + "/// `PeekMessageW` pass between frames. A `total` of 0 is *until the window is closed*, the same\n";
+    s = s + "/// answer `ui.rs` gives when `--frames` is not named; a positive `total` is that many frames.\n";
     s = s + "///\n";
     s = s + "/// The class is registered with `__caddr(__wndproc)`: a window procedure is the one thing in the\n";
     s = s + "/// image the OS calls back, and it is a Karat function like any other (`12 § 8.68`).\n";
@@ -13146,7 +13147,7 @@ fn ui_prelude() -> str {
     s = s + "    let mut f = 0;\n";
     s = s + "    let mut quit = 0;\n";
     s = s + "    let msg = bytes(48);\n";
-    s = s + "    while f < total invariant { f >= 0 } decreases { total - f } {\n";
+    s = s + "    while quit == 0 invariant { f >= 0 } decreases { 2147483647 - f } {\n";
     s = s + "        let mut m = 0;\n";
     s = s + "        while m < 32 invariant { m >= 0 } decreases { 32 - m } {\n";
     s = s + "            if quit != 0 || __win(20, __bptr(msg), 0, 0, 0, 1) == 0 {\n";
@@ -13161,9 +13162,7 @@ fn ui_prelude() -> str {
     s = s + "                m += 1;\n";
     s = s + "            }\n";
     s = s + "        }\n";
-    s = s + "        if quit != 0 {\n";
-    s = s + "            f = total;\n";
-    s = s + "        } else {\n";
+    s = s + "        if quit == 0 {\n";
     s = s + "            c.f = f;\n";
     s = s + "            c.fill_all(Color { r: 0, g: 0, b: 0 });\n";
     s = s + "            __draw0(c);\n";
@@ -13171,6 +13170,9 @@ fn ui_prelude() -> str {
     s = s + "            __win(46, dc, 0, 0, app.w, app.h, c.dc, 0, 0, 13369376);   // BitBlt, SRCCOPY\n";
     s = s + "            __win(13, hwnd, dc, 0, 0);\n";
     s = s + "            f += 1;\n";
+    s = s + "            if total > 0 && f >= total {\n";
+    s = s + "                quit = 2;                // a frame budget was asked for and spent\n";
+    s = s + "            }\n";
     s = s + "        }\n";
     s = s + "        // The host sleeps 14 ms between frames; this image spins until the clock says the same\n";
     s = s + "        // thing, because `Sleep` is not in the import table yet (`12 § 8.68`).\n";
