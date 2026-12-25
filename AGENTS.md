@@ -2011,3 +2011,13 @@ Measured: stage 0 **762,368 B** (309 fn, 725 strings); fixpoint **979,456 B** fr
 byte-identical from the pipe and from an argument; `karat build` route **783,751 B**; `karatc`'s C
 for `karatn` **498,534 B**; `gui-demo` 69,632 B and eight `--shot` frames byte-identical to
 `karat run`; `bootstrap/karatn.ps1` **175/175** (descriptors 120 B, sixty-two hint/name rows).
+v0.93 — the socket table is ten calls, and the two it was missing were `connect` (a client) and
+`inet_pton` (an address, IPv4 or IPv6). `imp_name`'s tail was renumbered in one pass — 54
+`WSAStartup`, 55 `socket`, 56 `connect`, 57 `bind`, 58 `listen`, 59 `accept`, 60 `recv`, 61
+`send`, 62 `closesocket`, 63 `inet_pton` — with `NWSA = 10`, `NIMP = 64`; nothing called the
+eight earlier slots yet, so no fixup moved and `build` was untouched again.
+
+Measured: stage 0 **762,368 B** (309 fn, 727 strings); fixpoint **979,968 B** from 14,146 lines,
+byte-identical from the pipe and from an argument; `karat build` route **783,751 B**; `karatc`'s
+C for `karatn` **498,534 B**; `gui-demo` 70,144 B and eight `--shot` frames byte-identical to
+`karat run`; `bootstrap/karatn.ps1` **175/175** (descriptors 120 B, sixty-four hint/name rows).

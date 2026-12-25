@@ -4144,6 +4144,24 @@ Measured in the same build: stage 0 **762,368 B** (309 fn, 725 strings), fixpoin
 byte-identical from the pipe and from an argument, `karat build` route **783,751 B**, `karatc`'s C
 for `karatn` **498,534 B**, `examples/imports` unchanged at 17 B (it prints a literal, not the
 table), gate 10 **175/175**.
+### 8.72 The socket table, ten calls
+
+Rung D's table gained a client and an address: 54 `WSAStartup`, 55 `socket`, 56 `connect`,
+57 `bind`, 58 `listen`, 59 `accept`, 60 `recv`, 61 `send`, 62 `closesocket`, 63 `inet_pton`.
+`NWSA` went 8 -> 10, `NIMP` 62 -> 64, and no descriptor or offset moved, because the import
+block is a prefix sum over `imp_name`: one DLL row, ten name rows, still 120 B of descriptors.
+
+The renumbering was free because none of the eight earlier slots had a caller — the table was
+written before the calls — so `imp_name`'s tail was rewritten in one pass instead of appended
+to. `inet_pton` is here rather than a hand-written parser in Karat source: it takes the
+`AF_INET` or `AF_INET6` family and a NUL-terminated string and writes 4 or 16 bytes, which is
+the whole address field of a `sockaddr_in` or a `sockaddr_in6`, and it makes IPv4 and IPv6 one
+code path. The other nine calls are the sequence a server needs and the three a client needs,
+so the next step, the calls themselves, has no slot left to add.
+
+The gate keeps three structural checks: five descriptors followed by a 20-byte terminator
+(120 B), each descriptor naming its own DLL in order, and sixty-four hint/name rows in slot
+order with every ILT slot mirrored in the IAT.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

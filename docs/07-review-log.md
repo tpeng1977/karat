@@ -2953,3 +2953,18 @@ had measured and a gate that had been silently unable to finish.
 - **R116-03 — tests were run before the claim, not after.** Both gate runs in this version started
   from a rebuilt stage 0 and finished with a full log; the first one failed on the expectation
   above and was not waved through. `kept`.
+## Pass 117 — v0.93, the tenth and eleventh socket calls
+
+- **R117-01 — a renumbering is only free while nothing calls the table.** The `ws2_32` block was
+  rewritten in place rather than appended to, because all eight earlier slots had no caller in
+  the compiler. The check that this was true was the fixpoint: if any fixup had held a slot
+  number, stage 0 and stage 1 would have disagreed on the image. They did not — 979,968 B, byte
+  for byte, three ways. `kept`.
+- **R117-02 — IPv6 was admitted with the address parser, not as a promise.** `inet_pton` takes
+  the family and the text and writes 4 or 16 bytes, so the fixture that fills a `sockaddr_in`
+  or a `sockaddr_in6` has one code path for both families. The alternative, a hand-written
+  parser in Karat, would have been 6,000 bytes of code with no second opinion. `kept`.
+- **R117-03 — the gate's row list moved with the table.** `$slotWant` gained `connect` after
+  `socket` and `inet_pton` at the end, `$slot -eq 62` became `64`, and the sentence said
+  sixty-four. A table assertion that counts rows but reads the old names would have passed
+  while the image carried the wrong exports. `kept`.

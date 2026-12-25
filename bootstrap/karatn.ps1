@@ -316,7 +316,8 @@ $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadF
               'CreateSolidBrush', 'CreatePen', 'GetStockObject', 'SetTextColor', 'SetBkMode', 'TextOutW',
               'GetTextExtentPoint32W', 'CreateFontW', 'BitBlt', 'Ellipse', 'RoundRect', 'MoveToEx', 'LineTo',
               'SetTextAlign', 'sin', 'cos',
-              'WSAStartup', 'socket', 'bind', 'listen', 'accept', 'recv', 'send', 'closesocket')
+              'WSAStartup', 'socket', 'connect', 'bind', 'listen', 'accept', 'recv', 'send', 'closesocket',
+        'inet_pton')
 $dllOk = $true; $rowOk = $true; $hintOk = $true
 $slot = 0
 for ($d = 0; $d -lt 5; $d++) {
@@ -340,7 +341,7 @@ for ($d = 0; $d -lt 5; $d++) {
     }
 }
 Say ($dllOk) 'each descriptor names its own DLL, in order: kernel32, user32, gdi32, ucrtbase, ws2_32'
-Say (($rowOk -and $slot -eq 62)) 'sixty-two hint/name entries in slot order, each ILT slot mirrored in the IAT'
+Say (($rowOk -and $slot -eq 64)) 'sixty-four hint/name entries in slot order, each ILT slot mirrored in the IAT'
 Say ($hintOk) 'every entry begins with the ordinal 0 and ends with a NUL'
 
 # 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one

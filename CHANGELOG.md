@@ -1,3 +1,21 @@
+## v0.93 — connect and inet_pton: the socket table is now ten calls
+
+Rung D's table was two calls short of a conversation: a client needs `connect`, and an address
+needs a parser. The `ws2_32.dll` block is renumbered in one pass — 54 `WSAStartup`, 55 `socket`,
+56 `connect`, 57 `bind`, 58 `listen`, 59 `accept`, 60 `recv`, 61 `send`, 62 `closesocket`,
+63 `inet_pton` — so `NWSA = 10` and `NIMP = 64`. Nothing in the compiler called any of the eight
+slots before this version, which is why the renumbering cost one block of `imp_name` and no
+fixups; `build` and the import-block offsets were left alone again.
+
+`inet_pton` is the address half of IPv6: one call turns `127.0.0.1`, `::1` and `fe80::1:2:3:4`
+into the 4 or 16 bytes a `sockaddr_in` or a `sockaddr_in6` holds, so the fixture that fills a
+socket address carries no hand-written parser and does not have to know which family it is
+holding. The gate asserts the shape: 120 B of descriptors, five DLLs in order, 64 hint/name
+rows.
+
+Measured: `bootstrap/karatn.ps1` **175/175**; stage 0 762,368 B (309 fn, 727 strings); fixpoint
+**979,968 B** from 14,146 lines; `karat build` route 783,751 B; `gui-demo` 70,144 B with its
+eight `--shot` frames still byte-identical to `karat run`.
 ## v0.92 — the fifth DLL, and nothing calling it yet
 
 Rung D of the ladder starts with a table rather than a socket: a socket call is a slot number, and
