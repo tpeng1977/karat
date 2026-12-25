@@ -103,6 +103,10 @@ pub struct StructDecl {
 pub struct ImplBlock {
     pub ty: String,
     pub fns: Vec<FnDecl>,
+    /// `pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };` — an associated constant,
+    /// evaluated once into `Interp::consts` under the key `Type::NAME` (`12 § 8.64`). Its name is
+    /// an item of the `impl`, not a variable of the crate.
+    pub consts: Vec<(String, Expr)>,
     #[allow(dead_code)]
     pub line: u32,
 }
@@ -537,6 +541,7 @@ impl Parser {
         }
         self.expect_p("{")?;
         let mut fns = Vec::new();
+        let mut consts = Vec::new();
         while !self.at_p("}") && !self.at_eof() {
             while self.at_p("#") {
                 self.skip_attr()?;
@@ -546,6 +551,12 @@ impl Parser {
             }
             if self.at_id("fn") {
                 fns.push(self.parse_fn()?);
+            } else if self.at_id("const") {
+                // An associated constant is the same item a crate-level `const` is, with the type
+                // name in front of the key. `parse_const` eats the keyword itself.
+                if let Some((name, e, _)) = self.parse_const()? {
+                    consts.push((name, e));
+                }
             } else if self.at_p("}") {
                 break;
             } else {
@@ -553,7 +564,7 @@ impl Parser {
             }
         }
         self.expect_p("}")?;
-        Ok(ImplBlock { ty, fns, line })
+        Ok(ImplBlock { ty, fns, consts, line })
     }
 
     fn parse_const(&mut self) -> Result<Option<(String, Expr, u32)>, ParseError> {

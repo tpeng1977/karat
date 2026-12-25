@@ -292,6 +292,17 @@ impl Interp {
             let v = self.eval(e, &globals).map_err(|c| self.describe(c))?;
             self.consts.insert(name.clone(), v);
         }
+        // An associated constant is a crate constant whose key carries the type it belongs to:
+        // `impl Color { pub const WHITE: Color = … }` is read as `Color::WHITE`, and that is the
+        // shape `01 § 3` gives every item — where it is written does not decide whether a name
+        // exists (`12 § 8.64`). `Color::WHITE` also has a native answer above, for a crate that
+        // imports `ui` without carrying `vendor/ui`'s text; this is the general form of it.
+        for imp in &prog.impls {
+            for (name, e) in &imp.consts {
+                let v = self.eval(e, &globals).map_err(|c| self.describe(c))?;
+                self.consts.insert(format!("{}::{}", imp.ty, name), v);
+            }
+        }
         let Some(main) = self.fns.get("main").cloned() else {
             return Err("no `fn main()` in this crate".to_string());
         };

@@ -829,6 +829,7 @@ What is left, all refused **by name with a file and a line**, none of them silen
 | a closure anywhere but the one `on_draw` argument | `this closure has no lowering: on_draw is the one place the c backend takes a closure` | a capture list for every closure, an environment struct per closure type, and an indirect-call ABI — § 8.23 does the `on_draw` half with file-scope slots, which is enough because there is exactly one callback and it lives as long as the process |
 | `.pop`/`.clear` | `` `pop` is not a method the `c` backend implements`` | a shrink rather than a growth: `push` proves the model by withdrawing the length proofs it invalidates (§ 8.21), and there is no equivalent move for a length that shrinks under a proof already made |
 | `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
+| `{}` on a runtime value (`Color`, `Rect`) | `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet; `karat run` prints `Color { … }` `` | a `krt_show_N_Color` per runtime type, emitted the way `krt_show_S_…` is for a struct a crate declares (`§ 8.50`) — the value is the runtime's `krt_color`, so the rendering has to be the runtime's too (`§ 8.64`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
@@ -3565,7 +3566,7 @@ window at all. `Color` is three components, `Rect` is four numbers, and the two 
 That is the ordinary struct lowering this compiler already has, and it is now lowered — by
 prepending the source those four items would have been to the unit before it is read
 (`ui_prelude`), so a crate that imports `ui::{Color, Rect}` compiles like one that had declared
-them itself. The prelude is twenty-four lines: two `struct`s with `i64` fields in the order
+them itself. The prelude is twenty-seven lines: two `struct`s with `i64` fields in the order
 `karat run`'s objects carry them, and two `impl`s whose constructors store what they were given. A
 field read is a slot read, a whole value through `{}` prints as `Color { r: 10, g: 20, b: 30 }`, and
 a field written back is a slot write.
@@ -3585,25 +3586,31 @@ is refused *by that name*:
 | `use ui::{App, Canvas, Color, Rect, Exit};` (all of `examples/gui-demo`) | `` `ui::App` is not in this compiler's subset (docs/12 § 8.63) `` |
 | `use ui;` | `` `use ui;` imports the whole window module, which is not in this compiler's subset `` |
 | `use ui::*;` | `` `ui::*` is not in this compiler's subset `` |
-| `Color::WHITE` in code | `` `ui::Color::WHITE` is not in this compiler's subset `` |
+| `Color::WHITE` in code | it compiles: a constant of a runtime type is a value since § 8.64 |
 | a name this compiler does not know | `ui` is imported with a name that is not `Color` or `Rect` |
 
 The last row is the one place the message cannot carry the name: this file builds a `str` out of
 bytes in exactly one place (the prelude), and a comparator table of six literals was cheaper than a
 string builder for a diagnostic.
 
-`Color::WHITE` is the interesting case. `vendor/ui` declares it as a `pub const` inside
-`impl Color`, and no engine here lowers an `impl` constant — `scan_impl` reads methods, and the
-declaration answers `check 80` on its own. So the name has no value, and a program that reads it is
-refused rather than left to a byte offset. That check looks at *code only*: a `//` comment, a
-`/* */` block and a string literal are skipped, because `examples/gui-demo` is documented in
-exactly the sentences that mention this name, and v0.43 shipped the same false refusal once already
-(`07` Pass 67, R67-08). A comment that says `Color::WHITE` is documentation; a program that reads
-it is a program this compiler cannot answer.
+`Color::WHITE` **was** the interesting case, and it is history as of `§ 8.64`: `vendor/ui`
+declares it as a `pub const` inside `impl Color`, this compiler read an `impl` block as a list of
+functions only, and the declaration answered `check 80` on its own. So the name had no value, and a
+program that read it was refused rather than left to a byte offset. That check looked at *code
+only* — a `//` comment, a `/* */` block and a string literal were skipped, because
+`examples/gui-demo` is documented in exactly the sentences that mention this name, and v0.43 shipped
+the same false refusal once already (`07` Pass 67, R67-08).
+
+The refusal is gone, and nothing about it was weakened: an `impl` constant is a value in all three
+engines now, the prelude declares the three `Color` constants `karat run` answers (so `WHITE` is
+the prelude's like any other value), and `ui_white` with its fourth refusal code was **deleted**
+rather than bypassed. What survives of that paragraph is the rule it was about: a name in a comment
+is documentation, and `ui-comment` still compiles, runs and prints.
 
 Two consequences worth writing down. Prepending the prelude moves every byte offset the parser
-sees afterwards by its own length, **353 B** for a crate that imports `ui` — which is why the
-refusals here name types instead of positions. And the Rust direct backend (`karat native`) still
+sees afterwards by its own length, **535 B** for a crate that imports `ui` (182 of them the three
+constants `§ 8.64` added) — which is why the refusals here name types instead of positions. And
+the Rust direct backend (`karat native`) still
 refuses `ui` whole: `Color::rgb` is an associated function and that backend has no rule for calling
 one (`§ 8.8`), so this is the one compiler of the three with the two types, and its sentence is the
 one it printed before, unchanged. The inversion `§ 8.25` ends on is now visible in both directions,
@@ -3611,18 +3618,119 @@ and neither direction is a lie: each backend says what it can do.
 
 **The gate.** `bootstrap/karatn/examples/ui-types.krt` is the thirty-fourth fixture: one crate that
 imports `ui::{Color, Rect}`, reads three fields, prints two whole values, asks for a component out
-of range (`300` and `-1`), writes a field back, and takes a `Color` that came out of a function.
-Its six lines must equal what `karat run` prints for the same source, byte for byte — the
-expectation was taken from the interpreter first, and it is `118 B` of text. Four refusal checks in
-`bootstrap/karatn.ps1` (section 4b) assert each row of the table above with its own exit code 65 and
-an empty image, and a fifth compiles a file whose comment mentions `Color::WHITE` and whose code
-does not, which must print `Color { r: 1, g: 2, b: 3 }`.
+of range (`300` and `-1`), writes a field back, takes a `Color` that came out of a function, and
+reads the three constants `§ 8.64` gave the prelude. Its eight lines must equal what `karat run`
+prints for the same source, byte for byte — the expectation was taken from the interpreter first,
+and it is `132 B` of text. Three refusal checks in `bootstrap/karatn.ps1` (section 4b) assert each
+row of the table above with its own exit code 65 and an empty image; a fourth compiles the name
+that table used to refuse — `Color::WHITE` — and runs it, which prints `255 255`; and a fifth
+compiles a file whose comment mentions the name and whose code does not, which must print
+`Color { r: 1, g: 2, b: 3 }`.
 
-**Measured.** Stage 0 (`karat native bootstrap/karatn`) is **673,792 B**, 302 functions, 667,963 B
-of x86-64, 164 strings — up 7,680 B over v0.82 and five functions, since `uses_ui` became `ui_scan`,
-`ui_white`, `ui_allowed`, `ui_code`, `ui_name` and `ui_prelude`; the fixpoint is **811,520 B**. The
-`ui-types` image is 15,872 B and prints `118 B`. `bootstrap/karatn.ps1` is **155/155**, and
-the other thirteen gates are the ones that were already green.
+**Measured.** Stage 0 (`karat native bootstrap/karatn`) is **677,376 B**, 302 functions, 671,586 B
+of x86-64, 166 strings — up 3,584 B and 2,873 B over v0.83, since `ui_white` left and `assoc_const`
+arrived; the fixpoint is **815,104 B** and the C route is **708,599 B**. The `ui-types` image is
+16,384 B and prints `132 B`. `bootstrap/karatn.ps1` is **158/158**, and the other thirteen gates
+are green in the same run.
+
+### 8.64 A `const` inside an `impl` is a value, in all three compilers
+
+`vendor/ui` declares one constant, and it is the shape this version is about:
+
+    impl Color { pub const WHITE: Color = Color { r: 255, g: 255, b: 255 }; }
+
+`01 § 3` says every item is order-independent and that a `const` is an item wherever it is written.
+Until v0.83 that was true of a `const` at the top of a file and false of one inside an `impl`
+block, in three different ways — and the three ways are worth writing down separately, because
+each was a *different* refusal of the same program:
+
+| engine | what `Color::WHITE` was before this version |
+|---|---|
+| `karat run` | three names hardcoded in `Expr::Path` (`WHITE`, `BLACK`, `GRAY`, `interp.rs`'s `native_assoc`), and a `P::ZERO` the program declared itself was ``undefined name `P::ZERO` `` |
+| `karat build` | ``cannot infer the type of `Color::WHITE` `` — the `c` backend had no rule for a path with `::` in value position, so a constant whose value it must emit was refused |
+| `karatn` | the whole of `ui` minus `Color` and `Rect`, and the associated constant refused by name (`§ 8.63`) |
+| `karat native` | ``the name `ZERO` in value position is not in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C`` — and the second half of that sentence was **false** |
+
+So the fix is the general shape, not the four names: `Type::NAME` in value position is a constant
+of the type, read as a value.
+
+**The mechanism, engine by engine.** The interpreter evaluates a crate-level constant into its
+global table, and now walks `prog.impls` afterwards, evaluates each `impl`'s constants the same
+way, and stores them under the key `format!("{}::{}", imp.ty, name)` — which is exactly the key
+`Expr::Path` already builds for a two-segment path, so the lookup needed nothing. `cgen` records
+the same pairs in `collect()` (before the `native_ty` skip, because `Color::WHITE` is a constant
+of a *runtime* type whose body belongs to the runtime and whose value belongs to the crate), emits
+them as `static const krt_color C_Color_WHITE = ((krt_color){…});`, and `path()`/`ty()` read the
+pair as a constant of that type. The three `Color` constants the runtime owns are a table
+(`ui_const_ty`) rather than a `static`, because a crate that imports `ui` writes no `impl` for it:
+`((krt_color){(int64_t)255, (int64_t)255, (int64_t)255})` is the value, and its type is
+`Ty::Struct("Color")`.
+
+`karatn` is the engine where this cost something, and the cost is one word. `scan_impl` and
+`parse_impl` met two items they did not know — `pub` and `const` — and both now step over `pub`
+and hand `const` to the one parser that reads constants (`parse_const`), with `S_CURSD` set to the
+`impl`'s struct id for the length of the block. The struct-valued constant table `S_SCONST` grew
+from four words per entry to six: the name range, the value range, **the owner** (the struct id,
+`0` for a crate-level constant) and **the slot** `struct_consts` builds the value into. The owner
+is what makes the name readable *through the type*; the slot is what makes it readable at all
+without searching the symbol table by text. `expr_assoc` — the function that turns `Type::NAME`
+into a call — now asks `mt_find` first and falls back to `assoc_const`, which finds the entry by
+owner and name text, loads the address the slot holds, and then lets the text after it continue
+(`Color::WHITE.r` is a field of the block, `Color::WHITE.at(3)` a method on it). `expr_struct_kind`
+learned the same shape, so `let w = Color::WHITE;` keeps `w` a struct instead of a number. And the
+prelude (`§ 8.63`) now declares the three constants `karat run` answers:
+
+    impl Color {
+        pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };
+        pub const BLACK: Color = Color { r: 0, g: 0, b: 0 };
+        pub const GRAY: Color = Color { r: 128, g: 128, b: 128 };
+        fn rgb(r: i64, g: i64, b: i64) -> Color { … }
+    }
+
+That is why `ui_white` — the scan that looked for the name in code so it could be refused — is
+**deleted** rather than kept, and with it the fourth refusal code in `ui_name`. The prelude grew
+from 353 B to 535 B and from twenty-four lines to twenty-seven.
+
+**What is still refused, and by whom.** Two rows, and they are in the table of `§ 8.8`:
+
+| shape | `karat run` | `karat build` | `karatn` | `karat native` |
+|---|---|---|---|---|
+| `Type::NAME` where the value is a struct | yes | yes | yes | refused by name (`§ 8.8`) |
+| `Type::NAME` where the value is a number or a string | yes | yes | `check 94` | refused by name (`§ 8.8`) |
+| `{}` on a runtime value (`Color`, `Rect`) | `Color { r: 10, g: 20, b: 30 }` | refused by name, this version | yes | refused with the whole of `ui` |
+
+The `check 94` row is `karatn`'s: a number or a string constant inside an `impl` would need the
+name tables keyed by the owner, and this compiler's `S_CONST`, `S_TCONST` and `S_FCONST` are keyed
+by the name alone. It is refused at the item, by number, instead of being read as a crate-level
+constant with a name nobody wrote — and the day those three tables grow an owner word, the row
+moves down one line rather than out of the table.
+
+The third row closed a bug this version found rather than caused. `println!("{}", w)` on a
+`Color` used to emit `krt_put_s(w_1, 0, 0)` — `krt_put_s` takes a `krt_str`, the argument was a
+`krt_color`, and `cc` rejected the generated C with its own words about a type mismatch, which
+`karat build` reported as "this is a bug in the backend". That was true, and it is now a refusal
+that names the type: `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet;
+`karat run` prints `Color { … }` ``. The rendering exists in `karatc` (`§ 8.50`) and in `karatn`;
+`cgen` has it for structs a crate declares (`krt_show_S_…`) and not for a runtime type, so it says
+so instead of emitting C that cannot compile.
+
+**The gate.** `bootstrap/karatn/examples/assoc-const.krt` is the thirty-fifth fixture: two structs,
+two `impl` blocks with `pub const` values, and five lines — the value bound to a local and read as
+fields, a field of the path itself, a method called on the value (`P::ONE.at(3)`), a second type's
+constant multiplied by a crate-level one, and `P::ZERO.x + Q::TWO.n`. Every line was taken from
+`karat run` first and is printed byte for byte by stage 0, stage 1 and stage 2 of the compiler.
+`ui-types` (`§ 8.63`) gained the other half: `Color::WHITE`, `Color::GRAY` and `Color::BLACK`
+read as values, eight lines and 132 B. The `c` backend and the evaluator are checked by
+`tests/proofs.ps1` on the same sources, and `karat native`'s refusal is the sentence `§ 8.8`
+records.
+
+**Measured.** Stage 0 is **677,376 B** (302 functions, 671,586 B of x86-64, 166 strings) against
+673,792 B in v0.83: `ui_white` (52 lines) left, `assoc_const` (29 lines) and the two item branches
+arrived, and the prelude grew 182 B, which is 182 of every image a `ui` crate links. The fixpoint
+is **815,104 B**, and 815,104 B is also what the pipe, the argument form, the compiler's own
+file write and the C route produce. `assoc-const.exe` is 12,800 B and prints 15 B; `ui-types.exe`
+is 16,384 B and prints 132 B. `bootstrap/karatn.ps1` is **158/158**: one refusal check removed
+(the name that is now a value), four added — the fixture's three and the positive check.
 
 ## 9. Every core, and the device when there is one
 

@@ -2626,3 +2626,61 @@ Four questions about a change whose whole point is that a number stopped being w
   in three engines — are `12 § 8.63` and `12 § 8.8`'s columns, which is where the method tables
   already live (`07` R106-04). `kept`, and the item exists so the next person to add a `ui` name
   knows the question was asked and answered rather than overlooked.
+## Pass 108 — v0.84: a `const` inside an `impl` is a value, and two refusals replace one
+
+- **R108-01 — three engines, three different refusals of one line of `vendor/ui`.** `impl Color {
+  pub const WHITE: Color = Color { r: 255, g: 255, b: 255 }; }` is an item by `01 § 3`, and each
+  engine disagreed with it differently: the evaluator answered the name from three hardcoded
+  strings in `Expr::Path` (and ``undefined name `P::ZERO` `` for a type the crate declared itself),
+  `cgen` said ``cannot infer the type of `Color::WHITE` ``, `karatn` refused the name by a scan of
+  the source, and `karat native` said a sentence whose second clause was false. Four refusals of
+  one shape is not four bugs, it is one missing shape — so the fix is `Type::NAME` **in value
+  position** in all three compilers, and `Color::WHITE` became a road test. `fixed`.
+
+- **R108-02 — the false half of a truthful sentence.** ``the name `ZERO` in value position is not
+  in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C`` has been printed since
+  the direct backend learned `V::assoc(..)`, and for an `impl` *constant* it was false: the `c`
+  backend refused the same name one line later with a type-inference error. A help line that
+  promises another engine is a claim like any other, and this one is true now, which is the
+  cheapest way to fix it. `fixed`, and kept honest by `tests/agree.ps1` running both compilers on
+  the same source.
+
+- **R108-03 — the print path was a miscompile that `cc` was reporting.** With `ty()` answering
+  `Ty::Struct("Color")` for the constant, `println!("{}", w)` emitted `krt_put_s(w_1, 0, 0)`
+  — `krt_put_s` takes a `krt_str` — and the "diagnostic" the author saw was `cc`'s. That bug was
+  older than this version: `println!("{}", Color::rgb(1, 2, 3))` did the same thing, because
+  `str_of` has a rendering for a struct a *crate* declares (`krt_show_S_…`) and no rendering for a
+  runtime type. It is a refusal that names the type now, a row in `§ 8.8`, and the rendering it
+  would take is written beside it. `fixed` as a refusal, `moved` as a feature.
+
+- **R108-04 — `S_CURSD` was declared in v0.43 and never written.** The struct-constant table needed
+  to know which `impl` declared the name, and the state word for "the struct whose `impl` is being
+  compiled" was already there, at index 24, unused since the day it was added — a constant nothing
+  sets is a comment. `scan_impl` and `parse_impl` set it on entry and clear it on exit, and the
+  owner is the fifth word of the `S_SCONST` entry. `fixed`.
+
+- **R108-05 — a refusal is deleted by closing the gap, not by widening it.** `ui_white` existed to
+  find the one name the compiler could not lower, and it was careful work (it skipped comments and
+  strings because v0.43 shipped the same false refusal once). With the feature, the scan and its
+  fourth refusal code have no subject: keeping either would mean a program refused for a name the
+  compiler now understands. Both are gone, and the prelude declares the three constants instead.
+  `fixed`, and the gate's `ui-white` check became a positive one so the deletion is asserted, not
+  assumed.
+
+- **R108-06 — "twenty-four lines" and "353 B" were measurements, and both moved.** The prelude grew
+  three `pub const` lines; `§ 8.63` said 353 B and `§ 8.64` says 535 B, measured by assembling the
+  same literals the compiler assembles. A number in this repository is either re-measured in the
+  change or stale, and the prelude's length is a byte offset every `ui` crate pays. `fixed`.
+
+- **R108-07 — one shape lowerable and one not is a table, not a silence.** A number-or-string
+  constant inside an `impl` still has no lowering in `karatn` (`S_CONST`, `S_TCONST`, `S_FCONST`
+  are keyed by name alone), so it is `check 94` at the item — and both engines that read a value
+  fold it, so `§ 8.8` and `§ 8.64` carry the row with the sentence it would take (an owner word in
+  three tables). `kept`, with the gap named, which is what rule 14 asks for.
+
+- **R108-08 — a fixture is a program, and both halves of a feature need one.** `ui-types` proved the
+  two types; nothing proved a constant of a *user's* struct, which is the shape the change is
+  actually about. `assoc-const.krt` is the thirty-fifth fixture: two `impl` blocks, five lines,
+  an expectation taken from `karat run` first — value, field of the path, method on the value, a
+  second type's constant, and a crate-level constant in the same program so the owner word cannot
+  become mandatory by accident. `fixed`.

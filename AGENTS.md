@@ -83,9 +83,9 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,505 lines)
-  examples/            thirty-four fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
-                       and 2 (12 § 8.11)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,551 lines)
+  examples/            thirty-five fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
+                       and 2 (12 § 8.11; the two newest are `ui-types`, 12 § 8.63, and `assoc-const`, 12 § 8.64)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)
 bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtures, the argument
@@ -1824,3 +1824,41 @@ strings), the fixpoint **811,520 B** identical from the pipe, an argument, the c
 `bootstrap/ladder.ps1` **7/7** — 417,507 B `karatc`, **423,169 B** of C for `karatn`,
 **454,963 B** after one `cc -O2`, the 811,520 B image from stages 3 and 4, `karatc` as machine code at
 292,864 B, and stage 0b at 240,640 B of machine code writing the same 423,169 B of C.
+
+## Baseline, re-measured 2026-12-25, after a `const` inside an `impl` became a value
+
+`Color::WHITE` is an item of `vendor/ui`, and until v0.84 four engines refused it four different
+ways: `karat run` answered the name from three hardcoded strings in `Expr::Path` (and
+``undefined name `P::ZERO` `` for a struct a crate declared itself), `karat build` said ``cannot
+infer the type of `Color::WHITE` ``, `karatn` refused the name by scanning the source, and
+`karat native` printed a help line whose second clause was false. `Type::NAME` in value position is
+a value in all three compilers now: the evaluator folds `prog.impls[].consts` in as `Type::NAME`;
+the `c` backend emits `static const C_T_NAME` (`ui_const_ty` supplies the three `ui` names); and
+`karatn`'s `S_SCONST` entry grew from four words to six — the owner struct id and the value's slot
+— with `S_CURSD`, declared in v0.43 and never written until now, naming the `impl` being read,
+`struct_consts` filling the slot, `assoc_const` loading it and `expr_member` taking the trailing
+`.` (`12 § 8.64`).
+
+Two refusals replaced one miscompile and one false promise: `` `{}` `` on a runtime value is a
+named `cgen` refusal (`krt_put_s` takes a `krt_str`, and the old "diagnostic" was `cc`'s), and a
+number-or-string `impl` constant is `karatn`'s `check 94`; `ui_white` and its fourth refusal code
+were deleted with the feature they worked around, and `ui-types` asserts the constants print
+(`255 255`, `128 0`) instead of asserting a refusal.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 632
+functions, 375 goals; `diff`/`shape`/`census` **66 files / 150,135 tokens / 1,081 items / 695
+functions / 13,848 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks /
+0 failures; `tests/native.ps1` 26/26 over 328,704 B of image; `tests/proofs.ps1` 11 crates / 113
+comparisons / 0 failures; `tests/bench.ps1` both engines agree inside every ceiling;
+`bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`stage2.c == stage1.c`, FNV-1a
+`1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 by `karatc` and identical to `karat run`,
+3 refused by name; `bootstrap/gui.ps1` 21/21 (3/3 frames, 1,170,653 B of PNG, 379,621 B of P3).
+
+`bootstrap/karatn.ps1` **158/158** — the new fixture is `examples/assoc-const.krt`, 12,800 B of
+image and 15 B of output — with stage 0 at **677,376 B** (302 fn, 671,586 B of x86-64, 166
+strings) and the fixpoint at **815,104 B**, identical from the pipe, from an argument, from the
+compiler's own file write and from the C route (**708,599 B**). `bootstrap/ladder.ps1` **7/7** —
+417,507 B `karatc` → **425,439 B** of C → one `cc -O2` → 455,987 B → an 815,104 B image → the same
+815,104 B from the compiler that image is → `karatc` as machine code at 292,864 B → the same
+425,439 B of C out of it; the rung before the `cc`, `karat native bootstrap/karatc`, is still
+240,640 B and writes that same C.

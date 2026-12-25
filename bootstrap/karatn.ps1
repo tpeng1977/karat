@@ -216,11 +216,16 @@ $expected = @{
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
     # The one crate in this list that imports `ui`: two value types, their constructors, their
     # fields, a whole value through `{}`, one component out of range where `as u8` truncates, one
-    # field written back, and a value that came out of a function (`12 § 8.63`).
-    'ui-types' = "10 3`nColor { r: 10, g: 20, b: 30 }`nRect { x: 1, y: 2, w: 3, h: 4 }`n44 255 7`n0 0 15 10`nColor { r: 200, g: 100, b: 50 }`n"
+    # field written back, a value that came out of a function, and the three constants the
+    # prelude declares inside `impl Color` (`12 § 8.63`, `12 § 8.64`).
+    'ui-types' = "10 3`nColor { r: 10, g: 20, b: 30 }`nRect { x: 1, y: 2, w: 3, h: 4 }`n44 255 7`n0 0 15 10`nColor { r: 200, g: 100, b: 50 }`n255 255`n128 0`n"
+    # A `const` inside an `impl` is a value: `Type::NAME` read as a whole, bound to a local, as a
+    # field, as a receiver for a method, from a second `impl`, and a crate-level constant read by
+    # its bare name in the same program (`12 § 8.64`).
+    'assoc-const' = "0 0`n1 1`n5`n20`n2`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -504,8 +509,9 @@ $said = (Get-Content (Join-Path $work 'bad2.err') -Raw).Trim()
 $empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
 Say ($said -like 'karatn: cannot parse*' -and $empty -and $p.ExitCode -eq 65) ("stage 1 refused it too, wrote no image, exit 65: `"$said`"")
 
-#    Refusals by name, not by byte offset — four of them, because `ui` now has two value types this
-#    compiler lowers and a window it does not (`12 § 8.63`). `examples/gui-demo` is the crate that
+#    Refusals by name, not by byte offset — three of them, because `ui` now has two value types
+#    this compiler lowers (with their constants, `12 § 8.64`) and a window it does not
+#    (`12 § 8.63`). `examples/gui-demo` is the crate that
 #    reaches for the window, and it imports `App` first, which is the name the sentence carries. The
 #    parser used to answer `cannot parse near byte 478 (check 92)` — the byte offset of the first
 #    `const` a typed constructor hides behind — which names nothing a reader can act on.
@@ -517,13 +523,13 @@ $said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
 $empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
 Say ($p.ExitCode -eq 65 -and $empty -and $said.Contains('ui::App') -and $said.Contains('not in this compiler')) ("stage 0 refused gui-demo by the name it is missing, wrote no image, exit 65: `"$said`"")
 
-#    The three other shapes of the same import, each refused by its own name: the whole module, the
-#    glob, and the associated constant `impl Color` declares — the last one in *code* only, so a
-#    comment that mentions the name is documentation and a program that only mentions it compiles.
+#    The other shapes of the same import, each refused by its own name: the whole module and the
+#    glob. The associated constant `impl Color` declares used to be the third — it is a *value*
+#    since `12 § 8.64`, so the check below compiles it and runs it instead, and the name it
+#    prints is the name that used to be refused.
 $uiRules = @(
     @{ n = 'ui-bare';  src = 'use ui;' + "`n" + 'fn main() { println!("1"); }';                                  want = 'imports the whole window module' },
-    @{ n = 'ui-glob';  src = 'use ui::*;' + "`n" + 'fn main() { println!("1"); }';                                want = 'ui::*' },
-    @{ n = 'ui-white'; src = 'use ui::{Color};' + "`n" + 'fn main() { let w = Color::WHITE; println!("{} {}", w.r, w.g); }'; want = 'ui::Color::WHITE' }
+    @{ n = 'ui-glob';  src = 'use ui::*;' + "`n" + 'fn main() { println!("1"); }';                                want = 'ui::*' }
 )
 foreach ($r in $uiRules) {
     $sp = Join-Path $work "$($r.n).krt"
@@ -536,6 +542,20 @@ foreach ($r in $uiRules) {
     $empty = (-not (Test-Path $spExe)) -or ((Get-Item $spExe).Length -eq 0)
     Say ($p.ExitCode -eq 65 -and $empty -and $said.Contains($r.want) -and $said.Contains('not in this compiler')) ("$($r.n):" + ' refused by name, wrote no image, exit 65: `"' + $said + '`"')
 }
+#    The name that used to be refused, now compiled by both stages and run: a constant of a
+#    runtime type is a value like any other (`12 § 8.64`).
+$uiWhite = Join-Path $work 'ui-white.krt'
+[IO.File]::WriteAllText($uiWhite, 'use ui::{Color};' + "`n" + 'fn main() { let w = Color::WHITE; println!("{} {}", w.r, w.g); }', (New-Object Text.UTF8Encoding($false)))
+$uiWhiteExe = Join-Path $work 'ui-white.exe'
+$p = Start-Process $stage0 -ArgumentList ('"' + $uiWhite + '"'), ('"' + $uiWhiteExe + '"') -RedirectStandardOutput (Join-Path $work 'ui-white.out') -RedirectStandardError (Join-Path $work 'ui-white.err') -PassThru -NoNewWindow
+if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'ui-white: stage 0 did not finish in 30 s' }
+$uiWhiteRun = Join-Path $work 'ui-white.run.out'
+$q = Start-Process $uiWhiteExe -RedirectStandardOutput $uiWhiteRun -RedirectStandardError (Join-Path $work 'ui-white.run.err') -PassThru -NoNewWindow
+if (-not $q.WaitForExit(30000)) { $q.Kill(); throw 'ui-white.exe did not finish in 30 s' }
+$got = Get-Content $uiWhiteRun -Raw -ErrorAction SilentlyContinue
+if ($null -eq $got) { $got = '' }
+$got = $got.Trim()
+Say ($p.ExitCode -eq 0 -and $q.ExitCode -eq 0 -and $got -eq '255 255') ('`Color::WHITE` is a value now: it compiles and prints "' + $got + '"')
 #    And the same file with the name in a comment and not in code: prepending the prelude must not
 #    turn documentation into a refusal, which is the mistake this check exists to keep.
 $uiDoc = Join-Path $work 'ui-comment.krt'

@@ -78,6 +78,18 @@ fn ui_static_ty(key: &str) -> Option<Ty> {
     }
 }
 
+/// The three `Color` constants the runtime answers by name — `Color::WHITE`, `BLACK` and `GRAY`
+/// are values, not calls, so they are not in `ui_static_ty`: a constant written `Type::NAME` is a
+/// compound literal in C and a static in a crate that declares one (`12 § 8.64`).
+fn ui_const_ty(key: &str) -> Option<(&'static str, i64, i64, i64)> {
+    match key {
+        "Color::WHITE" => Some(("Color", 255, 255, 255)),
+        "Color::BLACK" => Some(("Color", 0, 0, 0)),
+        "Color::GRAY" => Some(("Color", 128, 128, 128)),
+        _ => None,
+    }
+}
+
 /// What a canvas or an app answers, by name. `12 § 8.23` lists the surface; a name that is not
 /// here is a name the backend has never heard of, and the error says so with the method's name.
 fn ui_method_ty(rt: &Ty, name: &str) -> Option<Ty> {
@@ -1786,6 +1798,17 @@ impl Cg {
             self.decl_of.insert(f.name.clone(), f.clone());
         }
         for i in &prog.impls {
+            // An associated constant is a value with a two-segment name, so it goes in the same
+            // table a crate constant does — the key is what differs (`12 § 8.64`). This runs
+            // *before* the `native_ty` skip below, because `Color::WHITE` is exactly a constant
+            // in an `impl` the runtime already owns: the bodies are the runtime's, the value is
+            // the crate's.
+            for (name, e) in &i.consts {
+                let ty = self.ty(e)?;
+                self.consts.insert(format!("{}::{}", i.ty, name), (ty, e.clone()));
+            }
+        }
+        for i in &prog.impls {
             if native_ty(&i.ty).is_some() {
                 // The bodies in `vendor/ui` are `{}` by design (`09 § 10`): the method a crate
                 // calls is a runtime function, so there is nothing here to emit and nothing to
@@ -1895,6 +1918,24 @@ impl Cg {
             let v = self.ex(&e)?;
             self.flush_pre();
             self.line(&format!("static const {} C_{} = {};", ty.c(), name, v));
+        }
+        // The associated constants, under the name `Cg::path` asks for: `Color::WHITE` is
+        // `C_Color_WHITE`, one static each, emitted where a crate constant's static is (`12 § 8.64`).
+        let assoc: Vec<(String, Ty, Expr)> = prog
+            .impls
+            .iter()
+            .flat_map(|i| {
+                i.consts
+                    .iter()
+                    .map(move |(n, e)| (format!("{}::{}", i.ty, n), Ty::I64, e.clone()))
+            })
+            .collect();
+        for (key, _, e) in assoc {
+            let ty = self.ty(&e)?;
+            let v = self.ex(&e)?;
+            self.flush_pre();
+            let cname = key.replace("::", "_");
+            self.line(&format!("static const {} C_{} = {};", ty.c(), cname, v));
         }
         Ok(())
     }
@@ -3059,6 +3100,9 @@ impl Cg {
             return err(format!("undefined name `{}`", p[0]));
         }
         let joined = p.join("::");
+        if let Some((ty, r, g, b)) = ui_const_ty(&joined) {
+            return Ok(format!("(({}){{(int64_t){r}, (int64_t){g}, (int64_t){b}}})", native_ty(ty).unwrap_or("krt_color")));
+        }
         if self.consts.contains_key(&joined) {
             return Ok(format!("C_{}", joined.replace("::", "_")));
         }
@@ -3706,6 +3750,20 @@ impl Cg {
                     } else {
                         return err(format!("format string names `{key}`, which is not in scope"));
                     };
+                    if let Ty::Struct(n) = &ty {
+                        if native_ty(n).is_some() {
+                            // A runtime type has the runtime's C struct and no `krt_show_S_…`;
+                            // `karat run` prints `Color { r: 10, g: 20, b: 30 }`, and this
+                            // backend used to emit `krt_put_s(krt_color)` here, which `cc`
+                            // rejected with its own words about a type mismatch. A refusal that
+                            // names the type is the honest answer until the rendering exists
+                            // (`12 § 8.64`).
+                            return err(format!(
+                                "`{{}}` on a `{n}`: a runtime type has no rendering in the `c` backend yet; \
+                                 `karat run` prints `{n} {{ … }}` (docs/12 § 8.64)"
+                            ));
+                        }
+                    }
                     lines.push(print_call_io(ty, &val, width, align, prec, to_buf, stream));
                 }
             }
@@ -3791,6 +3849,13 @@ impl Cg {
                     if let Some((t, _)) = self.consts.get(&p[0]) {
                         return Ok(t.clone());
                     }
+                }
+                // `Color::WHITE` — a constant the crate wrote as `Type::NAME` (`12 § 8.64`).
+                if let Some((t, _, _, _)) = ui_const_ty(&p.join("::")) {
+                    return Ok(Ty::Struct(t.to_string()));
+                }
+                if let Some((t, _)) = self.consts.get(&p.join("::")) {
+                    return Ok(t.clone());
                 }
                 return err(format!("cannot infer the type of `{}`", p.join("::")));
             }

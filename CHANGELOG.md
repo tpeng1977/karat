@@ -1,3 +1,67 @@
+## v0.84 — a `const` inside an `impl` is a value, in all three compilers
+
+`vendor/ui` declares `Color` and `Rect` as value types with constructors (v0.83), and three
+constants beside them:
+
+    impl Color {
+        pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };
+        pub const BLACK: Color = Color { r: 0, g: 0, b: 0 };
+        pub const GRAY: Color = Color { r: 128, g: 128, b: 128 };
+    }
+
+`01 § 3` makes that an item wherever it is written. No engine here could compile a program that
+used one, and each engine refused it its own way. `karat run` answered `P::ZERO` with
+``runtime: undefined name `P::ZERO` `` for a struct a crate declared itself, and `Color::WHITE` only
+because `Expr::Path` had three strings hardcoded in it. `karat build` said ``cannot infer the type
+of `Color::WHITE` ``. `karatn` refused the name by scanning the source for it. `karat native` said
+``the name `ZERO` in value position is not in the direct subset yet (docs/12 § 8.8); `karat build`
+lowers it via C`` — true of `V::assoc(..)` and false of an `impl` constant, which the `c` backend
+refused one line later.
+
+Four refusals of one shape is one missing shape, so it is `Type::NAME` in value position in all
+three compilers now, for any type a crate declares.
+
+- the evaluator walks `prog.impls[].consts` after the crate's constants and inserts each as
+  `Type::NAME`, the key `Expr::Path` builds from a path;
+- the `c` backend emits `static const C_<T>_<NAME>` in `collect`, before the `native_ty` skip, and
+  `ui_const_ty` supplies the three `ui` names with the compound literal `Color::rgb` already uses;
+- `karatn`'s `S_SCONST` entry is six words, not four: the declaration's owner and the slot the
+  value landed in. `S_CURSD` — declared in v0.43 and never written until now — says which `impl`
+  is being read; `struct_consts` fills the slot and `assoc_const` loads it, handing a trailing `.`
+  to `expr_member`; `expr_struct_kind` reads the value's kind from the same table, so
+  `let w = Color::WHITE;` keeps it.
+
+Two refusals replace one miscompile and one false promise. `println!("{}", w)` on a `Color` used to
+emit `krt_put_s(w_1, 0, 0)` — `krt_put_s` takes a `krt_str`, and the "diagnostic" was `cc`'s — so
+the format slot refuses the type by name now, with the rendering it would take written beside it in
+`12 § 8.8`. A number-or-string constant inside an `impl` is `check 94` in `karatn`, and its row
+names the three name-keyed tables (`S_CONST`, `S_TCONST`, `S_FCONST`) it would take.
+
+`ui_white` and its fourth refusal code are deleted. The scan existed to find the one name the
+compiler could not lower, and it had no subject left; keeping it would mean refusing a program for
+a name the compiler now understands. The prelude declares WHITE, BLACK and GRAY itself — twenty-seven
+lines, 535 B, and every byte offset a `ui` crate reports moves by the 182 B they add.
+
+`bootstrap/karatn/examples/assoc-const.krt` is the thirty-fifth fixture — 12,800 B of image, 15 B
+of output, expectation taken from `karat run` first: a constant read as a whole value, its field
+through the path, a method called on it, a second type's constant, and a crate-level constant in
+the same program so the owner word cannot become mandatory by accident. `ui-types` grew four lines
+and 132 B of output that assert the constants print — `255 255`, `128 0` — in place of the refusal
+it used to assert.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **158/158**; stage 0 **677,376 B** (302
+fn, 671,586 B of x86-64, 166 strings); the fixpoint **815,104 B**, identical from the pipe, from an
+argument, from the compiler's own `write_bytes` and from the C route (**708,599 B**); `karatc` as
+machine code **292,864 B**, writing C byte-identical to the C-built `karatc`'s — 2,044 B for
+`n10-primes`, 158,912 B for its own source, **425,439 B** for `karatn`; `check` 632 fn / 375 goals
+over 20 crates / 22 files; `selfhost` 158,912 B / FNV-1a `1DC04031E6BEE7B9` / 4/4; `native` 26/26
+over 328,704 B; `proofs` 11 crates / 113 comparisons / 0 failures; `bench` both engines agree inside
+their ceilings; `subset` 9/9 + 3 refused; `gui` 21/21; `run` 6/6; `agree` 19/0; `diff` 66 files /
+150,135 tokens; `shape` 1,081 items; `census` 695 functions / 13,848 statements; `ladder` 7/7 —
+417,507 B `karatc` → 425,439 B of C → one `cc -O2` → 455,987 B → an 815,104 B image → the same
+815,104 B from the compiler that image is → `karatc` as machine code at 292,864 B, and stage 0b
+(240,640 B, no C anywhere) writing the same 425,439 B.
+
 ## v0.83 — `ui` answers by name, and two of its names are values
 
 `ui` is the window module, and until this version both Karat-written compilers refused the whole

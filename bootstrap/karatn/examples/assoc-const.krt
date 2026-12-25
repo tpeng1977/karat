@@ -1,0 +1,49 @@
+//! A `const` inside an `impl` — `Type::NAME` as a value, not a call.
+//!
+//! `vendor/ui` declares `Color::WHITE` that way, and until v0.84 an `impl` block was a list of
+//! functions: `scan_impl` answered `check 80` for the declaration itself, so the name had no
+//! value in an image and the crate that read it was refused (`12 § 8.63`). A constant is an item
+//! wherever it is written (`01 § 3`), and the only thing that makes it a *member* of the type is
+//! the block it sits in — so the block records the owner and the name is read through the type
+//! that owns it (`12 § 8.64`).
+//!
+//! Every line below is compiled here and must print what `karat run` prints: the value itself,
+//! a copy bound to a local, a field of the path, a method called on the value, a second type's
+//! constant (one owner per block, two blocks in one file), and a crate-level constant read by
+//! its bare name in the same program — that last one has no owner, and a change that made the
+//! owner mandatory would break it.
+
+struct P {
+    x: i64,
+    y: i64,
+}
+
+impl P {
+    /// The zero value: three components of this program's arithmetic, spelled as a value.
+    pub const ZERO: P = P { x: 0, y: 0 };
+    pub const ONE: P = P { x: 1, y: 1 };
+
+    fn at(&self, k: i64) -> i64 {
+        self.x + self.y + k
+    }
+}
+
+struct Q {
+    n: i64,
+}
+
+impl Q {
+    pub const TWO: Q = Q { n: 2 };
+}
+
+const SCALE: i64 = 10;
+
+fn main() {
+    let q = P::ZERO;
+    println!("{} {}", q.x, q.y);
+    println!("{} {}", P::ONE.x, P::ONE.y);
+    println!("{}", P::ONE.at(3));
+    let two = Q::TWO;
+    println!("{}", two.n * SCALE);
+    println!("{}", P::ZERO.x + Q::TWO.n);
+}

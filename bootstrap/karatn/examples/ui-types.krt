@@ -8,11 +8,12 @@
 //! ordinary struct lowering both backends already have (`12 § 8.63`).
 //!
 //! So the import is read as syntax and answered by name: the two types are prepended to the unit
-//! as the source they would have been, and `App`, `Canvas`, `Exit` and the associated constant
-//! that `impl Color` declares are refused by the name that is missing. This file is the positive
-//! half of that gate — every line below is compiled here and must print what `karat run` prints
-//! for the same import: fields read, a whole value through `{}`, a component out of range where
-//! `as u8` truncates, one field written back, and a value built in a function and returned.
+//! as the source they would have been, and `App`, `Canvas` and `Exit` are refused by the name
+//! that is missing. This file is the positive half of that gate — every line below is compiled
+//! here and must print what `karat run` prints for the same import: fields read, a whole value
+//! through `{}`, a component out of range where `as u8` truncates, one field written back, a
+//! value built in a function and returned, and — since `12 § 8.64` made a `const` inside an
+//! `impl` a value — the three constants the prelude declares for `Color`.
 //!
 //! The Rust direct backend still refuses `ui` whole — `Color::rgb` is an associated function and
 //! that backend has no rule for calling one (`12 § 8.8`), so this is the one compiler of the three
@@ -38,4 +39,8 @@ fn main() {
     println!("{} {} {} {}", q.x, q.y, q.w, q.h);
     let t = shade();
     println!("{}", t);
+    let w = Color::WHITE;
+    println!("{} {}", w.r, w.b);
+    let k = Color::GRAY;
+    println!("{} {}", k.g, Color::BLACK.r);
 }

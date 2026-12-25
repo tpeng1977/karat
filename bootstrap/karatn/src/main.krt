@@ -58,7 +58,9 @@ const S_CONST = 135232; // 2 words per constant: packed name, value
 const S_SD = 136256;    // 4 words per struct: packed name, first field, field count
 const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
 const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
-const S_SCONST = 143936; // 4 words per struct-valued constant: name start, name end, value start, value end
+const S_SCONST = 143936; // 6 words per struct-valued constant: name start, name end, value start,
+                         // value end, the struct whose `impl` declared it (0 for a crate-level one), and
+                         // the slot its value was built into
 const S_TCONST = 146432; // 4 words per string-valued constant: name start, name end, literal start, literal end
 const S_FCONST = 147008; // 3 words per float constant: packed name, integer mantissa, fractional digits
 const S_CAP = 147392;   // one past the last region: the state array must be at least this
@@ -9079,10 +9081,50 @@ fn expr_assoc(src: str, S: [i64], C: [i64], sd: i64) -> bool {
     S[S_POS] = b;
     let lbl = mt_find(src, S, sd, a, b, 0);
     if lbl < 0 {
+        // Not a method of the type, so it may be a *constant* of it: `Color::WHITE` is a
+        // `pub const` inside `impl Color`, and a constant has a value rather than a body
+        // (`12 § 8.64`).
+        if assoc_const(src, S, C, sd, a, b) {
+            return true;
+        }
         S[S_ERR] = 64;
         return false;
     }
     expr_call(src, S, C, lbl)
+}
+
+/// The value of `Type::NAME` when `NAME` is a constant of that type, or `false` when it is not.
+///
+/// The value was built once at the top of `main` into a hidden slot (`struct_consts`), so reading
+/// it is a load of the address it points at and then whatever the text after it asks for —
+/// `Color::WHITE.r` is a field of that block, exactly as `w.r` is. A crate-level constant is not
+/// reached here: it has no owner, and its name is read by `expr_prim` as a plain local.
+fn assoc_const(src: str, S: [i64], C: [i64], sd: i64, a: i64, b: i64) -> bool {
+    let n = S[S_NSCONST];
+    let mut k = 0;
+    let mut hit = -1;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_SCONST + k * 6 + 4] == sd
+            && seq(src, a, b, pack(S[S_SCONST + k * 6], S[S_SCONST + k * 6 + 1]))
+        {
+            hit = k;
+            break;
+        }
+        k += 1;
+    }
+    if hit < 0 {
+        return false;
+    }
+    let slot = S[S_SCONST + hit * 6 + 5];
+    if slot < 0 {
+        return false;               // recorded but not built: the compiler is not in `main` yet
+    }
+    mov_load(S, C, slot_of(S, slot));
+    let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) == 46 && byte_at(src, q + 1) != 46 {
+        return expr_member(src, S, C, sd);
+    }
+    true
 }
 
 // ---- statements -----------------------------------------------------------------
@@ -9247,6 +9289,21 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
             let b2 = ident_end(src, a2);
             let lbl = mt_find(src, S, sd, a2, b2, 0);
             if lbl < 0 {
+                // `let w = Color::WHITE;` — a constant of the type is a struct value, and the
+                // binding that drops that fact makes every later `w.r` a `.` on a number
+                // (`12 § 8.64`).
+                let mut k = 0;
+                while k < S[S_NSCONST]
+                    invariant { k >= 0 }
+                    decreases { S[S_NSCONST] - k }
+                {
+                    if S[S_SCONST + k * 6 + 4] == sd
+                        && seq(src, a2, b2, pack(S[S_SCONST + k * 6], S[S_SCONST + k * 6 + 1]))
+                    {
+                        return KIND_STRUCT + sd;
+                    }
+                    k += 1;
+                }
                 return 0;
             }
             let k = fn_ret_kind(S, lbl);
@@ -11732,16 +11789,33 @@ fn scan_impl(src: str, S: [i64]) -> bool {
         i += 1;
     }
     S[S_POS] = i + 1;
+    // Which struct's items are being read. A `const` inside this block is a constant of *this*
+    // type, and the only thing that says so is this word (`12 § 8.64`).
+    S[S_CURSD] = sd;
     loop invariant { S[S_POS] > i } {
         let p = skipws(src, S[S_POS]);
         S[S_POS] = p;
         if byte_at(src, p) == 125 {
             S[S_POS] = p + 1;
+            S[S_CURSD] = 0;
             return true;
         }
         if byte_at(src, p) == 0 {
             S[S_ERR] = 60;
             return false;
+        }
+        // `pub` is a word about who may read the item, not a shape this compiler has to lower;
+        // it is met and stepped over. A `const` is read by the one parser that reads constants,
+        // so an `impl` and a crate spell a constant the same way (`12 § 8.64`).
+        if kw(src, S, "pub") {
+            S[S_POS] = skipws(src, S[S_POS]);
+            continue;
+        }
+        if kw(src, S, "const") {
+            if !parse_const(src, S) {
+                return false;
+            }
+            continue;
         }
         if kw(src, S, "fn") {
             if !scan_method(src, S, sd) {
@@ -11777,16 +11851,28 @@ fn parse_impl(src: str, S: [i64], C: [i64]) -> bool {
         i += 1;
     }
     S[S_POS] = i + 1;
+    S[S_CURSD] = sd;
     loop invariant { S[S_POS] > i } {
         let p = skipws(src, S[S_POS]);
         S[S_POS] = p;
         if byte_at(src, p) == 125 {
             S[S_POS] = p + 1;
+            S[S_CURSD] = 0;
             return true;
         }
         if byte_at(src, p) == 0 {
             S[S_ERR] = 60;
             return false;
+        }
+        if kw(src, S, "pub") {
+            S[S_POS] = skipws(src, S[S_POS]);
+            continue;
+        }
+        if kw(src, S, "const") {
+            if !parse_const(src, S) {
+                return false;
+            }
+            continue;
         }
         if kw(src, S, "fn") {
             if !parse_fn_at(src, S, C, sd) {
@@ -11828,6 +11914,17 @@ fn parse_const(src: str, S: [i64]) -> bool {
         return false;
     }
     let q = skipws(src, S[S_POS]);
+    // A `Type::NAME` constant holds a struct. A number or a string inside an `impl` would need
+    // the name tables keyed by the type that owns the name, and no image engine has that yet —
+    // refused here, by number, instead of being read as a crate-level constant with a name
+    // nobody wrote (`12 § 8.64`, and the parity row in `12 § 8.8`).
+    if S[S_CURSD] != 0 {
+        let c0 = byte_at(src, q);
+        if (c0 >= 48 && c0 <= 57) || c0 == 34 || c0 == 45 || c0 == 43 {
+            S[S_ERR] = 94;
+            return false;
+        }
+    }
     // `const G: f64 = 1.0;` — a decimal initializer keeps its whole-digit mantissa and the count
     // of fractional digits in the float table, and every read folds it through the same
     // `emit_f64_const` sequence a float literal uses. An optional sign folds into the mantissa.
@@ -11929,10 +12026,15 @@ fn parse_const(src: str, S: [i64]) -> bool {
         }
         if sconst_find(S, a, b) < 0 {
             let m = S[S_NSCONST];
-            S[S_SCONST + m * 4] = a;
-            S[S_SCONST + m * 4 + 1] = b;
-            S[S_SCONST + m * 4 + 2] = q;
-            S[S_SCONST + m * 4 + 3] = e;
+            S[S_SCONST + m * 6] = a;
+            S[S_SCONST + m * 6 + 1] = b;
+            S[S_SCONST + m * 6 + 2] = q;
+            S[S_SCONST + m * 6 + 3] = e;
+            // Which struct's `impl` declared it. A crate-level constant has no owner and is read
+            // by its bare name; a `Type::NAME` constant is read through the type that owns it, and
+            // that word is the whole difference (`12 § 8.64`).
+            S[S_SCONST + m * 6 + 4] = S[S_CURSD];
+            S[S_SCONST + m * 6 + 5] = -1;   // the slot, filled in by `struct_consts`
             S[S_NSCONST] = m + 1;
         }
         S[S_POS] = e;
@@ -11978,7 +12080,7 @@ fn sconst_find(S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NSCONST];
     let mut k = 0;
     while k < n invariant { k >= 0 } decreases { n - k } {
-        if S[S_SCONST + k * 4] == a && S[S_SCONST + k * 4 + 1] == b {
+        if S[S_SCONST + k * 6] == a && S[S_SCONST + k * 6 + 1] == b && S[S_SCONST + k * 6 + 4] == S[S_CURSD] {
             return k;
         }
         k += 1;
@@ -11998,9 +12100,9 @@ fn struct_consts(src: str, S: [i64], C: [i64]) -> bool {
     let n = S[S_NSCONST];
     let mut k = 0;
     while k < n invariant { k >= 0 } decreases { n - k } {
-        let a = S[S_SCONST + k * 4];
-        let b = S[S_SCONST + k * 4 + 1];
-        let vp = S[S_SCONST + k * 4 + 2];
+        let a = S[S_SCONST + k * 6];
+        let b = S[S_SCONST + k * 6 + 1];
+        let vp = S[S_SCONST + k * 6 + 2];
         let save = S[S_POS];
         S[S_POS] = vp;
         let kind = expr_struct_kind(src, S, vp);
@@ -12014,6 +12116,7 @@ fn struct_consts(src: str, S: [i64], C: [i64]) -> bool {
         let slot = sym_add(S, a, b);
         mov_store(S, C, slot_of(S, slot));
         sym_set_str(S, slot, kind);
+        S[S_SCONST + k * 6 + 5] = slot;   // the one word `Type::NAME` reads instead of the name
         S[S_POS] = save;
         k += 1;
     }
@@ -12088,9 +12191,6 @@ fn ui_name(k: i64) -> str {
     if k == 3 {
         return "Exit";
     }
-    if k == 4 {
-        return "Color::WHITE";
-    }
     if k == 5 {
         return "*";
     }
@@ -12103,9 +12203,9 @@ fn ui_name(k: i64) -> str {
 ///
 /// The import is read as syntax — `use`, whitespace, `ui`, `::`, then either `{a, b}` or one name —
 /// and scanned by line starts, because `karatc`'s own source mentions `ui` inside comments and a
-/// comment is not an import (`07` Pass 67, R67-08). `Color::WHITE` is looked for afterwards, over
-/// the whole source: it is a `pub const` inside `impl Color` in `vendor/ui`, and this file's `impl`
-/// scanner reads methods only, so the name would have no value here (`12 § 8.63`).
+/// comment is not an import (`07` Pass 67, R67-08). `Color::WHITE` used to be looked for over the
+/// whole source and refused; since `12 § 8.64` an `impl` may declare a constant, so the name is
+/// the prelude's like any other value, and the scan has no fourth answer.
 fn ui_scan(src: str) -> i64 {
     let n = len(src);
     let mut i = 0;
@@ -12192,66 +12292,10 @@ fn ui_scan(src: str) -> i64 {
     if bad >= 0 {
         return bad;
     }
-    if imp == 1 && ui_white(src) {
-        return 4;
-    }
     if imp == 1 {
         return 0;
     }
     8
-}
-
-/// Whether the *code* reads `Color::WHITE` — the association `impl Color` declares in `vendor/ui`
-/// as a `const`, which this compiler has no rule for: `scan_impl` reads methods and would answer
-/// `check 80` for the declaration itself. Looked for in code only: a comment or a string that
-/// mentions the name is a comment or a string, and `examples/gui-demo` is documented in exactly
-/// the sentences that mention it (`07` Pass 67, R67-08, and `12 § 8.63`).
-fn ui_white(src: str) -> bool {
-    let n = len(src);
-    let mut i = 0;
-    while i < n invariant { i >= 0 } decreases { n - i } {
-        let c = byte_at(src, i);
-        if c == 47 && byte_at(src, i + 1) == 47 {
-            i += 2;
-            while i < n && byte_at(src, i) != 10
-                invariant { i >= 2 }
-                decreases { n + 2 - i }
-            {
-                i += 1;
-            }
-            continue;
-        }
-        if c == 47 && byte_at(src, i + 1) == 42 {
-            i += 2;
-            while i < n && !(byte_at(src, i) == 42 && byte_at(src, i + 1) == 47)
-                invariant { i >= 2 }
-                decreases { n + 2 - i }
-            {
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if c == 34 {
-            i += 1;
-            while i < n && byte_at(src, i) != 34
-                invariant { i >= 1 }
-                decreases { n + 1 - i }
-            {
-                if byte_at(src, i) == 92 {
-                    i += 1;
-                }
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if c == 67 && deq(src, i, "Color::WHITE") {
-            return true;
-        }
-        i += 1;
-    }
-    false
 }
 
 /// The part of `ui` this compiler *does* have, written as the source it would have been: the two
@@ -12270,6 +12314,9 @@ fn ui_prelude() -> str {
     s = s + "    b: i64,\n";
     s = s + "}\n\n";
     s = s + "impl Color {\n";
+    s = s + "    pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };\n";
+    s = s + "    pub const BLACK: Color = Color { r: 0, g: 0, b: 0 };\n";
+    s = s + "    pub const GRAY: Color = Color { r: 128, g: 128, b: 128 };\n";
     s = s + "    fn rgb(r: i64, g: i64, b: i64) -> Color {\n";
     s = s + "        Color { r: r & 255, g: g & 255, b: b & 255 }\n";
     s = s + "    }\n";
@@ -12357,8 +12404,8 @@ fn main() {
     // be the one module this compiler had no lowering for at all — one sentence for the whole
     // module (`12 § 8.25`), which beat the byte offset the parser used to answer for
     // `examples/gui-demo` but still could not say *which* part was missing. The two value types
-    // are here now; `App`, `Canvas`, `Exit` and the associated constant `Color::WHITE` are still
-    // refused, each by its own name.
+    // and their constants are here now; `App`, `Canvas` and `Exit` are still refused, each by
+    // its own name.
     let ui = ui_scan(src);
     if ui == 7 {
         eprintln!("karatn: `use ui;` imports the whole window module, which is not in this compiler's subset (docs/12 § 8.63)");
@@ -12371,8 +12418,7 @@ fn main() {
     if ui > 0 && ui < 6 {
         eprintln!("karatn: `ui::{}` is not in this compiler's subset (docs/12 § 8.63)", ui_name(ui));
         exit(65);
-    }
-    if ui == 0 {
+    }    if ui == 0 {
         src = ui_prelude() + src;
     }
 
