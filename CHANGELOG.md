@@ -1,3 +1,41 @@
+## v0.87 — the import table names every DLL the window needs
+
+`§ 8.61` made the import table a table, and `docs/00 § Open` layer 1 asked for "more than one DLL
+descriptor (`user32.dll`, `gdi32.dll`)". v0.81 shipped two. The drawing half was still in
+`tools/karat/src/ui.rs` and nowhere else, which is why a crate that draws could only be compiled by
+a compiler that owns a C compiler.
+
+The rows exist now: `NDLL` is 3, `NUSER` is 1, `NGDI` is 19, `NIMP` is 30, and `imp_name` carries
+slots 10 to 29 as rows — `CreateCompatibleDC` through `SetTextAlign`, in the order the C host calls
+them. `imp_dll`, `dll_file`, `dll_count` and `dll_first` follow, and every offset, block size,
+descriptor and terminator is still a prefix sum over those rows, so the table's shape is the only
+thing that moved. An image now carries three descriptors and thirty hint/name entries, each ILT
+slot mirrored in the IAT, each entry a zero hint and a NUL.
+
+The mistake is worth the paragraph. Rewriting the tail of `imp_name` dropped the `idx == 9` row, so
+`GetActiveProcessorCount` fell through to the final `"SetTextAlign"` — a real export, of the wrong
+DLL, asked of `kernel32`. The compiler accepted it. The structure check accepted it: thirty rows,
+in order, mirrored. The image did not start: `0xC0000139`, `STATUS_ENTRYPOINT_NOT_FOUND`. A table
+with a fallback row has one failure mode and it is silent on this side of the loader; naming thirty
+rows instead of eleven is what caught it.
+
+Measured, all fourteen gates green: stage 0 **686,080 B** (304 fn, 679,756 B of x86-64,
+186 strings), the fixpoint **825,344 B** identical from the pipe, from an argument, from the
+compiler's own write and from the C route (**711,773 B**). `check` 20 crates / 22 files, 634 fn,
+380 goals; `run` 6/6; `agree` 19 checks / 0 failures; `diff` 68 files / 151,475 tokens; `shape`
+1,092 items / 1 skip; `census` 703 fn / 13,971 statements; `selfhost` 158,912 B of C, FNV
+`1DC04031E6BEE7B9`, 4/4; `karatn` **166/166** with the import section reading the image's
+own directory — 80 B, three descriptors, thirty rows — and `native` 26/26; `proofs` 11 crates /
+113 comparisons / 0; `bench` both engines agree; `subset` 9/9 and 3 refused; `gui` 21/21; `ladder`
+7/7 — 417,507 B `karatc` → **433,265 B** of C → one `cc -O2` → 458,662 B → an 825,344 B image →
+the same 825,344 B from the compiler that image is → `karatc` as machine code at 293,376 B
+→ the same 433,265 B of C out of it.
+
+What is still open is everything that *calls* a `gdi32` slot: `Canvas` is a Rust value type, `App::
+on_draw` takes a closure, and a window needs `RegisterClassExW` with a callback address and a
+message loop. `docs/00 § Open` keeps the item, moves layer 1 to done, and names layer 2's first
+data — the `BITMAPINFOHEADER` and the `RECT` field order — as the next slice.
+
 ## v0.86 — a value with no slot can be a receiver
 
 `§ 8.65` ended by writing down what its own probe found: `Body { n: 4 }.twice()` was `check 63` in

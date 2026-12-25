@@ -83,7 +83,7 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,722 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,791 lines)
   examples/            thirty-seven fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11; the three newest are `literal-receiver`, 12 § 8.66; `impl-number`, 12 § 8.65; `assoc-const`, 12 § 8.64;
                        and `ui-types`, 12 § 8.63)
@@ -1860,3 +1860,32 @@ pipe, from an argument, from the compiler's own file write and from the C route 
 → an 822,272 B image → the same 822,272 B from the compiler that image is → `karatc` as machine
 code at 292,864 B → the same 431,732 B of C out of it; the rung before the `cc`, `karat native
 bootstrap/karatc`, is still 240,640 B and writes that same C.
+## Baseline, re-measured 2026-12-25, after the import table named every DLL the window needs
+
+`§ 8.61` made the imports a table and left the third file out; `12 § 8.67` puts it in. `NDLL` is 3
+and `NIMP` 30 — `kernel32.dll` 10 rows, `user32.dll` 1, `gdi32.dll` 19, in the order
+`tools/karat/src/ui.rs` declares them — and every descriptor, block size and terminator is still a
+prefix sum over those rows, so an image now carries an 80-byte import directory. Nothing calls a
+`gdi32` slot yet: the `Canvas` the demo draws through is a value type whose methods are Rust in
+`karat run`, `App::on_draw` takes a closure, and a window needs `RegisterClassExW` with a callback
+address and a message loop. The rows are the prerequisite. One lesson came with them: dropping the
+`idx == 9` row sent `GetActiveProcessorCount` to the fallback `"SetTextAlign"` — a real export of
+the wrong DLL — and the image compiled, passed the structure check and died in the loader
+(`0xC0000139`, `STATUS_ENTRYPOINT_NOT_FOUND`).
+
+Four engines, one table: `check` 0 over **20 crates / 22 files**, 634 functions, 380 goals;
+`diff`/`shape`/`census` **68 files / 151,475 tokens / 1,092 items / 703 functions / 13,971
+statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures;
+`tests/native.ps1` 26/26, 328,704 B of image; `tests/proofs.ps1` 11 crates / 113 comparisons / 0
+failures; `tests/bench.ps1` both engines agree inside every ceiling; `bootstrap/selfhost.ps1`
+**158,912 B** of C (FNV-1a `1DC04031E6BEE7B9`) and 4/4; `bootstrap/subset.ps1` 9/9 and 3 refused by
+name; `bootstrap/gui.ps1` 21/21.
+
+`bootstrap/karatn.ps1` **166/166**: stage 0 **686,080 B** (679,756 B of x86-64, 186 strings), the fixpoint
+**825,344 B** identical from the pipe, an argument, the compiler's own `write_bytes` and the C route
+(**711,773 B** of exe), and section 4a — the import table read out of `imports.krt`'s image: **80 B**,
+three descriptors and their terminator, three DLL names, **thirty** hint/name entries in slot order,
+every ILT slot mirrored in the IAT, ordinal 0 and a NUL on each. `bootstrap/ladder.ps1` **7/7**:
+**7/7** — 417,507 B `karatc` → **433,265 B** of C → one `cc -O2` → 458,662 B → an 825,344 B image →
+the same 825,344 B from the compiler that image is → `karatc` as machine code at 293,376 B → the
+same 433,265 B of C out of it.

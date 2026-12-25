@@ -2767,3 +2767,43 @@ Four questions about a change whose whole point is that a number stopped being w
   thirty-seventh fixture, 13,312 B of image and 15 B of output, and one of its six lines exists only
   to keep R110-04 from coming back. The gate moves 163 → 166 and the counts in `AGENTS.md` and
   `docs/00` move with it. `fixed`.
+
+## Pass 111 — v0.87, the import table grows to `gdi32` (2026-12-25)
+
+Scope: `bootstrap/karatn/src/main.krt` (`NDLL`/`NUSER`/`NGDI`/`NIMP`, `imp_dll`, `dll_file`,
+`dll_count`, `dll_first`, `imp_name` rows 10–29), `bootstrap/karatn.ps1`'s import section, and
+`bootstrap/karatn/examples/imports.krt`. No runtime, no fixture semantics, no Rust.
+
+- **R111-01 — a table's last row is not a default.** The first edit rewrote `imp_name`'s tail and
+  deleted the `idx == 9` row, so `GetActiveProcessorCount` fell through to the function's final
+  `"SetTextAlign"`. The compiler compiled, the structure check passed (thirty rows, in order,
+  mirrored, zero hints), and the process refused to start: `0xC0000139`. `fixed` by putting the row
+  back, and the gate now names all thirty rows so a fallthrough cannot be silent again.
+
+- **R111-02 — `NIMP = NK32 + NUSER + NGDI` is written as `30`.** The subset folds a literal, and
+  the three counts are each one line above the total with their sum in the comment. A computed
+  constant would be better and is not in this compiler's subset; naming the number and the
+  arithmetic beside it is the honest alternative. `kept`.
+
+- **R111-03 — the order of the nineteen rows is the C host's order.** `tools/karat/src/ui.rs` declares
+  `gdi32` externs in the order it uses them, and `imp_name` follows it row for row. The alternative
+  — grouping by object kind (DC, brush, pen, font, text, shape) — reads better in a diff and
+  diverges from the file that has to be compared against it. `kept`.
+
+- **R111-04 — nothing calls a `gdi32` slot yet.** The rows are prerequisites: the `Canvas` the
+  demo draws through is a value type whose methods are Rust in `karat run` and absent here,
+  `App::on_draw` takes a closure, and the window needs `RegisterClassExW` with a callback address
+  and a message loop. The import section of the gate therefore asserts the image's directory and
+  not a call site; the acceptance for a call site is `docs/00 § Open` layer 2's first data, named
+  there. `kept`, and the item stays open.
+
+- **R111-05 — `imports.krt` printed a count that became a lie.** The fixture's second number was
+  `11`, the row count at v0.81; it is `30` and the three engines print the same bytes. A fixture
+  that prints a number the compiler owns has to move when the compiler moves, which is why the
+  gate takes the value from the fixture's own list rather than from a constant in the script. `fixed`.
+
+- **R111-06 — the import directory is 80 bytes and the loader is the second opinion.** Three
+  20-byte descriptors and the terminator; `bootstrap/karatn.ps1` reads it out of the image, names
+  each DLL, walks each run of ILT slots, compares each IAT entry, and checks every hint is zero.
+  The loader's own verdict (`STATUS_ENTRYPOINT_NOT_FOUND` versus a running process) is what turned
+  R111-01 from a green gate into a fact. `fixed`.

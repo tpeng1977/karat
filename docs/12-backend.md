@@ -3844,6 +3844,52 @@ byte against `karat run`.
 argument, from the compiler's own write and from the C route (**710,697 B**). `literal-receiver.exe`
 is 13,312 B and prints 15 B; `karat run`, the image and the `c` backend print the same six lines.
 
+### § 8.67 The import table names every DLL the window needs
+
+`§ 8.61` made the import table a table: two `#[link]` blocks in Rust, `imp_dll` and `imp_name` in
+Karat, every offset and block size a prefix sum over the rows. What it did not have was the third
+DLL. `docs/00 § Open` layer 1 says "more than one DLL descriptor (`user32.dll`, `gdi32.dll`)"; v0.81
+shipped two, and the drawing half — nineteen calls out of `tools/karat/src/ui.rs` — was still in
+Rust only. `vendor/ui` cannot draw with `kernel32` and one `GetSystemMetrics`.
+
+So the rows are there now, and nothing else changed. `NDLL` is **3**, `NK32 = 10`, `NUSER = 1`,
+`NGDI = 19`, `NIMP = 30`; `imp_dll` answers 0, 1 or 2 by comparing against the two boundaries,
+`dll_file` names the third file, `dll_count`/`dll_first` follow the same prefix-sum shape, and
+`imp_name` carries slots 10 to 29 as rows. The hint/name block, the ILT/IAT runs, the descriptor
+array and its terminator are computed from the rows, so none of them has a constant to forget
+(`§ 8.61` is why that was worth building).
+
+The order is the C host's: `CreateCompatibleDC`, `CreateDIBSection`, `SelectObject`, `DeleteObject`,
+`DeleteDC`, the three brushes and pens, `SetTextColor`, `SetBkMode`, `TextOutW`,
+`GetTextExtentPoint32W`, `CreateFontW`, `BitBlt`, `Ellipse`, `RoundRect`, `MoveToEx`, `LineTo`,
+`SetTextAlign`. A slot number is a row index, and every call site that will draw one day reads that
+index out of `imp_name` instead of remembering it.
+
+**The one thing that broke, and it is the lesson.** The first edit rewrote `imp_name`'s tail and
+dropped the `idx == 9` row on the way, so `GetActiveProcessorCount` fell through to the final
+`"SetTextAlign"` — a real export, but of `gdi32`, asked of `kernel32`. The image compiled, the
+structure check passed (the rows were thirty, in order, mirrored, with a zero hint each), and the
+process did not start: `0xC0000139`, `STATUS_ENTRYPOINT_NOT_FOUND`, from the loader. A table with a
+fallback row has exactly one failure mode and it is silent in the compiler. The gate now names
+thirty rows by name rather than eleven, which is what caught it.
+
+**Measured.** Stage 0 is **686,080 B** (304 functions, **679,756 B** of x86-64, **186**
+strings) against 684,544 B in v0.86: five constants, three branches, six more rows of `imp_name`
+and the `imports` fixture's literal. The fixpoint is **825,344 B**, identical from the pipe, from
+an argument, from the compiler's own write and from the C route (**711,773 B**). `bootstrap/
+karatn.ps1` is **166/166**: the import section reads the image's own directory — **80
+bytes**, three descriptors and a 20-byte terminator, each naming its own file, thirty hint/name
+entries with a zero hint and a NUL, each ILT slot mirrored in the IAT — and it was the only check
+that changed, because no fixture calls a `gdi32` slot yet.
+
+**What is still refused, and it is now the whole of layer 2 onward.** Nothing in the tree takes
+the address of a `gdi32` slot: the `Canvas` the demo draws through is a value type whose methods
+are Rust in `karat run` and absent here, `App::on_draw` takes a closure, and a window needs
+`RegisterClassExW` with a callback address and a message loop. The rows are the prerequisite, not
+the drawing: `docs/00 § Open` stays open, with layer 1 done and layer 2's first data (the
+`BITMAPINFOHEADER` and the `RECT` field order) next.
+
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

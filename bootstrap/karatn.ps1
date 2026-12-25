@@ -212,7 +212,7 @@ $expected = @{
     'ops'     = "div -3 mod -1 div2 -3 mod2 1`nneg -3 -3`npick 7 9`ncmp 6 6`nloop 103`nbits 20 15 8 15`nesc [a`tb] [c\d] [e""f]`nlen 5 3`nbool true`ncast 3 -1`n"
     # An ordinary program whose *image* is inspected by the section below: the import table is a
     # table now, so the bytes have to carry two DLLs and eleven hint/name entries (`12 § 8.61`).
-    'imports' = "8 11`ndll 0`ndll 1`n"
+    'imports' = "8 30`ndll 0`ndll 1`n"
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
     # The one crate in this list that imports `ui`: two value types, their constructors, their
     # fields, a whole value through `{}`, one component out of range where `as u8` truncates, one
@@ -266,8 +266,9 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', '
 #     The table answers two questions (which DLL a slot comes from, and what the slot is called),
 #     and every offset, block size and descriptor is a prefix sum over it. What is checked here is
 #     the *image*, not the compiler: `imports.krt` is an ordinary program whose image must carry
-#     two descriptors, eleven hint/name entries in slot order, and a zero terminator after each
-#     DLL's run of ILT slots and after each run in the IAT.
+#     three descriptors, thirty hint/name entries in slot order, and a zero terminator after each
+#     DLL's run of ILT slots and after each run in the IAT. The third is the drawing half:
+#     `gdi32.dll` with the nineteen calls the window host makes (`12 § 8.67`).
 function Raw([byte[]]$img, [int]$rva) {
     $pe = [BitConverter]::ToInt32($img, 0x3C)
     $n = [BitConverter]::ToUInt16($img, $pe + 6)
@@ -296,15 +297,19 @@ $impDirRva = [BitConverter]::ToInt32($impImg, $impPe + 24 + 120)
 $impDirSize = [BitConverter]::ToInt32($impImg, $impPe + 24 + 124)
 $impDesc = Raw $impImg $impDirRva
 $impTerm = $true
-for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 40 + $k] -ne 0) { $impTerm = $false } }
-Say (($impDirSize -eq 60) -and $impTerm) ("import table: two descriptors and a 20-byte terminator, $impDirSize B")
+for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 60 + $k] -ne 0) { $impTerm = $false } }
+Say (($impDirSize -eq 80) -and $impTerm) ("import table: three descriptors and a 20-byte terminator, $impDirSize B")
 
-$dllWant = @('kernel32.dll', 'user32.dll')
+$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll')
 $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadFile', 'CreateFileA',
-              'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'GetSystemMetrics')
+              'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'GetSystemMetrics',
+              'CreateCompatibleDC', 'CreateDIBSection', 'SelectObject', 'DeleteObject', 'DeleteDC',
+              'CreateSolidBrush', 'CreatePen', 'GetStockObject', 'SetTextColor', 'SetBkMode', 'TextOutW',
+              'GetTextExtentPoint32W', 'CreateFontW', 'BitBlt', 'Ellipse', 'RoundRect', 'MoveToEx', 'LineTo',
+              'SetTextAlign')
 $dllOk = $true; $rowOk = $true; $hintOk = $true
 $slot = 0
-for ($d = 0; $d -lt 2; $d++) {
+for ($d = 0; $d -lt 3; $d++) {
     $do = $impDesc + $d * 20
     $iltRva = [BitConverter]::ToInt32($impImg, $do)
     $dllRva = [BitConverter]::ToInt32($impImg, $do + 12)
@@ -324,8 +329,8 @@ for ($d = 0; $d -lt 2; $d++) {
         $n += 1
     }
 }
-Say ($dllOk) 'each descriptor names its own DLL: kernel32.dll and user32.dll'
-Say (($rowOk -and $slot -eq 11)) 'eleven hint/name entries in slot order, each ILT slot mirrored in the IAT'
+Say ($dllOk) 'each descriptor names its own DLL: kernel32.dll, user32.dll and gdi32.dll'
+Say (($rowOk -and $slot -eq 30)) 'thirty hint/name entries in slot order, each ILT slot mirrored in the IAT'
 Say ($hintOk) 'every entry begins with the ordinal 0 and ends with a NUL'
 
 # 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one
