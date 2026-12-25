@@ -244,9 +244,13 @@ $expected = @{
     # not zero, the wait answers 0 (WAIT_OBJECT_0), and the cell holds all 200 counts because the
     # join is the barrier (12 § 8.77).
     'thread'  = "th 0 0 0 50`n"
+    # Rung E's second step: two threads that allocate, so the arena's one cursor is behind a
+    # spinlock. Two markers checked after filling 200 blocks each:   0 means neither thread ever saw
+    # the other's byte, which is what a bump pointer with no lock gives 18 runs out of 20 (12 § 8.78).
+    'thread2' = "th2 0 0 0 0 0`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear', 'net', 'thread')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear', 'net', 'thread', 'thread2')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

@@ -1,0 +1,57 @@
+// `thread2.krt` — rung E's second step: two threads that *allocate*, which is the shape the arena's
+// single cursor could not serve (`12 § 8.78`).
+//
+// Each worker takes its own `bytes` object, spins on its gate byte 0 until `main` opens it, then
+// allocates two hundred 512-byte blocks and writes its own marker byte through every one of them
+// before reading them back. Two threads writing the same block — the answer a bump pointer with no
+// lock gives — shows up as a marker that is the *other* thread's byte, and the worker records that
+// in byte 4 of its own cell.
+//
+// The five numbers: whether both handles are non-zero, the two wait answers (0 is `WAIT_OBJECT_0`),
+// and the two markers' verdicts. `th2 0 0 0 0 0` is a run in which the allocator never handed one
+// block to both threads.
+
+fn worker(cell: bytes) -> i64 {
+    let mut i = 0;
+    while byte_at(cell, 0) == 0 {      // spin until `main` opens the gate
+        i += 1;
+    }
+    let mark = byte_at(cell, 3);
+    let mut bad = 0;
+    let mut k = 0;
+    while k < 200 {
+        let a = zeros(512);            // an allocation made on a second thread
+        let mut j = 0;
+        while j < 512 {
+            set_byte(a, j, mark);
+            j += 1;
+        }
+        let mut c = 0;
+        while c < 512 {
+            if byte_at(a, c) != mark {
+                bad = 1;
+            }
+            c += 1;
+        }
+        k += 1;
+    }
+    set_byte(cell, 4, bad);
+    k
+}
+
+fn main() {
+    let ca = zeros(8);
+    let cb = zeros(8);
+    set_byte(ca, 3, 1);
+    set_byte(cb, 3, 2);
+    let ha = __th0(__caddr(worker), ca);   // CreateThread(0, 0, worker, ca, 0, 0)
+    let hb = __th0(__caddr(worker), cb);
+    let fa = if ha == 0 { 1 } else { 0 };
+    let fb = if hb == 0 { 1 } else { 0 };
+    set_byte(ca, 0, 1);                 // both gates open together
+    set_byte(cb, 0, 1);
+    let wa = __th1(ha);                 // and the two joins are the barrier
+    let wb = __th1(hb);
+    println!("th2 {} {} {} {} {}", fa + fb, wa, wb, byte_at(ca, 4), byte_at(cb, 4));
+    0
+}

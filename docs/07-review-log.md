@@ -3084,3 +3084,28 @@ had measured and a gate that had been silently unable to finish.
   older than this one — and the scan of the files this version touched surfaced it. It is a comment,
   so no image byte moves; it is fixed here because "the repository is English only" is a rule about
   every file rather than about the files a version happens to open. `kept`.
+## Pass 123 — v0.99, the arena takes a lock
+
+- **R123-01 — a lock needs a word that is zero, and "where does it live" is the whole problem.**
+  The arena header sits at the front of `.rdata` and overlaps the import directory on purpose; a
+  lock word had to be both zero on the first call and unused afterwards. The gap that satisfies both
+  is the table's own 20-byte terminator, whose second word is byte 124 at six descriptors. A lock
+  word that starts non-zero — the descriptor fields, say — would have spun for ever on the first
+  allocation, which is a hang no fixture would have attributed to the lock. `kept`.
+- **R123-02 — the third release is the one that matters.** Two exits release the lock; the kernel
+  fallback is a third, and it is reached from inside the lock. A thread that returned holding it
+  would not crash — it would stop every other thread's next allocation and look like a slow
+  program. Found by reading the labels rather than by running the fixture. `kept`.
+- **R123-03 — a control, not a claim: switch the lock off and see the fixture fail.** One `if` in
+  the emitter, a rebuild, twenty runs: the other thread's marker appeared in 18. Without that
+  measurement `th2 0 0 0 0 0` would be a line a compiler with no lock also prints two times in ten.
+  The control is the difference between "it works" and "this test can tell". `kept`.
+- **R123-04 — a raw encoding needs its jump distance counted, not guessed.** The spin loop's
+  backward `jne` is `rel8`: five bytes of `mov eax, 1`, six of `xchg`, two of `test`, and the two of
+  the jump itself — fifteen, `0xF1`. The first attempt wrote `0xF0`, which jumps one byte short,
+  into the middle of the `xchg`. Encoding by arithmetic after the instruction list was written is
+  the rule; the hex is the last step, not the first. `kept`.
+- **R123-05 — a bare image keeps the old bytes, because nothing there can start a thread.**
+  `--bare` imports nothing, so it has neither a terminator word nor `CreateThread`; guarding the
+  three lock fragments with `S[S_BARE] == 0` keeps `12 § 8.70`'s measurement intact instead of
+  quietly changing it. `kept`.

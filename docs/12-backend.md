@@ -4347,10 +4347,63 @@ fixpoint 993,280 B, the `c` route 792,967 B, the import table 140 B with six des
 hint/name entries in slot order, and `thread.exe` 59,392 B.
 
 What this is not yet: the arena still has one cursor, so a thread that allocates and a thread that
-allocates at the same time can still take the same block. Making the cursor per-thread is rung E's
-next item, and until it is done `par_run` and `gpu_run` stay serial loops in `karatn` — the
-twelve-core row in `accel` will not say "parallel" until a gate measures it faster than one core
+allocates at the same time can take the same block. `§ 8.78` puts a lock in front of it, which is
+where that stops being a race; `par_run` and `gpu_run` stay serial loops in `karatn` until someone
+measures more than one core, and the twelve-core row in `accel` will not say "parallel" before that
 (rule 10).
+### 8.78 A second thread that allocates: one word, and where it lives
+
+`§ 8.77` ends with a thread that cannot allocate: the arena is one bump pointer in the first words
+of `.rdata`, and two threads that read it, add their own size and store it back can take the same
+block. The fix is a lock, and the part worth writing down is not the instruction — it is where the
+word lives and why the first call cannot spin on garbage.
+
+The header is three words — magic, bump, limit — plus a fourth the tail-word guard uses, and it sits
+at the very front of `.rdata` because `FIX_ABS` can put that address into an instruction without
+inventing a global (`§ 8.61`). Those words overlap the import directory, which is safe: the loader
+has read every descriptor, ILT slot and terminator before `main` runs. So the lock takes the one
+four-byte word of the table's own 20-byte terminator that nothing else touches:
+`(NDLL + 1) * 20 - 16`, which is byte 124 of `.rdata` at six descriptors and is zero because the
+buffer it is written into starts zeroed. A word that starts at zero is the whole reason the acquire
+is safe on the first call:
+
+    mov  eax, 1
+    xchg eax, [rcx + 124]      ; atomic on x86 without a `lock` prefix
+    test eax, eax
+    jne  back                  ; somebody else holds it
+
+and the release is one store, `mov dword [rcx + 124], 0`. The acquire is fifteen bytes including the
+backward jump, the release ten.
+
+Three places release. One is the bump path, before it returns the object. One is the path that
+falls back to the kernel when the chunk is full. The third is the kernel path itself, and it is the
+one worth naming: it is reached from *inside* the lock, and a thread that returned holding it would
+stop every other thread's next allocation for the rest of the process — a deadlock that no fixture
+of one thread would ever show.
+
+A bare image keeps the old code. It imports nothing, so it has no terminator word to spare and, more
+to the point, no `CreateThread` either: `--bare` cannot start a thread, and a word inside a string
+object is not a lock. `S[S_BARE] == 0` guards the three fragments, and the bare image's bytes are
+exactly what they were (`§ 8.70`).
+
+**The measurement is a control, not a claim.** `examples/thread2.krt` gives each of two threads its
+own `bytes` object, opens both gates at once, and has each thread allocate two hundred blocks of
+512 bytes, write its own marker byte through every one of them and read them back. The last two
+numbers in its line are each thread's verdict. With the lock: `th2 0 0 0 0 0` in eight runs out of
+eight. With the acquire switched off by one `if` in the emitter — the compiler rebuilt, nothing else
+touched — the same source printed the *other* thread's marker in **18 of 20 runs** (`th2 0 0 0 1 1`,
+`th2 0 0 0 1 0`, and twice clean), every run exiting 0, because a wrong byte inside a block is not
+a fault the tail-word guard can see. That is the difference between a fixture that can fail and one
+that cannot: the numbers were expected before the run, and 18 of 20 is what "no lock" means here.
+
+Measured: stage 0 775,168 B (309 functions, 742,615 B of x86-64, 732 strings), `thread.exe` 59,392 B,
+`thread2.exe` 60,928 B; gate 10 **188/188**.
+
+Still missing before the word "parallel": `par_run` and `gpu_run` are serial loops in `karatn`
+(`§ 9`), and the arena never returns a block and never divides one, so a thread that allocates
+without bound costs address space until the process ends. The lock makes two threads correct; it
+does not make them faster, and the `accel` twelve-core row stays a measurement of one core until a
+gate measures more.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

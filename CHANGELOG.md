@@ -1,3 +1,28 @@
+## v0.99 — the arena takes a lock, and a control that shows it matters
+
+v0.98 left the arena with one cursor, so two threads could take the same block. The fix is a
+spinlock in the one four-byte word of the import table's terminator that nothing else uses
+(`(NDLL + 1) * 20 - 16`, byte 124 of `.rdata` at six descriptors): `mov eax, 1; xchg eax, [rcx +
+124]; test eax, eax; jne back` to take it, `mov dword [rcx + 124], 0` to release. `xchg` with a
+memory operand is atomic without a `lock` prefix, the word starts at zero because the image buffer
+does, and the loader has finished reading the terminator long before `main` runs — which is why the
+header words can overlap the import directory at all.
+
+Three paths release, and the third is the one worth naming: the kernel fallback is reached from
+*inside* the lock, so a thread that returned holding it would stop every other thread's next
+allocation for the rest of the process. A bare image keeps the old code — it imports nothing, so it
+has no spare terminator word and no `CreateThread` either.
+
+`examples/thread2.krt` is the measurement: two threads, each with its own gate, each allocating 200
+blocks of 512 bytes, filling every block with its own marker and reading it back. With the lock,
+`th2 0 0 0 0 0` in eight runs out of eight. With the acquire switched off by one `if` in the emitter
+and the compiler rebuilt, the same source printed the other thread's marker in **18 of 20 runs**,
+and every run exited 0 — a wrong byte inside a block is not a fault the tail-word guard sees. That
+is why the fixture exists rather than a sentence: it can fail, and it did.
+
+Measured: stage 0 775,168 B (309 functions, 742,615 B of x86-64, 732 strings), fixpoint 995,840 B,
+the `c` route 794,503 B, `thread.exe` 59,392 B, `thread2.exe` 60,928 B; `bootstrap/karatn.ps1`
+**188/188**.
 ## v0.98 — a second stack: `CreateThread` and a join
 
 Rung E's first item, and the table had nowhere to put it: the slots stopped at 63. Instead of

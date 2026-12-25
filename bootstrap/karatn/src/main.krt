@@ -2240,9 +2240,28 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     t32(S, C, 0);
     fx(S, FIX_ABS, fsite, ARENA_HEAD);
     x_store(S, C, 16, R_AX);         // the header
+    // The lock, before anything reads the header: one four-byte word of the import table's own
+    // terminator, which the loader has finished reading long before `main` runs and which nothing
+    // else in the image uses. `xchg` with a memory operand is atomic without a `lock` prefix, so
+    // the acquire is three instructions and the release is one store (`12 § 8.78`). A bare image
+    // has no import table — and no `CreateThread` either, since it imports nothing — so it keeps
+    // the unlocked path and its bytes are exactly what they were.
+    let lock_off = (NDLL + 1) * 20 - 16;   // the terminator's second word: zero, and unused
+    x_mov(S, C, R_CX, R_AX);         // mov rcx, rax — the header
+    if S[S_BARE] == 0 {
+        tb(S, C, 184);               // mov eax, 1
+        t32(S, C, 1);
+        tb(S, C, 135);               // xchg eax, [rcx + lock]
+        tb(S, C, 129);
+        t32(S, C, lock_off);
+        tb(S, C, 133);               // test eax, eax
+        tb(S, C, 192);
+        tb(S, C, 117);               // jne — fifteen bytes back, to `mov eax, 1`
+        tb(S, C, 241);
+    }
     tb(S, C, 72);
     tb(S, C, 139);
-    tb(S, C, 16);                    // mov rdx, [rax] — the magic word
+    tb(S, C, 17);                    // mov rdx, [rcx] — the magic word
     tb(S, C, 72);
     tb(S, C, 129);
     tb(S, C, 250);
@@ -2323,6 +2342,13 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     tb(S, C, 65);
     tb(S, C, 24);                    // mov [rcx + 24], r8
     x_load(S, C, R_AX, 24);
+    if S[S_BARE] == 0 {
+        x_load(S, C, R_CX, 16);      // the header
+        tb(S, C, 199);               // mov dword [rcx + lock], 0 — the object is this thread's
+        tb(S, C, 129);
+        t32(S, C, lock_off);
+        t32(S, C, 0);
+    }
     x_leave(S, C);
     // The previous object's tail is gone: something wrote past the end of what it was given.
     // Exit 77 names the fault instead of letting it land wherever the next write happens to go.
@@ -2399,6 +2425,16 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     call_iat(S, C, 3);               // VirtualAlloc
     x_test(S, C, R_AX, R_AX);
     x_jcc(S, C, CC_E, LBL_ALLOC_OOM);
+    if S[S_BARE] == 0 {
+        // The kernel handed back a block of its own, so the arena was never consulted on this
+        // path — but the lock was taken on the way in, and a thread that leaves it held would
+        // stop every other thread's next allocation (`12 § 8.78`).
+        x_load(S, C, R_CX, 16);      // the header
+        tb(S, C, 199);               // mov dword [rcx + lock], 0
+        tb(S, C, 129);
+        t32(S, C, lock_off);
+        t32(S, C, 0);
+    }
     x_leave(S, C);
     // And the kernel had nothing left for even that: 70, the same code an index past the end of an
     // array exits with, because the fault is the same shape — a program that ran out of the thing

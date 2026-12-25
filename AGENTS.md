@@ -2074,3 +2074,14 @@ and reads 50.
 Measured: `bootstrap/karatn.ps1` **185/185**; `thread.exe` 59,392 B; stage 0 773,120 B (309
 functions), fixpoint 993,280 B from 14,345 lines; the `c` route 792,967 B.
 
+v0.99 — the arena takes a lock. The bump pointer in `.rdata`'s front words is now behind a spinlock
+in the import table's spare terminator word (`(NDLL + 1) * 20 - 16`, byte 124 at six descriptors):
+`mov eax, 1; xchg eax, [rcx + 124]; test eax, eax; jne back` takes it, one store releases it, and the
+kernel fallback releases too because it is reached from inside the lock. A bare image keeps the old
+code — it imports nothing, so it can start no thread. Two threads may now allocate:
+`examples/thread2.krt` prints `th2 0 0 0 0 0`, and with the lock switched off by one `if` the same
+source printed the other thread's byte in 18 of 20 runs.
+
+Measured: `bootstrap/karatn.ps1` **188/188**; `thread.exe` 59,392 B, `thread2.exe` 60,928 B; stage 0
+775,168 B (309 functions), fixpoint 995,840 B from 14,381 lines; the `c` route 794,503 B.
+

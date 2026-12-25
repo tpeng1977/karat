@@ -166,8 +166,10 @@ A thread is the same shape one rung up: `__th0(start, param)` is `CreateThread` 
 `WaitForSingleObject`, both emitted rather than called through a library, with `__caddr(f)` as the
 start address so a program can name a function of its own code (`12 § 8.77`). `bootstrap/karatn/
 examples/thread.krt` is the fixture: a worker, a gate it spins on until `main` opens it, and a join
-that turns the gate into an order. There is no `thread::spawn` in the standard library yet, and the
-reason is stated where the fixture is: the arena has one cursor, so a thread that allocates is a race
-until the allocator is locked or per-thread. A library that wrapped the two builtins today would be
-selling a spawn that can corrupt the heap, which is the kind of claim this repository does not make.
+that turns the gate into an order. A thread that allocates is safe since v0.99, when the arena's bump
+pointer went behind a spinlock in the import table's spare terminator word (`12 § 8.78`), and
+`thread2.krt` is the two-thread measurement. What is still missing is a `thread::spawn` a program
+could call: the two builtins take an address and one pointer and answer a handle, which is a
+shape a library cannot make safe without a scheduler, a channel, and a decision about what a
+thread's stack owns.
 
