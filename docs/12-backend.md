@@ -4252,6 +4252,27 @@ has no `__ws`, and a service loop there would be a promise neither engine keeps.
 engine is where a socket exists, so that is where the loop is — one accept loop, three
 connections, one request each. Keep-alive, bodies read after the headers, and `inet_pton` filling
 the address from text are the next rungs, not this one.
+### 8.76 The address comes from text
+
+Slot 63 was in the table from v0.93 and had no caller: the four fixtures wrote an address as four
+bytes at `[4..7]` (fifteen zeros and a one at `[8..23]`), which is what `inet_pton` writes and
+therefore what a correct fixture and a wrong-but-plausible one both produce. Since v0.97 the
+address is parsed: `__ws(9, af, text, &addr, 0)` is `inet_pton`, `af` is 2 or 23, and `text` is a
+C string the fixture builds in a `bytes` object — the characters of the source's `"127.0.0.1"` or
+`"::1"` copied one at a time through `byte_at`, which reads a `str` as readily as a `bytes`, and a
+zero written after the last one, because that is what the API reads to find the end.
+
+`inet_pton` answers 1 when it parsed the text and 0 when it did not, so the fixtures print its
+answer and the gate compares it: `srv 1 0 0 0 5 5 1` and `cli 1 0 5 5 1` on IPv4, `srv6 1 0 0 0 5 5
+1` and `cli6 1 0 5 5 1` on IPv6. A parser that answered 1 to everything would pass those four
+lines, so gate 10 also compiles a probe that parses `256.0.0.1` and `127.0.0.1` and asserts the
+answer `0 1`: the first text is four numbers with one of them out of range, and refusing it is the
+whole of the difference between a parser and a table.
+
+The conversation is unchanged, which is the point. Both halves still exchange the five bytes of
+`KARAT` and still print numbers rather than handles; what changed is where the address came from.
+A program can now take a host name from `arg(0)` and hand it to `inet_pton` — the text path exists,
+and it is exercised on both families in the one gate that also runs the conversations.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

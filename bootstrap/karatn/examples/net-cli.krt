@@ -1,10 +1,23 @@
 // `net-cli.krt` — rung D's conversation, the client half, on IPv4 loopback (`12 § 8.74`).
 //
-// `connect` to the same sixteen-byte `sockaddr_in` the server binds, send the five bytes of
-// `KARAT`, read the echo, and check its first byte. `connect` is slot 56, the call this table
-// gained in v0.93 exactly so that a client could exist.
+// `connect` to the same sixteen-byte `sockaddr_in` the server binds — its address also taken
+// from `"127.0.0.1"` through `inet_pton` (`12 § 8.76`) — send the five bytes of `KARAT`, read
+// the echo, and check its first byte. `connect` is slot 56, the call this table gained in v0.93
+// exactly so that a client could exist.
 
 fn main() {
+    let addr = "127.0.0.1";
+    let text = zeros(16);
+    let mut i = 0;
+    while i < len(addr)
+        invariant { 0 <= i }
+        decreases { len(addr) - i }
+    {
+        set_byte(text, i, byte_at(addr, i));
+        i += 1;
+    }
+    set_byte(text, len(addr), 0);              // the C string's terminator
+
     let wsa = zeros(512);
     let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);         // WSAStartup
     let s = __ws(1, 2, 1, 6, 0);               // socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
@@ -12,8 +25,7 @@ fn main() {
     set_byte(sa, 0, 2);
     set_byte(sa, 2, 186);                      // htons(47806)
     set_byte(sa, 3, 190);
-    set_byte(sa, 4, 127);                      // 127.0.0.1
-    set_byte(sa, 7, 1);
+    let pton = __ws(9, 2, __bptr(text, 0), __bptr(sa, 4), 0);  // inet_pton(AF_INET, "127.0.0.1", &sin_addr)
     let cn = __ws(2, s, __bptr(sa, 0), 16, 0);           // connect(s, &sa, 16)
     let msg = zeros(8);
     set_byte(msg, 0, 75);                      // "KARAT"
@@ -33,6 +45,6 @@ fn main() {
         }
     }
     __ws(8, s, 0, 0, 0);                       // closesocket(s)
-    println!("cli {} {} {} {}", up, sent, n, back);
+    println!("cli {} {} {} {} {}", pton, up, sent, n, back);
     0
 }

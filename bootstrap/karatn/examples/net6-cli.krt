@@ -1,6 +1,21 @@
 // `net6-cli.krt` — the client half over `::1` (`12 § 8.74`). Same five bytes, same echo.
+//
+// The address comes from `"::1"` through `inet_pton` (slot 63, `12 § 8.76`), written into the
+// sixteen bytes at `[8..23]` that `sockaddr_in6` reserves for it.
 
 fn main() {
+    let addr = "::1";
+    let text = zeros(16);
+    let mut i = 0;
+    while i < len(addr)
+        invariant { 0 <= i }
+        decreases { len(addr) - i }
+    {
+        set_byte(text, i, byte_at(addr, i));
+        i += 1;
+    }
+    set_byte(text, len(addr), 0);              // the C string's terminator
+
     let wsa = zeros(512);
     let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);
     let s = __ws(1, 23, 1, 6, 0);              // socket(AF_INET6, ...)
@@ -8,7 +23,7 @@ fn main() {
     set_byte(sa, 0, 23);
     set_byte(sa, 2, 186);                      // htons(47806)
     set_byte(sa, 3, 190);
-    set_byte(sa, 23, 1);                       // ::1
+    let pton = __ws(9, 23, __bptr(text, 0), __bptr(sa, 8), 0);  // inet_pton(AF_INET6, "::1", &sin6_addr)
     let cn = __ws(2, s, __bptr(sa, 0), 28, 0);           // connect(s, &sa, 28)
     let msg = zeros(8);
     set_byte(msg, 0, 75);
@@ -28,6 +43,6 @@ fn main() {
         }
     }
     __ws(8, s, 0, 0, 0);
-    println!("cli6 {} {} {} {}", up, sent, n, back);
+    println!("cli6 {} {} {} {} {}", pton, up, sent, n, back);
     0
 }

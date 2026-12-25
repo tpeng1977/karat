@@ -1260,8 +1260,8 @@ Say ($bx.ExitCode -eq 65 -and $bxmsg.Contains('WriteFile')) ('a bare print is re
 #    server starts first, the client connects to it, and fixed bytes cross the socket — `KARAT`
 #    and its echo — so the printed line is numbers and not handles. Two pairs: IPv4
 #    (127.0.0.1, a 16-byte `sockaddr_in`) and IPv6 (`::1`, family 23, 28 bytes).
-foreach ($fam in @(@('net-srv', 'net-cli', 'srv 0 0 0 5 5 1', 'cli 0 5 5 1'),
-                   @('net6-srv', 'net6-cli', 'srv6 0 0 0 5 5 1', 'cli6 0 5 5 1'))) {
+foreach ($fam in @(@('net-srv', 'net-cli', 'srv 1 0 0 0 5 5 1', 'cli 1 0 5 5 1'),
+                   @('net6-srv', 'net6-cli', 'srv6 1 0 0 0 5 5 1', 'cli6 1 0 5 5 1'))) {
     $srv = $fam[0]
     $cli = $fam[1]
     $srvExe = Compile $s2 (Join-Path $crate "examples\$srv.krt") "$srv.exe"
@@ -1277,6 +1277,41 @@ foreach ($fam in @(@('net-srv', 'net-cli', 'srv 0 0 0 5 5 1', 'cli 0 5 5 1'),
     if (Test-Path $srvOut) { $srvTxt = ((Get-Content $srvOut -Raw) + '').Trim() }
     Say (($srvTxt -eq $fam[2]) -and ($cliTxt -eq $fam[3])) ("$srv -> $cli on loopback: server '" + $srvTxt + "', client '" + $cliTxt + "'")
 }
+#    `inet_pton` has to *parse*, and a parser that answered 1 for everything would pass both
+#    conversations above. So a text that is not an address must answer 0: `256.0.0.1` is four
+#    numbers with one of them out of range — the case a byte table cannot get wrong and a parser
+#    can.
+$ptonSrc = Join-Path $work 'pton.krt'
+$ptonLines = @(
+    'fn fill(dst: bytes, s: str) {'
+    '    let mut i = 0;'
+    '    while i < len(s)'
+    '        invariant { 0 <= i }'
+    '        decreases { len(s) - i }'
+    '    {'
+    '        set_byte(dst, i, byte_at(s, i));'
+    '        i += 1;'
+    '    }'
+    '    set_byte(dst, len(s), 0);'
+    '}'
+    ''
+    'fn main() {'
+    '    let good = zeros(16);'
+    '    let bad = zeros(16);'
+    '    let sa = zeros(16);'
+    '    fill(good, "127.0.0.1");'
+    '    fill(bad, "256.0.0.1");'
+    '    let ok = __ws(9, 2, __bptr(good, 0), __bptr(sa, 4), 0);'
+    '    let no = __ws(9, 2, __bptr(bad, 0), __bptr(sa, 4), 0);'
+    '    println!("{} {}", no, ok);'
+    '    0'
+    '}'
+) -join "`n"
+$ptonCode = ($ptonLines -join "`n") + "`n"
+[IO.File]::WriteAllText($ptonSrc, $ptonCode, (New-Object Text.UTF8Encoding($false)))
+$ptonExe = Compile $s2 $ptonSrc 'pton.exe'
+$ptonTxt = ((& $ptonExe 2>&1 | Out-String) + '').Trim()
+Say ($ptonTxt -eq '0 1') ("inet_pton parses an address and refuses a number out of range: '256.0.0.1' -> " + $ptonTxt)
 #    And the conversation can be a protocol (`12 § 8.75`): `http-srv.krt` accepts three
 #    connections in a loop, reads each request until its blank line, decides a status by
 #    comparing the path bytes — `/health` 200, `/echo` 201, anything else 404 — builds the

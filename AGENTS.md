@@ -2055,3 +2055,11 @@ says why its `Conn` bodies are still stubs (the interpreter has no `__ws`).
 
 Measured: `bootstrap/karatn.ps1` **181/181**; `http-srv.exe` 68,096 B, `http-cli.exe` 62,464 B;
 compiler unchanged — stage 0 766,976 B, fixpoint 985,600 B from 14,221 lines.
+v0.97 — the address comes from text. `inet_pton` (slot 63) now has its caller: the four socket
+fixtures copy `"127.0.0.1"` / `"::1"` into a NUL-terminated `bytes` through `byte_at` (which reads a
+`str`) and let the API fill `[4..7]` / `[8..23]`. Their lines became `srv 1 0 0 0 5 5 1` /
+`cli 1 0 5 5 1` and `srv6 1 0 0 0 5 5 1` / `cli6 1 0 5 5 1`, and gate 10 adds a probe asserting that
+`256.0.0.1` answers 0 and `127.0.0.1` answers 1.
+
+Measured: `bootstrap/karatn.ps1` **182/182**; `net-srv`/`net6-srv` 62,976 B, `net-cli`/`net6-cli`
+61,440 B; compiler unchanged — stage 0 766,976 B, fixpoint 985,600 B from 14,221 lines.

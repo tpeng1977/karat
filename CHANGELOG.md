@@ -1,3 +1,23 @@
+## v0.97 — the address comes from text
+
+Slot 63 was the last imported call with no caller. The four socket fixtures wrote an address as
+four bytes at `[4..7]` (fifteen zeros and a one at `[8..23]`), which is what `inet_pton` writes —
+so the fixture was a copy of the answer rather than a use of the API. Now `"127.0.0.1"` and `"::1"`
+are parsed: the characters are copied into a `bytes` object one at a time through `byte_at` (which
+reads a `str` as readily as a `bytes`), a zero is written after the last one because that is where
+the API looks for the end, and `__ws(9, af, text, &addr, 0)` fills the address field.
+
+The conversations print `inet_pton`'s answer: `srv 1 0 0 0 5 5 1` / `cli 1 0 5 5 1` on IPv4 and
+`srv6 1 0 0 0 5 5 1` / `cli6 1 0 5 5 1` on IPv6. A parser that answered 1 to everything would pass
+all four lines, so gate 10 also compiles a probe that parses `256.0.0.1` and `127.0.0.1` and
+asserts `0 1` — refusing the first is the whole difference between a parser and a table.
+
+`byte_at` on a `str` is the fact that made this one loop instead of two: measured with a probe
+(`"127.0.0.1"` → 49), after `__peek` turned out not to be a usable builtin in this build (a probe
+that called it was refused at check 0, which is now a note rather than a rung).
+
+Measured: `bootstrap/karatn.ps1` **182/182**; `net-srv`/`net6-srv` 62,976 B, `net-cli`/`net6-cli`
+61,440 B; compiler unchanged — stage 0 766,976 B, fixpoint 985,600 B from 14,221 lines.
 ## v0.96 — a protocol on loopback, in one accept loop
 
 `net-srv.krt` proved the ten socket calls make a conversation. `http-srv.krt` proves the

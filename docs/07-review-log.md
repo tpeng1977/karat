@@ -3025,3 +3025,20 @@ had measured and a gate that had been silently unable to finish.
   here-strings for both markers, and the third needed them for the replacement text as well —
   `'`, `"` and `` `n `` cannot share a quoting style, and the file is pure LF so a here-string's
   own EOLs must be normalised after the fact. `kept`.
+## Pass 121 — v0.97, the address from text
+
+- **R121-01 — an example that writes the answer is not a test of the API.** The four fixtures spelled
+  `127.0.0.1` as `set_byte(sa, 4, 127); set_byte(sa, 7, 1)`, and `inet_pton` had been in the table
+  since v0.93 with nobody calling it. The bytes it produces are exactly those four, so a
+  hand-written address passes every check a parsed one passes — until the text is the input. `kept`.
+- **R121-02 — a parser that says yes to everything is not a parser.** The four conversations would
+  pass with `inet_pton` hard-wired to 1, so the gate compiles a probe whose second text is
+  `256.0.0.1` and asserts `0 1`. That is the cheapest form of the question and the one a byte table
+  cannot answer. `kept`.
+- **R121-03 — `byte_at` reads a `str`, and `__peek` does not exist here.** The copy loop needed one
+  of the two; a two-line probe printed `49` for the first and was refused at check 0 for the second,
+  and the probe cost a minute while guessing would have cost a version. `kept`.
+- **R121-04 — the gate file cannot hold a here-string inside a here-string.** Two attempts to splice
+  a fixture's source into `bootstrap/karatn.ps1` died at parse time — the inner `@'` closed the
+  outer one — so the probe is now an array of single-quoted lines joined with a newline, which is
+  the form that survives both quote characters. `kept`.

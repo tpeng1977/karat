@@ -2,10 +2,27 @@
 //
 // One number changes in the socket call (`AF_INET6` is 23) and two things change in the
 // address: it is twenty-eight bytes instead of sixteen, and the sixteen address bytes sit at
-// `[8..23]` — `::1` is fifteen zeros followed by one. The port is in the same place, `[2..3]`,
-// because `sockaddr_in6` keeps the first four bytes of `sockaddr_in`.
+// `[8..23]`. The port stays at `[2..3]`, because `sockaddr_in6` keeps the first four bytes of
+// `sockaddr_in`.
+//
+// The address is no longer written by hand: `inet_pton` (slot 63) reads `"::1"` — three
+// characters, not sixteen bytes — and writes the fifteen zeros and the one that the ABI wants
+// (`12 § 8.76`). That is the difference between an example and an API: a program that wants a
+// host named on its command line needs the parser, not a table of bytes.
 
 fn main() {
+    let addr = "::1";
+    let text = zeros(16);
+    let mut i = 0;
+    while i < len(addr)
+        invariant { 0 <= i }
+        decreases { len(addr) - i }
+    {
+        set_byte(text, i, byte_at(addr, i));
+        i += 1;
+    }
+    set_byte(text, len(addr), 0);              // the C string's terminator
+
     let wsa = zeros(512);
     let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);
     let s = __ws(1, 23, 1, 6, 0);              // socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)
@@ -13,7 +30,7 @@ fn main() {
     set_byte(sa, 0, 23);                       // sin6_family = AF_INET6
     set_byte(sa, 2, 186);                      // sin6_port = htons(47806)
     set_byte(sa, 3, 190);
-    set_byte(sa, 23, 1);                       // sin6_addr = ::1 — the last byte is the one
+    let pton = __ws(9, 23, __bptr(text, 0), __bptr(sa, 8), 0);  // inet_pton(AF_INET6, "::1", &sin6_addr)
     let b = __ws(3, s, __bptr(sa, 0), 28, 0);            // bind(s, &sa, 28)
     let l = __ws(4, s, 1, 0, 0);              // listen(s, 1)
     let c = __ws(5, s, 0, 0, 0);              // accept(s, 0, 0)
@@ -36,6 +53,6 @@ fn main() {
     let sent = __ws(7, c, __bptr(buf, 0), 5, 0);         // send the same five bytes back
     __ws(8, c, 0, 0, 0);
     __ws(8, s, 0, 0, 0);
-    println!("srv6 {} {} {} {} {} {}", up, b, l, n, sent, word);
+    println!("srv6 {} {} {} {} {} {} {}", pton, up, b, l, n, sent, word);
     0
 }
