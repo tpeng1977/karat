@@ -2982,3 +2982,21 @@ had measured and a gate that had been silently unable to finish.
 - **R118-03 — the gate's expectation came before the run.** `'net' = "0 1`n"` was written from the
   fixture's spec — startup status and whether all three steps held — and the first compile of
   `net.krt` printed exactly that, 59,392 B, three stages agreeing. `kept`.
+## Pass 119 — v0.95, the conversation, and one wrong pointer
+
+- **R119-01 — a `bytes` value is an object, and Win32 wants its data.** Four fixtures, eight
+  calls, and every one after `socket` returned `4294967295`, because the address of the buffer
+  went to the API instead of the address of the buffer's *bytes*. The fix is one call —
+  `__bptr(obj, 0)` — and the lesson is that `WSAStartup` hid it: a routine that writes four
+  hundred bytes and answers a status said 0 while writing over the header. A success status is
+  not evidence that the memory was right. `kept`.
+- **R119-02 — the handshake carries fixed bytes, not a handle.** `accept` answers a number this
+  process does not choose, so printing it would make the expectation unportable. Five bytes
+  written down on one side and checked one at a time on the other make the printed line a
+  constant: `srv 0 0 0 5 5 1`, `cli 0 5 5 1`. `kept`.
+- **R119-03 — IPv6 was a second pair, not a second claim.** `AF_INET6` is 23, the address is 28
+  bytes, the sixteen address bytes sit at `[8..23]`, and the port stays at `[2..3]`. The same
+  fixture, the same five bytes, the same two lines — and the same gate, run twice. `kept`.
+- **R119-04 — the gate waits, then compares.** The client runs 900 ms after the server starts
+  and the server gets 15 s to exit before it is killed; a killed server is itself a red check,
+  because "it passed while I killed it" is a claim about the kill. `kept`.

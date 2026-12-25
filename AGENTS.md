@@ -2031,3 +2031,16 @@ addresses both.
 Measured: stage 0 **766,976 B** (309 fn, 728 strings); fixpoint **985,600 B** from 14,221 lines,
 byte-identical from the pipe, an argument and the C route (**786,823 B**); `gui-demo` 70,144 B,
 eight `--shot` frames byte-identical to `karat run`; `bootstrap/karatn.ps1` **178/178**.
+v0.95 — rung D's conversation. `net-srv.krt`/`net-cli.krt` and `net6-srv.krt`/`net6-cli.krt`
+bind, listen, accept and connect over 127.0.0.1 and over `::1` (`AF_INET6` 23, 28-byte
+`sockaddr_in6`, address at `[8..23]`), exchange the five bytes of `KARAT` and print
+`srv 0 0 0 5 5 1` / `cli 0 5 5 1`; gate 10 starts the server, runs the client and compares both
+lines, twice.
+
+**A buffer handed to Win32 is `__bptr(obj, 0)`, never `obj`** — a `bytes` value points at an
+object with a header, so passing the object makes `bind` refuse the address while `WSAStartup`
+answers 0 and writes over that header.
+
+Measured: `bootstrap/karatn.ps1` **180/180**; fixture images 59,392 B (`net`), 61,952 B
+(`net-srv`, `net6-srv`), 60,928 B (`net-cli`, `net6-cli`); compiler unchanged — stage 0
+766,976 B, fixpoint 985,600 B from 14,221 lines; `gui-demo` 70,144 B, frames byte-identical.

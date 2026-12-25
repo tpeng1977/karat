@@ -1256,6 +1256,27 @@ if (-not $bx.HasExited) { $bx.Kill() }
 $bxmsg = (Get-Content $berr -Raw).Trim()
 Say ($bx.ExitCode -eq 65 -and $bxmsg.Contains('WriteFile')) ('a bare print is refused by name: exit ' + $bx.ExitCode + ', "' + $bxmsg + '"')
 
+#    Rung D's conversation (`12 § 8.74`): two images, a server and a client, on loopback. The
+#    server starts first, the client connects to it, and fixed bytes cross the socket — `KARAT`
+#    and its echo — so the printed line is numbers and not handles. Two pairs: IPv4
+#    (127.0.0.1, a 16-byte `sockaddr_in`) and IPv6 (`::1`, family 23, 28 bytes).
+foreach ($fam in @(@('net-srv', 'net-cli', 'srv 0 0 0 5 5 1', 'cli 0 5 5 1'),
+                   @('net6-srv', 'net6-cli', 'srv6 0 0 0 5 5 1', 'cli6 0 5 5 1'))) {
+    $srv = $fam[0]
+    $cli = $fam[1]
+    $srvExe = Compile $s2 (Join-Path $crate "examples\$srv.krt") "$srv.exe"
+    $cliExe = Compile $s2 (Join-Path $crate "examples\$cli.krt") "$cli.exe"
+    $srvOut = Join-Path $work "$srv.out"
+    $sp = Start-Process $srvExe -RedirectStandardOutput $srvOut -PassThru -WindowStyle Hidden
+    Start-Sleep -Milliseconds 900
+    $cliTxt = ((& $cliExe 2>&1 | Out-String) + '').Trim()
+    $sdead = (Get-Date).AddSeconds(15)
+    while (-not $sp.HasExited -and (Get-Date) -lt $sdead) { Start-Sleep -Milliseconds 50 }
+    if (-not $sp.HasExited) { $sp.Kill() }
+    $srvTxt = ''
+    if (Test-Path $srvOut) { $srvTxt = ((Get-Content $srvOut -Raw) + '').Trim() }
+    Say (($srvTxt -eq $fam[2]) -and ($cliTxt -eq $fam[3])) ("$srv -> $cli on loopback: server '" + $srvTxt + "', client '" + $cliTxt + "'")
+}
 #    Defender, a scanner and a just-ended process can each hold one of the files in `$work` for a
 #    moment; a gate that turns green and then throws on `Remove-Item` is a gate that fails for a
 #    reason that is not a claim.

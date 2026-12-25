@@ -1,0 +1,41 @@
+// `net6-srv.krt` — the same conversation over `::1` (`12 § 8.74`).
+//
+// One number changes in the socket call (`AF_INET6` is 23) and two things change in the
+// address: it is twenty-eight bytes instead of sixteen, and the sixteen address bytes sit at
+// `[8..23]` — `::1` is fifteen zeros followed by one. The port is in the same place, `[2..3]`,
+// because `sockaddr_in6` keeps the first four bytes of `sockaddr_in`.
+
+fn main() {
+    let wsa = zeros(512);
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);
+    let s = __ws(1, 23, 1, 6, 0);              // socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)
+    let sa = zeros(28);
+    set_byte(sa, 0, 23);                       // sin6_family = AF_INET6
+    set_byte(sa, 2, 186);                      // sin6_port = htons(47806)
+    set_byte(sa, 3, 190);
+    set_byte(sa, 23, 1);                       // sin6_addr = ::1 — the last byte is the one
+    let b = __ws(3, s, __bptr(sa, 0), 28, 0);            // bind(s, &sa, 28)
+    let l = __ws(4, s, 1, 0, 0);              // listen(s, 1)
+    let c = __ws(5, s, 0, 0, 0);              // accept(s, 0, 0)
+    let buf = zeros(64);
+    let n = __ws(6, c, __bptr(buf, 0), 64, 0);           // recv
+    let word = 0;
+    if n == 5 {
+        if byte_at(buf, 0) == 75 {
+            if byte_at(buf, 1) == 65 {
+                if byte_at(buf, 2) == 82 {
+                    if byte_at(buf, 3) == 65 {
+                        if byte_at(buf, 4) == 84 {
+                            word = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let sent = __ws(7, c, __bptr(buf, 0), 5, 0);         // send the same five bytes back
+    __ws(8, c, 0, 0, 0);
+    __ws(8, s, 0, 0, 0);
+    println!("srv6 {} {} {} {} {} {}", up, b, l, n, sent, word);
+    0
+}

@@ -12,7 +12,7 @@
 
 fn main() {
     let wsa = zeros(512);                    // WSADATA is 400 B; 512 is the round number beside it
-    let up = __ws(0, 514, wsa, 0, 0);        // WSAStartup(0x0202, &wsa)
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);        // WSAStartup(0x0202, &wsa)
     let s = __ws(1, 2, 1, 6, 0);              // socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
     let shut = __ws(8, s, 0, 0, 0);          // closesocket(s)
     let good = 0;

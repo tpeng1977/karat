@@ -4191,6 +4191,32 @@ and that stdout says `0 1`.
 What this does not yet do is `bind` a port, and the reason is written in the fixture and in the
 rung: those calls need a `sockaddr_in` filled from `inet_pton` and a client on the other end,
 which is the loopback gate.
+### 8.74 A conversation on loopback, in two families
+
+Rung D's last step is two images talking: `examples/net-srv.krt` and `examples/net-cli.krt` for
+IPv4, `examples/net6-srv.krt` and `examples/net6-cli.krt` for IPv6. The server does
+`socket`/`bind`/`listen`/`accept`, the client does `socket`/`connect`; the client sends the five
+bytes of `KARAT`, the server checks them one at a time, echoes them, and both print numbers:
+`srv 0 0 0 5 5 1` and `cli 0 5 5 1` — startup status, `bind`, `listen`, bytes received, bytes
+sent, and whether the five bytes were the ones written down.
+
+A `sockaddr_in` is sixteen bytes built with `set_byte`: family 2 at `[0]`, the port in network
+order at `[2..3]`, the address at `[4..7]`. A `sockaddr_in6` is twenty-eight: family 23 at
+`[0]`, the same port bytes at `[2..3]` because the first four bytes are common, and the sixteen
+address bytes at `[8..23]` — `::1` is fifteen zeros and a one. Nothing parses an address string:
+the bytes are written where the ABI wants them, which is also what `inet_pton` would write.
+
+**The one thing this step taught that is not obvious:** a buffer handed to Win32 is
+`__bptr(obj, 0)`, not `obj`. A `bytes` value in this runtime is a pointer to an object with a
+header, so the first version of the fixtures passed the object and every call after `socket`
+answered `4294967295`. `bind` refused it (an address whose family byte was the object header),
+`accept` and `recv` inherited the refusal, and `WSAStartup` — which writes four hundred bytes
+and returns a status rather than looking at them — answered 0 while scribbling over the header.
+With `__bptr`, `bind` answers 0 and the handshake runs on both families.
+
+Gate 10 starts the server, waits nine hundred milliseconds, runs the client, waits for the
+server to exit, and compares both lines to the strings above — twice, once per family. A
+mismatch in either line is a red check; so is a server that has to be killed.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

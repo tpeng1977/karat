@@ -1,3 +1,20 @@
+## v0.95 — a conversation on loopback, in IPv4 and IPv6
+
+Rung D closes with two images talking. `net-srv.krt`/`net-cli.krt` bind, listen, accept, connect
+over `127.0.0.1`; `net6-srv.krt`/`net6-cli.krt` do the same over `::1` with `AF_INET6` and a
+28-byte `sockaddr_in6`. Five fixed bytes — `KARAT` — cross the socket, the server echoes them,
+and both processes print numbers rather than handles: `srv 0 0 0 5 5 1` and `cli 0 5 5 1`. Gate
+10 starts the server, runs the client, waits for the server, and compares both lines, twice.
+
+The finding worth writing down: **a buffer handed to Win32 is `__bptr(obj, 0)`, not `obj`.** A
+`bytes` value points at an object with a header, so the first version passed the object and every
+call after `socket` answered `4294967295` — `bind` refused an address whose family byte was the
+header, and `WSAStartup` answered 0 while writing four hundred bytes over that header. With the
+data pointer, `bind` answers 0 and both families complete the handshake.
+
+Measured: `bootstrap/karatn.ps1` **180/180**; `net.exe` 59,392 B, `net-srv` 61,952 B, `net-cli`
+60,928 B (the IPv6 pair the same two sizes); compiler unchanged at 766,976 B / fixpoint 985,600 B
+from 14,221 lines; `gui-demo` 70,144 B with eight `--shot` frames byte-identical to `karat run`.
 ## v0.94 — a real socket, opened by a Karat program
 
 Rung D's table had ten rows and no caller. `__ws(call, a, b, c, d)` is the caller: `call` is a

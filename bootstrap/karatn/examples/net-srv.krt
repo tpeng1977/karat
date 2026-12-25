@@ -1,0 +1,46 @@
+// `net-srv.krt` — rung D's conversation, the server half, on IPv4 loopback (`12 § 8.74`).
+//
+// The five calls that make a server: `socket`, `bind`, `listen`, `accept`, then `recv` and
+// `send` on the socket `accept` answered. The `sockaddr_in` is sixteen bytes built in place —
+// family 2 at `[0]`, the port in network order at `[2..3]`, the address at `[4..7]` — and
+// `bind` is told its size, which is the whole of the ABI (`12 § 8.72`).
+//
+// The handshake is fixed so the output can be compared: the client sends the five bytes of
+// `KARAT`, the server checks them one at a time and echoes them back. The printed line carries
+// no handle, because a handle is a number this process does not choose.
+
+fn main() {
+    let wsa = zeros(512);
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);         // WSAStartup(0x0202, &wsa)
+    let s = __ws(1, 2, 1, 6, 0);               // socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    let sa = zeros(16);
+    set_byte(sa, 0, 2);                        // sin_family = AF_INET
+    set_byte(sa, 2, 186);                      // sin_port = htons(47806) = 0xBA 0xBE
+    set_byte(sa, 3, 190);
+    set_byte(sa, 4, 127);                      // sin_addr = 127.0.0.1
+    set_byte(sa, 7, 1);
+    let b = __ws(3, s, __bptr(sa, 0), 16, 0);            // bind(s, &sa, 16)
+    let l = __ws(4, s, 1, 0, 0);              // listen(s, 1)
+    let c = __ws(5, s, 0, 0, 0);              // accept(s, 0, 0)
+    let buf = zeros(64);
+    let n = __ws(6, c, __bptr(buf, 0), 64, 0);           // recv(c, buf, 64, 0)
+    let word = 0;
+    if n == 5 {
+        if byte_at(buf, 0) == 75 {
+            if byte_at(buf, 1) == 65 {
+                if byte_at(buf, 2) == 82 {
+                    if byte_at(buf, 3) == 65 {
+                        if byte_at(buf, 4) == 84 {
+                            word = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let sent = __ws(7, c, __bptr(buf, 0), 5, 0);         // send(c, buf, 5, 0) — the same five bytes back
+    let cl = __ws(8, c, 0, 0, 0);             // closesocket(c)
+    let sl = __ws(8, s, 0, 0, 0);             // closesocket(s)
+    println!("srv {} {} {} {} {} {}", up, b, l, n, sent, word);
+    0
+}

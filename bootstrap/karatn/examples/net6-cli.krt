@@ -1,0 +1,33 @@
+// `net6-cli.krt` — the client half over `::1` (`12 § 8.74`). Same five bytes, same echo.
+
+fn main() {
+    let wsa = zeros(512);
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);
+    let s = __ws(1, 23, 1, 6, 0);              // socket(AF_INET6, ...)
+    let sa = zeros(28);
+    set_byte(sa, 0, 23);
+    set_byte(sa, 2, 186);                      // htons(47806)
+    set_byte(sa, 3, 190);
+    set_byte(sa, 23, 1);                       // ::1
+    let cn = __ws(2, s, __bptr(sa, 0), 28, 0);           // connect(s, &sa, 28)
+    let msg = zeros(8);
+    set_byte(msg, 0, 75);
+    set_byte(msg, 1, 65);
+    set_byte(msg, 2, 82);
+    set_byte(msg, 3, 65);
+    set_byte(msg, 4, 84);
+    let sent = __ws(7, s, __bptr(msg, 0), 5, 0);         // send
+    let buf = zeros(64);
+    let n = __ws(6, s, __bptr(buf, 0), 64, 0);           // recv
+    let back = 0;
+    if n == 5 {
+        if byte_at(buf, 0) == 75 {
+            if byte_at(buf, 4) == 84 {
+                back = 1;
+            }
+        }
+    }
+    __ws(8, s, 0, 0, 0);
+    println!("cli6 {} {} {} {}", up, sent, n, back);
+    0
+}
