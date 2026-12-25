@@ -223,9 +223,13 @@ $expected = @{
     # field, as a receiver for a method, from a second `impl`, and a crate-level constant read by
     # its bare name in the same program (`12 § 8.64`).
     'assoc-const' = "0 0`n1 1`n5`n20`n2`n"
+    # A `const` inside an `impl` is a *number*: `Type::NAME` folded at the read, in the body of a
+    # method and in `main`, and one name carried by two `impl`s so the owner word cannot be
+    # dropped without a wrong answer (`12 § 8.65`).
+    'impl-number' = "3 6`n6`n7`n10`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"
@@ -570,6 +574,24 @@ $got = Get-Content $uiDocRun -Raw -ErrorAction SilentlyContinue
 if ($null -eq $got) { $got = '' }
 $got = $got.Trim()
 Say ($p.ExitCode -eq 0 -and $q.ExitCode -eq 0 -and $got -eq 'Color { r: 1, g: 2, b: 3 }') ('a name in a comment is documentation, not an import: the same file compiles, runs and prints "' + $got + '"')
+#    The other half of that row, still a refusal and still by number: a string or a float constant
+#    inside an `impl` would need the string and float tables keyed by the type that owns the name,
+#    and neither has that word (`12 § 8.65`).
+$implOther = @(
+    @{ n = 'impl-str';   src = 'struct Body { n: i64 }' + "`n" + 'impl Body { pub const K: str = "x"; }' + "`n" + 'fn main() { println!("{}", Body::K); }' },
+    @{ n = 'impl-float'; src = 'struct Body { n: i64 }' + "`n" + 'impl Body { pub const K: f64 = 1.5; }' + "`n" + 'fn main() { println!("{:.1}", Body::K); }' }
+)
+foreach ($r in $implOther) {
+    $sp = Join-Path $work "$($r.n).krt"
+    [IO.File]::WriteAllText($sp, $r.src, (New-Object Text.UTF8Encoding($false)))
+    $spExe = Join-Path $work "$($r.n).exe"
+    if (Test-Path $spExe) { Remove-Item $spExe }
+    $p = Start-Process $stage0 -ArgumentList ('"' + $sp + '"'), ('"' + $spExe + '"') -RedirectStandardOutput (Join-Path $work "$($r.n).out") -RedirectStandardError (Join-Path $work "$($r.n).err") -PassThru -NoNewWindow
+    if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "$($r.n): stage 0 did not finish in 30 s" }
+    $said = (Get-Content (Join-Path $work "$($r.n).err") -Raw).Trim()
+    $empty = (-not (Test-Path $spExe)) -or ((Get-Item $spExe).Length -eq 0)
+    Say ($p.ExitCode -eq 65 -and $empty -and $said -like '*check 94*') ("$($r.n): refused by number, wrote no image, exit 65: `"$said`"")
+}
 #    What a struct's rendering does *not* carry, said with a number: a field width. `{:>6}` on a
 #    struct is a padded rendering, and padding a block's text is a string operation this compiler
 #    has no rule for; `check 98` says so instead of printing the block's address (`12 § 8.49`).

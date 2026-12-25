@@ -1,3 +1,64 @@
+## v0.85 — a `const` inside an `impl` holding a number is a value
+
+v0.84 made `Type::NAME` a value in all three engines and, one paragraph later, wrote down what it
+still refused: a constant inside an `impl` whose value is a number or a string is `check 94` in
+`karatn`. Half of that row is empty now. A number is a value in all three compilers; a `str` or an
+`f64` is still refused, and the reason is the same one in both rows — the key.
+
+`S_CONST`, `S_TCONST` and `S_FCONST` are indexed by the packed name of the constant and nothing
+else. A crate-level constant can be indexed that way because there is exactly one of each name; an
+`impl` constant cannot, because two `impl`s may declare `SIDES` with different values and
+`const_find` answered the first row that matched. `struct Ring { r: i64 } impl Ring { pub const
+SIDES: i64 = 7; }` beside `impl Body { pub const SIDES: i64 = 3; }` read `3` for `Ring::SIDES` and
+said nothing. The value was never the problem — the row had no owner to compare.
+
+So `S_CONST` entries are three words, not two: packed name, value, and the declaration's owner, the
+same `S[S_CURSD]` that `S_SCONST` grew in v0.84 and that `scan_impl`/`parse_impl` write. `const_find`
+takes a fourth argument and compares it; `expr_prim` passes `0` for a crate-level read, which is
+also the owner every crate-level constant is stored under. Rows widened from 2 words to 3 and the
+table's span did not move — 1,024 words, 341 entries instead of 512, a capacity that is now written
+down in `12 § 8.65` rather than implied by arithmetic.
+
+A number has no slot to load, so the read is folded: `assoc_const` looks for a struct constant and,
+finding none, hands the name to a new `assoc_number`, which walks the same owner-and-name key and
+emits `mov_imm` with the value. `Body::SIDES * 2` is two instructions and a multiply; the constant
+never becomes a local.
+
+The old guard in `parse_const` refused every initialiser that started with a digit, a quote, a
+minus or a plus once `S_CURSD` was non-zero. It is now two guards: the quote and the two signs stay
+at the top, and the float branch refuses inside itself, at the point where it has decided the
+initialiser is a float. One guard would have let `1.5` through into the crate-level float path,
+where `frac` is the fractional part and `ffrac > 0` is the test — a float inside an `impl` would
+have compiled with the wrong owner and printed the right answer by luck.
+
+`bootstrap/karatn/examples/impl-number.krt` is the thirty-sixth fixture — 12,288 B of image, 11 B of
+output, expectation taken from `karat run` first: a constant bound to a local, the same name
+multiplied at the read, the same name read inside a method body, and a second `impl` declaring
+`SIDES` with a different value so the owner word cannot be decorative. `7 10` is the last line and
+it fails without the owner.
+
+The probe that wrote the fixture found one gap this version does not close. `Body { n: 4 }.twice()`
+— a struct literal as a method receiver — is `check 63` in `karatn` (byte 326), while `karat run`
+and `karat build` both accept it. The fixture binds a local first, and the deviation is written in
+`12 § 8.65`, in `12 § 8.8` and in Pass 109 as `kept`, because a version is one shape.
+
+What is still `check 94` is the other half of the row, and it is one missing word short of the
+number case twice over: a `str` needs its kind track (`S_SFLAG`) set at the fold before `{}` can
+print it, and an `f64` needs `S_FCONST` to carry an owner the same way `S_CONST` just learned to.
+Both rows now say so by name instead of sharing a sentence with a whole class.
+
+Measured, all fourteen gates green: `bootstrap/karatn.ps1` **163/163**; stage 0 **679,424 B** (303
+fn, 673,478 B of x86-64, 166 strings); the fixpoint **816,640 B**, identical from the pipe, from an
+already-built compiler and from the C route, and the C route itself **709,111 B** — `cc -O2` of
+158,912 B of C. `check` 20 crates, 22 files, 633 fn, 376 goals; `run` 6/6; `agree` 19 checks, 0
+failures; `diff` 67 files / 150,456 tokens; `shape` 1,087 items, 1 skip; `census` 698 functions /
+13,868 statements; `selfhost` 417,507 B `karatc` → 158,912 B of C → 4/4, FNV
+`1DC04031E6BEE7B9`; `ladder` 7/7 — 417,507 B `karatc` → 426,612 B of C → one `cc -O2` →
+456,557 B → an 816,640 B image → the same 816,640 B from the compiler that image is →
+`karatc` as machine code at 292,864 B, and stage 0b writing the same 426,612 B; `karatn`
+163/163 and the same image from the C route (709,111 B); `native` 26/26, 328,704 B; `proofs` 11
+crates, 113 comparisons, 0 failures; `bench` both engines agree; `subset` 9/9 and 3 refused by
+name; `gui` 21/21.
 ## v0.84 — a `const` inside an `impl` is a value, in all three compilers
 
 `vendor/ui` declares `Color` and `Rect` as value types with constructors (v0.83), and three

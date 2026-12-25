@@ -2684,3 +2684,47 @@ Four questions about a change whose whole point is that a number stopped being w
   an expectation taken from `karat run` first — value, field of the path, method on the value, a
   second type's constant, and a crate-level constant in the same program so the owner word cannot
   become mandatory by accident. `fixed`.
+## Pass 109 — v0.85: half of `check 94` moves a row down, and the other half says why
+
+- **R109-01 — the refusal was right about the missing word and wrong about the shape.** `check 94`
+  said a constant inside an `impl` would need the name tables keyed by the owner, which is true —
+  and it refused all three kinds at once, so a number paid for a string's problem. The number table
+  grew the owner word and the number row moved from `check 94` to `yes`; the string and float rows
+  did not move, and `§ 8.64`'s table now has one line per shape instead of one line for three.
+  `fixed`, half of it.
+
+- **R109-02 — a table indexed by name alone is a table that answers the first of two.** `A::N` and
+  `B::N` are one name in two `impl`s, and `S_CONST` was `packed name → value`: the second registration
+  would have found the first one and kept its value, silently. That is why the fixture carries one
+  name in two `impl`s — the check fails for the right reason only if the owner word is read. `fixed`.
+
+- **R109-03 — `const_find` answered a value, with `-1` for "no such constant".** Adding an owner
+  argument made the register call site and the read call site disagree unless both passed the same
+  word: the first pass registers with `S_CURSD`, the second visit asks with `S_CURSD`, and a
+  crate-level read asks with `0`. Three call sites, one rule, written in the signature instead of
+  remembered. `fixed`.
+
+- **R109-04 — a guard deleted in halves is deleted twice.** The old refusal sat before the
+  initialiser was classified, so narrowing it to "string and float" left the float branch
+  unguarded: `1.5` starts with a digit, would have taken the crate-level float path, and been read
+  by a name nobody wrote. The float branch has its own `check 94` now, and so does the string
+  branch's opening byte. `fixed`, and the two refusal checks in the gate are a pair for exactly this
+  reason.
+
+- **R109-05 — a wider row is fewer rows, and the count belongs in the doc.** Each region keeps its
+  span, so `S_CONST` going from two words to three takes 341 entries where it took 256. The other
+  two tables are untouched and keep 144 and 128. The numbers are written down because a region that
+  overflows silently overwrites its neighbour, and a capacity nobody wrote is a capacity nobody
+  checked. `fixed`.
+
+- **R109-06 — the fixture found a gap this version does not close.** `Body { n: 4 }.twice()` —
+  a struct literal in receiver position — is `check 63` in `karatn`, while `karat run` and
+  `karat build` both accept it. Writing the fixture as a chain would have turned a one-line check
+  into a two-feature version, so the fixture binds a local first and the deviation is written in
+  `§ 8.65` beside the measurement. `kept`, named, with what it would take.
+
+- **R109-07 — a gate that grew by five checks and a table that grew by one row.** The fixture adds
+  the three every fixture adds; the two refusals are new machinery, because no gate before this
+  version asserted `check 94` for an `impl` initialiser by number and exit code. The count in
+  `AGENTS.md` and `docs/00` moves with them, which is the only thing keeping a gate count honest.
+  `fixed`.

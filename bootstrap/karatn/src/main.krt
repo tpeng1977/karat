@@ -54,7 +54,7 @@ const S_SFLAG = 106560; // 1 word per variable: 1 when it holds a `str`
 const S_LBL = 114752;   // 1 word per label: where it was marked
 const S_FN = 131136;    // 4 words per function: name, parameter count, label id, returns a str?
 const S_LOOP = 134208;  // 2 words per loop: where `continue` goes, where `break` goes
-const S_CONST = 135232; // 2 words per constant: packed name, value
+const S_CONST = 135232; // 3 words per constant: packed name, value, the struct whose `impl` declared it
 const S_SD = 136256;    // 4 words per struct: packed name, first field, field count
 const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
 const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
@@ -8575,7 +8575,7 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         mov_imm(S, C, 0);
         return true;
     }
-    let cv = const_find(src, S, p, e);
+    let cv = const_find(src, S, p, e, 0);
     if cv >= 0 {
         mov_imm(S, C, cv);
         return true;
@@ -9113,7 +9113,9 @@ fn assoc_const(src: str, S: [i64], C: [i64], sd: i64, a: i64, b: i64) -> bool {
         k += 1;
     }
     if hit < 0 {
-        return false;
+        // Not a struct constant, so it may be a *number*: `impl Body { pub const SIDES: i64 = 3; }`
+        // is folded at the read, as a crate-level constant is (`12 § 8.65`).
+        return assoc_number(src, S, C, sd, a, b);
     }
     let slot = S[S_SCONST + hit * 6 + 5];
     if slot < 0 {
@@ -9125,6 +9127,24 @@ fn assoc_const(src: str, S: [i64], C: [i64], sd: i64, a: i64, b: i64) -> bool {
         return expr_member(src, S, C, sd);
     }
     true
+}
+
+/// `Type::NAME` where `NAME` is a number: `impl Body { pub const SIDES: i64 = 3; }`. The value is
+/// folded at the read, exactly as a crate-level constant is, so nothing is built at the top of
+/// `main` and there is no slot to find. The owner word is what keeps two types' constants apart:
+/// `A::N` and `B::N` are one name in two `impl`s, and a table keyed by name alone would answer the
+/// first for both (`12 § 8.65`).
+fn assoc_number(src: str, S: [i64], C: [i64], sd: i64, a: i64, b: i64) -> bool {
+    let n = S[S_NCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_CONST + k * 3 + 2] == sd && seq(src, a, b, S[S_CONST + k * 3]) {
+            mov_imm(S, C, S[S_CONST + k * 3 + 1]);
+            return true;
+        }
+        k += 1;
+    }
+    false
 }
 
 // ---- statements -----------------------------------------------------------------
@@ -11914,13 +11934,13 @@ fn parse_const(src: str, S: [i64]) -> bool {
         return false;
     }
     let q = skipws(src, S[S_POS]);
-    // A `Type::NAME` constant holds a struct. A number or a string inside an `impl` would need
-    // the name tables keyed by the type that owns the name, and no image engine has that yet —
-    // refused here, by number, instead of being read as a crate-level constant with a name
-    // nobody wrote (`12 § 8.64`, and the parity row in `12 § 8.8`).
+    // A `Type::NAME` constant is a number in this subset. A string or a float inside an `impl`
+    // would need those two tables keyed by the type that owns the name, and neither has that word
+    // yet — refused here by number, before the item is registered as a crate-level constant with
+    // a name nobody wrote (`12 § 8.65`, and the parity row in `12 § 8.8`).
     if S[S_CURSD] != 0 {
         let c0 = byte_at(src, q);
-        if (c0 >= 48 && c0 <= 57) || c0 == 34 || c0 == 45 || c0 == 43 {
+        if c0 == 34 || c0 == 45 || c0 == 43 {
             S[S_ERR] = 94;
             return false;
         }
@@ -11959,6 +11979,11 @@ fn parse_const(src: str, S: [i64]) -> bool {
         }
     }
     if ffrac > 0 {
+        if S[S_CURSD] != 0 {
+            S[S_ERR] = 94;          // a float constant inside an `impl` (`12 § 8.65`)
+            S[S_POS] = fj;
+            return false;
+        }
         let ec = byte_at(src, fj);
         if ec == 101 || ec == 69 {
             // An exponent is not folded into the (mantissa, scale) row yet; refuse at this item
@@ -12043,10 +12068,11 @@ fn parse_const(src: str, S: [i64]) -> bool {
     S[S_POS] = i;
     // The first pass has already registered every constant, including this one; registering it
     // twice would be a second copy of the same name and value, and a table is not a set.
-    if const_find(src, S, a, b) < 0 {
+    if const_find(src, S, a, b, S[S_CURSD]) < 0 {
         let n = S[S_NCONST];
-        S[S_CONST + n * 2] = pack(a, b);
-        S[S_CONST + n * 2 + 1] = v;
+        S[S_CONST + n * 3] = pack(a, b);
+        S[S_CONST + n * 3 + 1] = v;
+        S[S_CONST + n * 3 + 2] = S[S_CURSD];
         S[S_NCONST] = n + 1;
     }
     // A digit run that is not a decimal constant — `1.` with no fractional digit, or an exponent
@@ -12124,12 +12150,12 @@ fn struct_consts(src: str, S: [i64], C: [i64]) -> bool {
 }
 
 /// The value of the constant at `[a, b)`, or -1.
-fn const_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
+fn const_find(src: str, S: [i64], a: i64, b: i64, o: i64) -> i64 {
     let n = S[S_NCONST];
     let mut k = 0;
     while k < n invariant { k >= 0 } decreases { n - k } {
-        if seq(src, a, b, S[S_CONST + k * 2]) {
-            return S[S_CONST + k * 2 + 1];
+        if S[S_CONST + k * 3 + 2] == o && seq(src, a, b, S[S_CONST + k * 3]) {
+            return S[S_CONST + k * 3 + 1];
         }
         k += 1;
     }

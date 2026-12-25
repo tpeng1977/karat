@@ -3696,14 +3696,17 @@ from 353 B to 535 B and from twenty-four lines to twenty-seven.
 | shape | `karat run` | `karat build` | `karatn` | `karat native` |
 |---|---|---|---|---|
 | `Type::NAME` where the value is a struct | yes | yes | yes | refused by name (`§ 8.8`) |
-| `Type::NAME` where the value is a number or a string | yes | yes | `check 94` | refused by name (`§ 8.8`) |
+| `Type::NAME` where the value is a number | yes | yes | yes, since `§ 8.65` | refused by name (`§ 8.8`) |
+| `Type::NAME` where the value is a string or a float | yes | yes | `check 94` | refused by name (`§ 8.8`) |
 | `{}` on a runtime value (`Color`, `Rect`) | `Color { r: 10, g: 20, b: 30 }` | refused by name, this version | yes | refused with the whole of `ui` |
 
-The `check 94` row is `karatn`'s: a number or a string constant inside an `impl` would need the
-name tables keyed by the owner, and this compiler's `S_CONST`, `S_TCONST` and `S_FCONST` are keyed
-by the name alone. It is refused at the item, by number, instead of being read as a crate-level
-constant with a name nobody wrote — and the day those three tables grow an owner word, the row
-moves down one line rather than out of the table.
+The `check 94` row is `karatn`'s, and `§ 8.65` closed half of it: a number constant inside an
+`impl` was refused because the number table is keyed by name alone, and two `impl`s can carry the
+same name. `S_CONST` grew an owner word, `assoc_number` reads it, and the number row moved one line
+down to `yes` — the move this table is for. A string or a float constant inside an `impl` is still
+`check 94` at the item: `S_TCONST` and `S_FCONST` are still keyed by the name, and a folded string
+literal does not set the kind track (`S_SFLAG`) an image needs before `{}` can print it, so the two
+are refused by number rather than read as crate-level constants with names nobody wrote.
 
 The third row closed a bug this version found rather than caused. `println!("{}", w)` on a
 `Color` used to emit `krt_put_s(w_1, 0, 0)` — `krt_put_s` takes a `krt_str`, the argument was a
@@ -3731,6 +3734,64 @@ is **815,104 B**, and 815,104 B is also what the pipe, the argument form, the co
 file write and the C route produce. `assoc-const.exe` is 12,800 B and prints 15 B; `ui-types.exe`
 is 16,384 B and prints 132 B. `bootstrap/karatn.ps1` is **158/158**: one refusal check removed
 (the name that is now a value), four added — the fixture's three and the positive check.
+
+## 8.65 — a `const` inside an `impl` is a number too
+
+`§ 8.64` made `Type::NAME` a value when the constant holds a struct: the value is built once at the
+top of `main` and the name loads the slot it landed in. A `const` inside an `impl` can also hold a
+number, and there the value *is* the initialiser — `impl Body { pub const SIDES: i64 = 3; }` — so
+nothing has to be built and no slot exists to load. It folds at the read, exactly as a crate-level
+constant does, and both engines that read a value already agreed on that shape: `karat run` inserts
+every `impl` constant into one table keyed by `Type::NAME`, and `cgen` writes every one of them as
+`static const C_T_NAME`. Only `karatn` refused, and it refused the whole initialiser by number.
+
+The refusal was one line and it was right about what was missing: the number table was `packed
+name → value`, with no word for the type that owns the name. Two types can carry the same name —
+`A::N` and `B::N` are one name in two `impl`s — so a table keyed by name alone answers the first for
+both, which is a wrong answer rather than a missing feature. The table grew a third word:
+
+| table | was | is | capacity in the same span |
+|---|---|---|---|
+| `S_CONST` (numbers) | 2 words: packed name, value | 3 words: packed name, value, owner | 341 entries |
+| `S_TCONST` (strings) | 4 words | 4 words, unchanged — still refused here | 144 |
+| `S_FCONST` (floats) | 3 words | 3 words, unchanged — still refused here | 128 |
+
+No region moved: each table's span is what it always was, so a wider row is fewer rows, and the
+only capacity that changed is the number table's, from 256 to 341 — a compiler compiling a compiler
+uses a handful of named numbers and the span had room for more besides.
+
+`parse_const` writes `S[S_CURSD]` into the third word, at the item, which is the same value
+`struct_consts` reads back out of the struct table (`§ 8.64`). Registration is keyed by that word
+too — `const_find` takes the owner as an argument now — so the first pass and the second visit agree
+about which entry is "this one", and a second `impl` of the same name adds a row instead of finding
+the first one's. At a read, `expr_assoc` asks `assoc_const` for a struct constant, and when the
+struct table has no row it asks `assoc_number`, which searches the number table for `owner == sd`
+and the name, then emits `mov_imm` with the value. Only then is `check 64` reported.
+
+Two shapes are still refused inside an `impl`, both by `check 94`, both at the item: a `str`
+constant and a `f64` constant. Their tables have no owner word, and adding one is not a mechanical
+change — `f64_scan` decides a `{:.2}` slot from `fconst_find`, and `str` has a kind track
+(`S_SFLAG`) that a folded literal does not set. The row in `§ 8.8` says what each would take; the
+first half of it — a number — came off this version.
+
+**The gate.** `bootstrap/karatn/examples/impl-number.krt` is the thirty-sixth fixture, 12,288 B of
+image and 11 B of output: `Type::NAME` bound to a local, multiplied at the read, read inside a
+method body (`Body::SIDES * 2`), read from a second type's `impl` with the *same* name, and added to
+the first in one expression — `3 6`, `6`, `7`, `10`, byte for byte against `karat run`. Two
+refusal checks assert the half that is still refused: `str` and `f64` constants inside an `impl`
+exit 65, write no image, and say `check 94`.
+
+One gap was found by writing the fixture and is *not* closed here: a struct literal in receiver
+position — `Body { n: 4 }.twice()` — is `check 63` in `karatn`, because the member call reads a name
+and a literal has none; the evaluator and the `c` backend both accept it. The fixture binds a local
+first, and the row is recorded rather than papered over: a literal receiver needs the call to take
+the block the literal just built, which is the same address the local would hold.
+
+**Measured.** Stage 0 is **679,424 B** (303 functions, 673,478 B of x86-64, 166 strings) against
+677,376 B in v0.84: `assoc_number` (19 lines), the owner word, and the two narrowed guards.
+`impl-number.exe` is 12,288 B and prints 11 B. `karat run` and the binary print the same four lines;
+`karat build`'s C prints them too, and reports `0 op(s) proved in range, 3 check(s) kept` because
+every operand here is a folded constant.
 
 ## 9. Every core, and the device when there is one
 

@@ -1,0 +1,31 @@
+// A `const` inside an `impl` is a *number*: `Type::NAME` folds to the value at the read, in the
+// same three engines that fold a crate-level constant. One name in two `impl`s is two constants,
+// and the owner word is what tells them apart (`12 § 8.65`).
+struct Body {
+    n: i64,
+}
+
+impl Body {
+    pub const SIDES: i64 = 3;
+
+    fn twice(&self) -> i64 {
+        Body::SIDES * 2
+    }
+}
+
+struct Ring {
+    r: i64,
+}
+
+impl Ring {
+    pub const SIDES: i64 = 7;
+}
+
+fn main() {
+    let n = Body::SIDES;
+    println!("{} {}", n, Body::SIDES * 2);
+    let b = Body { n: 4 };
+    println!("{}", b.twice());
+    println!("{}", Ring::SIDES);
+    println!("{}", n + Ring::SIDES);
+}
