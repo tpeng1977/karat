@@ -72,6 +72,8 @@ const FIX_JMP = 3;     // argument: label id
 const FIX_JZ = 4;      // argument: label id
 const FIX_JNZ = 5;     // argument: label id
 const FIX_ABS = 6;     // argument: byte offset into `.rdata` — the value written is an address
+const FIX_GCON = 7;    // argument: struct-constant index - the address of its word in the global block
+const FIX_ABSL = 8;    // argument: label id — an `imm64` holding the address of code
 
 const S_NLBL = 13;     // labels handed out so far (user code starts at 100)
 const S_NFN = 14;      // functions defined so far
@@ -930,14 +932,10 @@ fn load_arg(S: [i64], C: [i64], i: i64) {
         tb(S, C, 193);
         return;
     }
-    // The fifth and later arguments go on the stack at `[rsp + 32 + 8*(i-4)]`, above the 32
-    // bytes of shadow space. Every frame here is 1,024 bytes with the first local at 128, so
-    // that block is inside space this function already owns: no `sub rsp` per call, and the
-    // frame stays a constant.
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 68);
-    tb(S, C, 36);                    // mov [rsp + disp8], rax: mod = 01, rm = 100 (SIB follows)
+    tb(S, C, 36);
     tb(S, C, 32 + (i - 4) * 8);
 }
 
@@ -5830,7 +5828,9 @@ fn is_f64_at(src: str, S: [i64], p: i64, cast: i64) -> bool {
     // 92233720368547758.08 until this line existed, because the printer asked what the *slot* held,
     // found no `fn sqrt`, and printed the bits as an integer (`12 § 8.38`).
     if byte_at(src, g) == 40 {
-        if name_is(src, q, e, "sqrt") || name_is(src, q, e, "pow") {
+        if name_is(src, q, e, "sqrt") || name_is(src, q, e, "pow")
+            || name_is(src, q, e, "sin") || name_is(src, q, e, "cos")
+        {
             return true;
         }
         if name_is(src, q, e, "abs") || name_is(src, q, e, "min") || name_is(src, q, e, "max") {
@@ -8164,6 +8164,96 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     }
     S[S_POS] = e;
     let g = skipws(src, S[S_POS]);
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__win") {
+        S[S_POS] = g;
+        return emit_win(src, S, C);
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__poke") {
+        S[S_POS] = g;
+        return emit_poke(src, S, C);
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__pokeq") {
+        S[S_POS] = g;
+        return emit_pokeq(src, S, C);
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__peek") {
+        S[S_POS] = g;
+        return emit_peek(src, S, C);
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__peekw") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 0);                 // mov rax, [rax]
+        return true;
+    }
+    // `__caddr(name)` — the address of a function, for the one place an OS wants one: a window
+    // procedure. The name is a name, not an expression: taking the address of a local would need
+    // a stack that outlives the call (`12 § 8.68`).
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__caddr") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let cq = skipws(src, S[S_POS]);
+        let cb = ident_end(src, cq);
+        if cb == cq {
+            S[S_ERR] = 21;
+            return false;
+        }
+        let clbl = fn_find(src, S, cq, cb);
+        if clbl < 0 {
+            S[S_ERR] = 21;
+            return false;
+        }
+        S[S_POS] = cb;
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 184);                   // mov rax, imm64 — the code address, patched at build
+        let csite = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_ABSL, csite, clbl);
+        return true;
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__bptr") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        // `__bptr(b, off)` — the block's bytes plus an offset, which is how a helper keeps a
+        // header in front of its payload and still hands out the payload (`12 § 8.68`).
+        S[S_POS] = skipws(src, S[S_POS]);
+        if byte_at(src, S[S_POS]) == 44 {
+            S[S_POS] += 1;
+            x_mov(S, C, R_CX, R_AX);
+            if !expr(src, S, C) {
+                return false;
+            }
+            tb(S, C, 72);
+            tb(S, C, 1);
+            tb(S, C, 200);           // add rax, rcx
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 131);
+        tb(S, C, 192);
+        tb(S, C, 8);                 // add rax, 8
+        return true;
+    }
     if byte_at(src, g) == 40 && name_is(src, p, e, "read_stdin") {
         if !expect(src, S, "(") {
             return false;
@@ -8262,6 +8352,34 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
     // repository imports was `check 21` — "a name is expected" — at the first of them (`12 § 8.38`).
     // `abs` on an integer is the two-shift trick; on a double it is the same two shifts on the
     // exponent's sign bit, because the bit pattern *is* the number.
+    // `sin(x)` and `cos(x)`: the C runtime's, imported from `ucrtbase.dll` (slots 52 and 53),
+    // because that is the routine Rust's `f64::sin` calls on Windows and x87's `fsin` is not
+    // correctly rounded — the two engines would disagree in the last bit on the same input
+    // (`12 § 8.68`). One instruction moves the bits into `xmm0`, one call, one moves them back.
+    if byte_at(src, g) == 40 && (name_is(src, p, e, "sin") || name_is(src, p, e, "cos")) {
+        let mut slot = 52;
+        if name_is(src, p, e, "cos") {
+            slot = 53;
+        }
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let isf = operand_is_f64(src, S, S[S_POS]);
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        if isf {
+            x_movq_x(S, C, 0, R_AX);
+        } else {
+            x_cvt_i2d(S, C, 0, R_AX);
+        }
+        call_iat(S, C, slot);
+        x_movq_r(S, C, R_AX, 0);
+        return true;
+    }
     if byte_at(src, g) == 40 && (name_is(src, p, e, "sqrt") || name_is(src, p, e, "abs")) {
         let sq = name_is(src, p, e, "sqrt");
         if !expect(src, S, "(") {
@@ -8725,6 +8843,27 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         }
         return lit_obj(S, C, "none (karatn)");
     }
+    // A crate-level `const NAME: T = T { .. };` is not a local: it is one block in the arena,
+    // built once at the top of `main`, and one word in the global block says where. Reading the
+    // name is two instructions and an address the linker patches, which is why every function can
+    // read it and not only the one that built it (`12 § 8.68`).
+    let gk = sconst_crate(src, S, p, e);
+    if gk >= 0 {
+        // The word is still empty while this function is being *compiled*: the initializer is
+        // lowered at the top of `main`, which happens later in the same pass. That is not an
+        // error — the frame that reads it runs after `main` has started, and the slot is filled
+        // before the first statement. Only a name that is not a constant at all is refused.
+        mov_gcon(S, C, gk);
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 0);                     // mov rax, [rax]
+        let q4 = skipws(src, S[S_POS]);
+        let csd = S[S_SCONST + gk * 6 + 3];
+        if csd > 0 && byte_at(src, q4) == 46 && byte_at(src, q4 + 1) != 46 {
+            return expr_member(src, S, C, csd);
+        }
+        return true;
+    }
     S[S_ERR] = 21;
     false
 }
@@ -9002,6 +9141,186 @@ fn expr_method(src: str, S: [i64], C: [i64], lbl: i64) -> bool {
     true
 }
 
+/// `__win(slot, a, b, …)` — one imported call, by slot number (`12 § 8.68`). The slot is a literal
+/// so the loader patch (`FIX_IAT`) can be written at build time; the arguments are ordinary
+/// expressions spilled into the frame, which is the same path `expr_method` takes for a call of
+/// any arity. It exists because the window host needs **fifty** entry points, and a builtin per
+/// entry point would be fifty parse branches for one `call [rip+…]`.
+fn emit_win(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    let p = skipws(src, S[S_POS]);
+    let mut slot = 0;
+    let mut i = p;
+    loop invariant { i >= p } {
+        let d = byte_at(src, i);
+        if d < 48 || d > 57 {
+            break;
+        }
+        slot = slot * 10 + (d - 48);
+        i += 1;
+    }
+    if i == p {
+        S[S_ERR] = 88;
+        return false;
+    }
+    S[S_POS] = i;
+    let q = skipws(src, S[S_POS]);
+    if byte_at(src, q) != 44 {
+        S[S_ERR] = 61;
+        return false;
+    }
+    S[S_POS] = q + 1;
+    let d0 = S[S_DEPTH];
+    S[S_DEPTH] = d0 + 1;
+    let base = S[S_NSYM] + S[S_DEPTH];
+    let mut n = 0;
+    loop invariant { S[S_POS] >= 0 } {
+        S[S_DEPTH] = d0 + 1 + n;
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, base + n));
+        n += 1;
+        let r = skipws(src, S[S_POS]);
+        if byte_at(src, r) == 44 {
+            S[S_POS] = r + 1;
+            continue;
+        }
+        if byte_at(src, r) == 41 {
+            S[S_POS] = r + 1;
+            break;
+        }
+        S[S_ERR] = 61;
+        return false;
+    }
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        mov_load(S, C, slot_of(S, base + k));
+        load_arg(S, C, k);
+        k += 1;
+    }
+    S[S_DEPTH] = d0;
+    call_iat(S, C, slot);
+    true
+}
+
+/// `__peek(p, i)` / `__poke(p, i, v)`: the one window's pixels, read and written as words
+/// (`[p + i*4]`), and `__peekw(p)`, a word read through a pointer — the cell `CreateDIBSection`
+/// writes its bits pointer into. The host's `fill_all`/`fill_rect`/`vgrad` are pure pixel writes
+/// in `tools/karat/src/ui.rs`, so a compiled crate must be able to write those pixels too or the
+/// two engines cannot agree on one frame.
+fn emit_peek(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    let d = S[S_DEPTH];
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    if !expect(src, S, ",") {
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    x_mov(S, C, R_DX, R_AX);
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d;
+    if !expect(src, S, ")") {
+        return false;
+    }
+    tb(S, C, 139);
+    tb(S, C, 4);
+    tb(S, C, 145);                   // mov eax, [rcx + rdx*4]
+    true
+}
+
+/// `__pokeq(p, i, v)`: the same store as `__poke`, eight bytes wide. A window class and a
+/// `MSG` hold pointers next to their numbers, and a 32-bit store of a function's address would
+/// leave the upper half of it zero — which is exactly how the first callback bridge crashed
+/// (`12 § 8.68`).
+fn emit_pokeq(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    let d = S[S_DEPTH];
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    if !expect(src, S, ",") {
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+    S[S_DEPTH] = d + 2;
+    if !expect(src, S, ",") {
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    x_mov(S, C, R_8, R_AX);
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+    mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+    S[S_DEPTH] = d;
+    if !expect(src, S, ")") {
+        return false;
+    }
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 4);
+    tb(S, C, 145);                   // mov [rcx + rdx*4], r8 — the whole word
+    true
+}
+fn emit_poke(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    let d = S[S_DEPTH];
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    if !expect(src, S, ",") {
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+    S[S_DEPTH] = d + 2;
+    if !expect(src, S, ",") {
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    x_mov(S, C, R_8, R_AX);
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+    mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+    S[S_DEPTH] = d;
+    if !expect(src, S, ")") {
+        return false;
+    }
+    tb(S, C, 68);
+    tb(S, C, 137);
+    tb(S, C, 4);
+    tb(S, C, 145);                   // mov [rcx + rdx*4], r8d
+    true
+}
 /// `V { x: 1.5, y: 2 }` — one block of `n` words, each written where the field table says. A
 /// field the source leaves out is refused rather than zeroed: a struct with a forgotten field is
 /// a mistake, and a zero in it is a mistake that runs.
@@ -9131,11 +9450,13 @@ fn assoc_const(src: str, S: [i64], C: [i64], sd: i64, a: i64, b: i64) -> bool {
         // is folded at the read, as a crate-level constant is (`12 § 8.65`).
         return assoc_number(src, S, C, sd, a, b);
     }
-    let slot = S[S_SCONST + hit * 6 + 5];
-    if slot < 0 {
+    if S[S_SCONST + hit * 6 + 5] < 0 {
         return false;               // recorded but not built: the compiler is not in `main` yet
     }
-    mov_load(S, C, slot_of(S, slot));
+    mov_gcon(S, C, hit);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);                     // mov rax, [rax]
     let q = skipws(src, S[S_POS]);
     if byte_at(src, q) == 46 && byte_at(src, q + 1) != 46 {
         return expr_member(src, S, C, sd);
@@ -9479,6 +9800,13 @@ fn expr_struct_kind(src: str, S: [i64], p: i64) -> i64 {
             }
         }
         return 0;
+    }
+    // `let c = PANEL;` — a crate-level constant that holds a struct. The declaration wrote the
+    // type and the table kept it, so the binding carries it and `c.r` reads a field. Without this
+    // a constant could be passed to a function and never read (`12 § 8.68`).
+    let cdk = sconst_crate(src, S, q, b);
+    if cdk >= 0 && S[S_SCONST + cdk * 6 + 3] > 0 {
+        return KIND_STRUCT + S[S_SCONST + cdk * 6 + 3];
     }
     // A plain call whose declared answer is a struct: `let b = scaled(a, 2);`. Without this a
     // local was only ever known to be a struct when it was built by a literal or by `V::assoc(..)`,
@@ -10932,11 +11260,12 @@ fn one_stmt(src: str, S: [i64], C: [i64], end: i64) -> bool {
 
 // ---- the PE image ---------------------------------------------------------------
 
-const NDLL = 3;         // kernel32.dll, user32.dll and gdi32.dll
-const NK32 = 10;        // imports resolved from kernel32.dll
-const NUSER = 1;        // ... and the window, from user32.dll
+const NDLL = 4;         // the kernel, the window, the drawing half, and the C runtime sin/cos
+const NK32 = 11;        // imports resolved from kernel32.dll
+const NUSER = 22;       // ... and the window, from user32.dll
 const NGDI = 19;        // ... and the drawing half, from gdi32.dll
-const NIMP = 30;        // NK32 + NUSER + NGDI, the row count of `imp_name`
+const NUCRT = 2;        // ... and sin/cos, from ucrtbase.dll: the CRT's own, not x87's
+const NIMP = 54;        // NK32 + NUSER + NGDI + NUCRT, the row count of `imp_name`
 
 /// Bytes the trim of the import descriptors occupies: twenty per DLL, then the twenty zero bytes
 /// of the terminator. It was `OBJ_BASE = 40` written down by hand while there was one descriptor;
@@ -10954,7 +11283,10 @@ fn imp_dll(idx: i64) -> i64 {
     if idx < NK32 + NUSER {
         return 1;
     }
-    2
+    if idx < NK32 + NUSER + NGDI {
+        return 2;
+    }
+    3
 }
 
 fn dll_file(d: i64) -> str {
@@ -10964,7 +11296,10 @@ fn dll_file(d: i64) -> str {
     if d == 1 {
         return "user32.dll";
     }
-    "gdi32.dll"
+    if d == 2 {
+        return "gdi32.dll";
+    }
+    "ucrtbase.dll"
 }
 
 fn dll_count(d: i64) -> i64 {
@@ -10974,7 +11309,10 @@ fn dll_count(d: i64) -> i64 {
     if d == 1 {
         return NUSER;
     }
-    NGDI
+    if d == 2 {
+        return NGDI;
+    }
+    NUCRT
 }
 
 fn dll_first(d: i64) -> i64 {
@@ -10984,7 +11322,10 @@ fn dll_first(d: i64) -> i64 {
     if d == 1 {
         return NK32;
     }
-    NK32 + NUSER
+    if d == 2 {
+        return NK32 + NUSER;
+    }
+    NK32 + NUSER + NGDI
 }
 
 /// Start of DLL `d`'s own run of ILT slots — and, in the IAT, the same offset: every DLL gets
@@ -11043,63 +11384,138 @@ fn imp_name(idx: i64) -> str {
         return "GetActiveProcessorCount";
     }
     if idx == 10 {
-        return "GetSystemMetrics";
+        return "CreateDirectoryA";
     }
     if idx == 11 {
-        return "CreateCompatibleDC";
+        return "GetSystemMetrics";
     }
     if idx == 12 {
-        return "CreateDIBSection";
+        return "GetDC";
     }
     if idx == 13 {
-        return "SelectObject";
+        return "ReleaseDC";
     }
     if idx == 14 {
-        return "DeleteObject";
+        return "SetProcessDPIAware";
     }
     if idx == 15 {
-        return "DeleteDC";
+        return "RegisterClassExW";
     }
     if idx == 16 {
-        return "CreateSolidBrush";
+        return "CreateWindowExW";
     }
     if idx == 17 {
-        return "CreatePen";
+        return "DefWindowProcW";
     }
     if idx == 18 {
-        return "GetStockObject";
+        return "ShowWindow";
     }
     if idx == 19 {
-        return "SetTextColor";
+        return "UpdateWindow";
     }
     if idx == 20 {
-        return "SetBkMode";
+        return "PeekMessageW";
     }
     if idx == 21 {
-        return "TextOutW";
+        return "TranslateMessage";
     }
     if idx == 22 {
-        return "GetTextExtentPoint32W";
+        return "DispatchMessageW";
     }
     if idx == 23 {
-        return "CreateFontW";
+        return "PostQuitMessage";
     }
     if idx == 24 {
-        return "BitBlt";
+        return "DestroyWindow";
     }
     if idx == 25 {
-        return "Ellipse";
+        return "BeginPaint";
     }
     if idx == 26 {
-        return "RoundRect";
+        return "EndPaint";
     }
     if idx == 27 {
-        return "MoveToEx";
+        return "GetClientRect";
     }
     if idx == 28 {
+        return "AdjustWindowRect";
+    }
+    if idx == 29 {
+        return "LoadCursorW";
+    }
+    if idx == 30 {
+        return "SetForegroundWindow";
+    }
+    if idx == 31 {
+        return "SetWindowTextW";
+    }
+    if idx == 32 {
+        return "MessageBoxW";
+    }
+    if idx == 33 {
+        return "CreateCompatibleDC";
+    }
+    if idx == 34 {
+        return "CreateDIBSection";
+    }
+    if idx == 35 {
+        return "SelectObject";
+    }
+    if idx == 36 {
+        return "DeleteObject";
+    }
+    if idx == 37 {
+        return "DeleteDC";
+    }
+    if idx == 38 {
+        return "CreateSolidBrush";
+    }
+    if idx == 39 {
+        return "CreatePen";
+    }
+    if idx == 40 {
+        return "GetStockObject";
+    }
+    if idx == 41 {
+        return "SetTextColor";
+    }
+    if idx == 42 {
+        return "SetBkMode";
+    }
+    if idx == 43 {
+        return "TextOutW";
+    }
+    if idx == 44 {
+        return "GetTextExtentPoint32W";
+    }
+    if idx == 45 {
+        return "CreateFontW";
+    }
+    if idx == 46 {
+        return "BitBlt";
+    }
+    if idx == 47 {
+        return "Ellipse";
+    }
+    if idx == 48 {
+        return "RoundRect";
+    }
+    if idx == 49 {
+        return "MoveToEx";
+    }
+    if idx == 50 {
         return "LineTo";
     }
-    "SetTextAlign"
+    if idx == 51 {
+        return "SetTextAlign";
+    }
+    if idx == 52 {
+        return "sin";
+    }
+    if idx == 53 {
+        return "cos";
+    }
+    "cos"
 }
 
 
@@ -11182,8 +11598,18 @@ fn obj_off(src: str, S: [i64], k: i64) -> i64 {
     off
 }
 
-fn rdata_len(src: str, S: [i64]) -> i64 {
+fn rdata_body(src: str, S: [i64]) -> i64 {
     obj_off(src, S, S[S_NSTR]) + ilt_bytes() * 2 + hn_bytes() + dll_names_bytes()
+}
+
+/// The global block: one eight-byte word per struct-valued constant, holding the address of the
+/// block that constant was built into. Five hundred and twelve words - a language with no globals
+/// still needs somewhere to keep a `const` that is not a number, and a word in `.rdata` is that
+/// somewhere (12 搂 8.68).
+const GCON_WORDS = 512;
+
+fn rdata_len(src: str, S: [i64]) -> i64 {
+    rdata_body(src, S) + GCON_WORDS * 8
 }
 
 /// Build the whole image in `M` and answer its length in bytes.
@@ -11313,14 +11739,28 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
         let kind = S[S_FIX + f * 3];
         let site = S[S_FIX + f * 3 + 1];
         let arg = S[S_FIX + f * 3 + 2];
-        let mut target = rdata_va + iat + arg * 8;
+        // The slot's offset in the IAT is a prefix sum over the three DLLs, not `arg * 8`: each
+        // run of slots is followed by its own zero terminator, so the eleventh slot is not at
+        // byte 88.
+        let io = slot_off(arg);
+        let mut target = rdata_va + iat + io;
         if kind == FIX_OBJ {
             target = rdata_va + obj_off(src, S, arg);
         }
         if kind >= FIX_CALL {
             target = 4096 + S[S_LBL + arg];
         }
-        if kind == FIX_ABS {
+        if kind == FIX_GCON {
+            // The global block ends `.rdata`, so its address is only known here, after every
+            // object, every ILT and IAT and every DLL name has been placed (`12 § 8.68`).
+            let gbase = rdata_body(src, S);
+            h64(M, 1024 + site, 5368709120 + rdata_va + gbase + arg * 8);
+        } else if kind == FIX_ABSL {
+            // A function's address as an immediate: `WNDCLASSEXW.lpfnWndProc` is a callback, and a
+            // callback is the one place a program hands the OS a pointer to its own code
+            // (`12 § 8.68`).
+            h64(M, 1024 + site, 5368709120 + 4096 + S[S_LBL + arg]);
+        } else if kind == FIX_ABS {
             // An absolute address, not a displacement: the site holds an `imm64` that nothing else
             // patches, and the image knows where it will be loaded.
             h64(M, 1024 + site, 5368709120 + rdata_va + arg);
@@ -11336,8 +11776,18 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
 
 // ---- the compiler ---------------------------------------------------------------
 
-fn fail(S: [i64]) {
-    eprintln!("karatn: cannot parse near byte {} (check {})", S[S_POS], S[S_ERR]);
+fn fail(S: [i64], src: str) {
+    let p = S[S_POS];
+    let mut a = p - 30;
+    if a < 0 {
+        a = 0;
+    }
+    let n = len(src);
+    let mut b = p + 40;
+    if b > n {
+        b = n;
+    }
+    eprintln!("karatn: cannot parse near byte {} (check {}) [{}]", p, S[S_ERR], substr(src, a, b));
     // 65 is "data error" in the sysexits convention: the input was read and is not a program.
     // A driver that exited 0 here would tell `make` it succeeded and wrote no image.
     exit(65);
@@ -12134,6 +12584,7 @@ fn parse_const(src: str, S: [i64]) -> bool {
     // so the type can only repeat what the initialiser already says; skipping it to the `=` is
     // the whole rule, and it keeps `const` in one place instead of two.
     let mut tp = skipws(src, S[S_POS]);
+    let mut ts = tp;                 // where the declared type starts: `Color` in `: Color =`
     if byte_at(src, tp) == 58 {
         tp += 1;
         loop invariant { tp >= 0 } {
@@ -12143,7 +12594,12 @@ fn parse_const(src: str, S: [i64]) -> bool {
             }
             tp += 1;
         }
+        ts = skipws(src, ts + 1);    // past the `:` and its spaces
         S[S_POS] = tp;
+    }
+    let mut te = tp;                 // and where it ends, so `sd_find` can read it
+    while te > ts && byte_at(src, te - 1) == 32 invariant { te >= ts } decreases { te - ts } {
+        te -= 1;
     }
     if !expect(src, S, "=") {
         S[S_ERR] = 91;
@@ -12270,7 +12726,7 @@ fn parse_const(src: str, S: [i64]) -> bool {
             S[S_SCONST + m * 6] = a;
             S[S_SCONST + m * 6 + 1] = b;
             S[S_SCONST + m * 6 + 2] = q;
-            S[S_SCONST + m * 6 + 3] = e;
+            S[S_SCONST + m * 6 + 3] = sd_find(src, S, ts, te);   // the struct its type names, or 0
             // Which struct's `impl` declared it. A crate-level constant has no owner and is read
             // by its bare name; a `Type::NAME` constant is read through the type that owns it, and
             // that word is the whole difference (`12 § 8.64`).
@@ -12318,6 +12774,34 @@ fn tconst_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     -1
 }
 
+/// The crate-level struct constant whose name is `[a, b)`, or -1.
+///
+/// `sconst_find` matches a constant owned by the struct being parsed; a crate-level one has no
+/// owner, so its owner word is 0 and it is found from any function (`12 § 8.68`).
+fn sconst_crate(src: str, S: [i64], a: i64, b: i64) -> i64 {
+    let n = S[S_NSCONST];
+    let mut k = 0;
+    while k < n invariant { k >= 0 } decreases { n - k } {
+        if S[S_SCONST + k * 6 + 4] == 0
+            && seq(src, a, b, pack(S[S_SCONST + k * 6], S[S_SCONST + k * 6 + 1]))
+        {
+            return k;
+        }
+        k += 1;
+    }
+    -1
+}
+
+/// `mov rax, imm64` — the address of constant `k`'s word in the global block, patched at build.
+fn mov_gcon(S: [i64], C: [i64], k: i64) {
+    tb(S, C, 72);
+    tb(S, C, 184);
+    let site = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_GCON, site, k);
+}
+
 fn sconst_find(S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NSCONST];
     let mut k = 0;
@@ -12336,8 +12820,11 @@ fn sconst_find(S: [i64], a: i64, b: i64) -> i64 {
 /// that holds a struct is a pointer to `n` words, and a pointer needs an arena, which is why this
 /// cannot happen while parsing: there is no frame and no `LBL_ALLOC` yet. So the item is recorded
 /// where it is written (`parse_const`) and the initializer is compiled here, where `main`'s frame
-/// exists, into a hidden local that carries the constant's name. The name then reads like any
-/// other local, which is exactly what it is (`12 § 8.26`).
+/// exists, into a slot of the global block in `.rdata`, and the slot holds the address of the
+/// block. The name is not a local and is not in a symbol table: it is one address, and every
+/// function reads it the same way (`12 § 8.68`). A constant that is a struct used to be a hidden
+/// local of `main`, which worked only for `main` — the first crate that painted from a helper
+/// function found that out.
 fn struct_consts(src: str, S: [i64], C: [i64]) -> bool {
     let n = S[S_NSCONST];
     let mut k = 0;
@@ -12355,10 +12842,12 @@ fn struct_consts(src: str, S: [i64], C: [i64]) -> bool {
         if !expr(src, S, C) {
             return false;
         }
-        let slot = sym_add(S, a, b);
-        mov_store(S, C, slot_of(S, slot));
-        sym_set_str(S, slot, kind);
-        S[S_SCONST + k * 6 + 5] = slot;   // the one word `Type::NAME` reads instead of the name
+        x_mov(S, C, R_DX, R_AX);          // the block, out of the way of the address
+        mov_gcon(S, C, k);
+        tb(S, C, 72);
+        tb(S, C, 137);
+        tb(S, C, 16);                     // mov [rax], rdx
+        S[S_SCONST + k * 6 + 5] = 1;      // built
         S[S_POS] = save;
         k += 1;
     }
@@ -12393,151 +12882,95 @@ fn fconst_find(src: str, S: [i64], a: i64, b: i64) -> i64 {
     -1
 }
 
-/// Whether the `ui` name `[a, b)` is one of the two this compiler's subset has: `Color` and `Rect`.
-/// The length is asked before the text, because `deq` answers about a prefix and `Colors` is a
-/// prefix of nothing this compiler wants (`12 § 8.63`).
-fn ui_allowed(src: str, a: i64, b: i64) -> bool {
-    if b - a == 5 {
-        return deq(src, a, "Color");
-    }
-    if b - a == 4 {
-        return deq(src, a, "Rect");
-    }
-    false
-}
-
-/// The code of one `ui` name this compiler cannot lower. Numbers, not text, because every message
-/// below is a literal chosen per code — this file builds a `str` out of bytes in exactly one place
-/// (the prelude) and a diagnostic table costs less than a string builder (`12 § 8.63`).
-fn ui_code(src: str, a: i64, b: i64) -> i64 {
-    if b - a == 3 && deq(src, a, "App") {
-        return 1;
-    }
-    if b - a == 6 && deq(src, a, "Canvas") {
-        return 2;
-    }
-    if b - a == 4 && deq(src, a, "Exit") {
-        return 3;
-    }
-    6
-}
-
-/// The word a refusal code names.
-fn ui_name(k: i64) -> str {
-    if k == 1 {
-        return "App";
-    }
-    if k == 2 {
-        return "Canvas";
-    }
-    if k == 3 {
-        return "Exit";
-    }
-    if k == 5 {
-        return "*";
-    }
-    "a name this compiler does not know"
-}
-
-/// What the crate asks of `ui`, as a code: `0` every imported name is `Color` or `Rect`, `8` no
-/// `ui` import at all, `7` a bare `use ui;` that imports the whole module, and otherwise the
-/// `ui_name` of the first name this compiler cannot lower.
-///
-/// The import is read as syntax — `use`, whitespace, `ui`, `::`, then either `{a, b}` or one name —
-/// and scanned by line starts, because `karatc`'s own source mentions `ui` inside comments and a
-/// comment is not an import (`07` Pass 67, R67-08). `Color::WHITE` used to be looked for over the
-/// whole source and refused; since `12 § 8.64` an `impl` may declare a constant, so the name is
-/// the prelude's like any other value, and the scan has no fourth answer.
-fn ui_scan(src: str) -> i64 {
+fn ui_rewrite(src: str) -> str {
     let n = len(src);
     let mut i = 0;
-    let mut at_start = true;
-    let mut imp = 0;
-    let mut bad = -1;
-    while i < n invariant { i >= 0 } decreases { n - i } {
+    let mut cut = -1;
+    let mut pn = "";
+    let mut body = "";
+    let mut after = 0;
+    while i + 9 <= n invariant { i >= 0 } decreases { n - i } {
         let c = byte_at(src, i);
-        if at_start {
-            if c == 32 || c == 9 {
-                i += 1;
-                continue;
+        // Three places a `.on_draw(` is *not* a call: a line comment, a block comment (nested, the
+        // way the lexer counts them) and a string literal. The first version of this scan looked at
+        // nine bytes at a time and nothing else, and the fixpoint caught it: `bootstrap/karatn/src/
+        // main.krt` contains `".on_draw("` in its own code and `.on_draw(|canvas| { .. })` in a
+        // comment, so the compiler rewrote itself into a program with a cut-out in the middle of a
+        // string, and `karatn` could not compile `karatn` (`check 20`, `12 § 8.68`).
+        if c == 47 && byte_at(src, i + 1) == 47 {
+            let mut j = i + 2;
+            while j < n && byte_at(src, j) != 10 invariant { j >= i } decreases { n - j } {
+                j += 1;
             }
-            if c == 117 && deq(src, i, "use") && (byte_at(src, i + 3) == 32 || byte_at(src, i + 3) == 9) {
-                let mut j = i + 3;
-                while byte_at(src, j) == 32 || byte_at(src, j) == 9
-                    invariant { j >= i + 3 }
-                    decreases { n + 1 - j }
-                {
-                    j += 1;
+            i = j;
+            continue;
+        }
+        if c == 47 && byte_at(src, i + 1) == 42 {
+            let mut d = 1;
+            let mut j = i + 2;
+            while j < n && d > 0 invariant { d >= 0 } decreases { n - j } {
+                if byte_at(src, j) == 47 && byte_at(src, j + 1) == 42 {
+                    d += 1;
+                    j += 2;
+                    continue;
                 }
-                if deq(src, j, "ui") && (byte_at(src, j + 2) == 58 || byte_at(src, j + 2) == 59) {
-                    imp = 1;
-                    let mut k = j + 2;
-                    while byte_at(src, k) == 58
-                        invariant { k >= j + 2 }
-                        decreases { n + 1 - k }
-                    {
-                        k += 1;
-                    }
-                    while byte_at(src, k) == 32 || byte_at(src, k) == 9
-                        invariant { k >= j + 2 }
-                        decreases { n + 1 - k }
-                    {
-                        k += 1;
-                    }
-                    if byte_at(src, k) == 59 {
-                        return 7;
-                    }
-                    if byte_at(src, k) == 42 {
-                        return 5;
-                    }
-                    if byte_at(src, k) == 123 {
-                        k += 1;
-                        loop invariant { k >= j + 3 } {
-                            while byte_at(src, k) == 32 || byte_at(src, k) == 9 || byte_at(src, k) == 10 || byte_at(src, k) == 13 || byte_at(src, k) == 44
-                                invariant { k >= j + 3 }
-                                decreases { n + 1 - k }
-                            {
-                                k += 1;
-                            }
-                            if byte_at(src, k) == 125 {
+                if byte_at(src, j) == 42 && byte_at(src, j + 1) == 47 {
+                    d -= 1;
+                    j += 2;
+                    continue;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        if c == 34 {
+            i = strbody(src, i) + 1;
+            continue;
+        }
+        if c == 46 && byte_at(src, i + 8) == 40 && name_is(src, i + 1, i + 8, "on_draw") {
+            let a = skipws(src, i + 9);
+            if byte_at(src, a) == 124 {
+                let b0 = skipws(src, a + 1);
+                let b1 = ident_end(src, b0);
+                // `|canvas: &mut Canvas|` — the parameter is named and typed, so the list ends at
+                // the next `|` rather than at a colon this scan would have to understand.
+                let mut c0 = b1;
+                while c0 < b1 + 120 && byte_at(src, c0) != 124 && byte_at(src, c0) != 123
+                    && byte_at(src, c0) != 0
+                    invariant { c0 >= b1 }
+                    decreases { b1 + 120 - c0 }
+                {
+                    c0 += 1;
+                }
+                if b1 > b0 && byte_at(src, c0) == 124 {
+                    let d0 = skipws(src, c0 + 1);
+                    if byte_at(src, d0) == 123 {
+                        let e = brace_end(src, d0);
+                        if e > 0 {
+                            let r = skipws(src, e);
+                            if byte_at(src, r) == 41 {
+                                cut = i;
+                                pn = substr(src, b0, b1);
+                                body = substr(src, d0, e);
+                                after = r + 1;
                                 break;
                             }
-                            if byte_at(src, k) == 42 {
-                                return 5;
-                            }
-                            let a = k;
-                            k = ident_end(src, k);
-                            if a < k {
-                                if !ui_allowed(src, a, k) && bad < 0 {
-                                    bad = ui_code(src, a, k);
-                                }
-                            } else {
-                                k += 1;
-                            }
-                        }
-                    } else {
-                        let a = k;
-                        k = ident_end(src, k);
-                        if a < k && !ui_allowed(src, a, k) && bad < 0 {
-                            bad = ui_code(src, a, k);
                         }
                     }
                 }
             }
-            at_start = false;
-        }
-        if c == 10 {
-            at_start = true;
         }
         i += 1;
     }
-    if bad >= 0 {
-        return bad;
+    if cut < 0 {
+        // No `on_draw`: a frame with nothing drawn, so `App::run` still compiles and still writes
+        // the frames the command line asked for. A crate that draws nothing is a crate that draws
+        // nothing, not a crate that fails to build.
+        return src + "\nfn __draw0(c: Canvas) {\n}\n";
     }
-    if imp == 1 {
-        return 0;
-    }
-    8
+    let gen = "\nfn __draw0(" + pn + ": Canvas) " + body + "\n";
+    substr(src, 0, cut) + substr(src, after, n) + gen
 }
 
 /// The part of `ui` this compiler *does* have, written as the source it would have been: the two
@@ -12550,31 +12983,789 @@ fn ui_scan(src: str) -> i64 {
 /// prelude changes every byte offset the parser sees afterwards, which is why the message it
 /// never prints names a type instead of a position.
 fn ui_prelude() -> str {
-    let mut s = "struct Color {\n";
+    // The window prelude: the names the crate imports, then the surface, the pixel writes and
+    // the PNG writer — all of it ordinary Karat, compiled by this compiler (12 § 8.68).
+    let mut s = "";
+    s = s + "struct Exit {\n";
+    s = s + "    ok: i64,\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "struct Color {\n";
     s = s + "    r: i64,\n";
     s = s + "    g: i64,\n";
     s = s + "    b: i64,\n";
-    s = s + "}\n\n";
+    s = s + "}\n";
+    s = s + "\n";
     s = s + "impl Color {\n";
-    s = s + "    pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };\n";
-    s = s + "    pub const BLACK: Color = Color { r: 0, g: 0, b: 0 };\n";
-    s = s + "    pub const GRAY: Color = Color { r: 128, g: 128, b: 128 };\n";
+    s = s + "    const WHITE: Color = Color { r: 255, g: 255, b: 255 };\n";
+    s = s + "    const BLACK: Color = Color { r: 0, g: 0, b: 0 };\n";
+    s = s + "    const GRAY: Color = Color { r: 128, g: 128, b: 128 };\n";
     s = s + "    fn rgb(r: i64, g: i64, b: i64) -> Color {\n";
     s = s + "        Color { r: r & 255, g: g & 255, b: b & 255 }\n";
     s = s + "    }\n";
-    s = s + "}\n\n";
+    s = s + "}\n";
+    s = s + "\n";
     s = s + "struct Rect {\n";
     s = s + "    x: i64,\n";
     s = s + "    y: i64,\n";
     s = s + "    w: i64,\n";
     s = s + "    h: i64,\n";
-    s = s + "}\n\n";
+    s = s + "}\n";
+    s = s + "\n";
     s = s + "impl Rect {\n";
     s = s + "    fn new(x: i64, y: i64, w: i64, h: i64) -> Rect {\n";
     s = s + "        Rect { x: x, y: y, w: w, h: h }\n";
     s = s + "    }\n";
-    s + "}\n"
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "struct Canvas {\n";
+    s = s + "    dc: i64,\n";
+    s = s + "    bmp: i64,\n";
+    s = s + "    px: i64,\n";
+    s = s + "    w: i64,\n";
+    s = s + "    h: i64,\n";
+    s = s + "    f: i64,\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "struct App {\n";
+    s = s + "    title: str,\n";
+    s = s + "    w: i64,\n";
+    s = s + "    h: i64,\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "impl App {\n";
+    s = s + "    fn new(title: str, w: i64, h: i64) -> App {\n";
+    s = s + "        App { title: title, w: w, h: h }\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    /// The one place a compiled crate and `karat run` are *not* the same code: the host renders a\n";
+    s = s + "    /// display list it built itself; here the crate's `on_draw` body is a `fn` and this routine is\n";
+    s = s + "    /// the frame loop around it, in Karat (`12 § 8.68`).\n";
+    s = s + "    fn run(&mut self) -> Exit {\n";
+    s = s + "        __run_body(self)\n";
+    s = s + "    }\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "/// The two ways `run` can end: frames on disk, or a window the user closes.\n";
+    s = s + "///\n";
+    s = s + "/// `--shot DIR` renders offscreen, one PNG per `--every`-th frame, `--frames N` of them;\n";
+    s = s + "/// anything else opens a real window, paints it through a DIB and stops on `WM_QUIT` or after\n";
+    s = s + "/// `--frames N` frames, which is what `karat run` does (`12 § 8.68`).\n";
+    s = s + "fn __run_body(app: App) -> Exit {\n";
+    s = s + "    let dir = __flagstr(\"--shot\");\n";
+    s = s + "    let fs = __flagstr(\"--frames\");\n";
+    s = s + "    let mut nf = 1;\n";
+    s = s + "    if len(fs) > 0 {\n";
+    s = s + "        nf = __num(fs);\n";
+    s = s + "        if nf < 1 {\n";
+    s = s + "            nf = 1;\n";
+    s = s + "        }\n";
+    s = s + "    }\n";
+    s = s + "    let mut c = __surface(app.w, app.h);\n";
+    s = s + "    if len(dir) == 0 {\n";
+    s = s + "        return __window(app, c, nf);\n";
+    s = s + "    }\n";
+    s = s + "    __mkdir(dir);\n";
+    s = s + "    let mut ev = __flagnum(\"--every\", 1);\n";
+    s = s + "    if ev < 1 {\n";
+    s = s + "        ev = 1;\n";
+    s = s + "    }\n";
+    s = s + "    let mut f = 0;\n";
+    s = s + "    while f < nf invariant { f >= 0 } decreases { nf - f } {\n";
+    s = s + "        c.f = f;\n";
+    s = s + "        c.fill_all(Color { r: 0, g: 0, b: 0 });\n";
+    s = s + "        __draw0(c);\n";
+    s = s + "        if f % ev == 0 {\n";
+    s = s + "            __shot(c, dir, f);\n";
+    s = s + "        }\n";
+    s = s + "        f += 1;\n";
+    s = s + "    }\n";
+    s = s + "    Exit { ok: 0 }\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "/// `WM_DESTROY`, `WM_CLOSE`, `WM_ERASEBKGND` and `WM_PAINT` out of the four hundred messages,\n";
+    s = s + "/// and everything else to `DefWindowProcW`. A window with no pump of its own still has to answer\n";
+    s = s + "/// these four or it cannot be painted, resized or closed (`12 § 8.68`).\n";
+    s = s + "fn __wndproc(h: i64, m: i64, w: i64, l: i64) -> i64 {\n";
+    s = s + "    if m == 2 {\n";
+    s = s + "        __win(23, 0, 0, 0, 0);           // WM_DESTROY: PostQuitMessage(0)\n";
+    s = s + "        return 0;\n";
+    s = s + "    }\n";
+    s = s + "    if m == 16 {\n";
+    s = s + "        __win(24, h, 0, 0, 0);           // WM_CLOSE: DestroyWindow\n";
+    s = s + "        return 0;\n";
+    s = s + "    }\n";
+    s = s + "    if m == 20 {\n";
+    s = s + "        return 1;                        // WM_ERASEBKGND: the frame covers every pixel\n";
+    s = s + "    }\n";
+    s = s + "    if m == 15 {\n";
+    s = s + "        let ps = bytes(80);\n";
+    s = s + "        __win(25, h, __bptr(ps), 0, 0);  // WM_PAINT: BeginPaint\n";
+    s = s + "        __win(26, h, __bptr(ps), 0, 0);  // EndPaint\n";
+    s = s + "        return 0;\n";
+    s = s + "    }\n";
+    s = s + "    return __win(17, h, m, w, l);        // DefWindowProcW\n";
+    s = s + "\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "/// A window, a DIB, and a loop: `__draw0` into the surface, `BitBlt` onto the window, one\n";
+    s = s + "/// `PeekMessageW` pass between frames. `total` frames and out, or the window closes.\n";
+    s = s + "///\n";
+    s = s + "/// The class is registered with `__caddr(__wndproc)`: a window procedure is the one thing in the\n";
+    s = s + "/// image the OS calls back, and it is a Karat function like any other (`12 § 8.68`).\n";
+    s = s + "fn __window(app: App, c: Canvas, total: i64) -> Exit {\n";
+    s = s + "    __win(14, 0, 0, 0, 0);               // SetProcessDPIAware\n";
+    s = s + "    let cls = __wide(\"KaratWindow\");\n";
+    s = s + "    let wc = bytes(80);\n";
+    s = s + "    __b32(wc, 0, 80);                    // cbSize\n";
+    s = s + "    __b32(wc, 4, 0);                     // style\n";
+    s = s + "    __pokeq(__bptr(wc, 8), 0, __caddr(__wndproc));\n";
+    s = s + "    __b32(wc, 16, 0);                    // cbClsExtra\n";
+    s = s + "    __b32(wc, 20, 0);                    // cbWndExtra\n";
+    s = s + "    __pokeq(__bptr(wc, 24), 0, 0);        // hInstance\n";
+    s = s + "    __pokeq(__bptr(wc, 32), 0, 0);        // hIcon\n";
+    s = s + "    __pokeq(__bptr(wc, 40), 0, __win(29, 0, 32512, 0, 0));   // hCursor = IDC_ARROW\n";
+    s = s + "    __pokeq(__bptr(wc, 48), 0, 0);        // hbrBackground\n";
+    s = s + "    __pokeq(__bptr(wc, 56), 0, 0);        // lpszMenuName\n";
+    s = s + "    __pokeq(__bptr(wc, 64), 0, __bptr(cls, 8));   // lpszClassName\n";
+    s = s + "    __pokeq(__bptr(wc, 72), 0, 0);        // hIconSm\n";
+    s = s + "    __win(15, __bptr(wc), 0, 0, 0);      // RegisterClassExW\n";
+    s = s + "    let wr = bytes(16);\n";
+    s = s + "    __b32(wr, 0, 0);\n";
+    s = s + "    __b32(wr, 4, 0);\n";
+    s = s + "    __b32(wr, 8, app.w);\n";
+    s = s + "    __b32(wr, 12, app.h);\n";
+    s = s + "    __win(28, __bptr(wr), 13369344, 0, 0);   // AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, 0)\n";
+    s = s + "    let ww = __peek(__bptr(wr, 8), 0) - __peek(__bptr(wr, 0), 0);\n";
+    s = s + "    let wh = __peek(__bptr(wr, 12), 0) - __peek(__bptr(wr, 4), 0);\n";
+    s = s + "    let title = __wide(app.title);\n";
+    s = s + "    let hwnd = __win(16, 0, __bptr(cls, 8), __bptr(title, 8), 13369344, 120, 90, ww, wh, 0, 0, 0, 0);\n";
+    s = s + "    __win(18, hwnd, 5, 0, 0);            // ShowWindow(SW_SHOW)\n";
+    s = s + "    __win(19, hwnd, 0, 0, 0);            // UpdateWindow\n";
+    s = s + "    __win(30, hwnd, 0, 0, 0);            // SetForegroundWindow\n";
+    s = s + "    let mut f = 0;\n";
+    s = s + "    let mut quit = 0;\n";
+    s = s + "    let msg = bytes(48);\n";
+    s = s + "    while f < total invariant { f >= 0 } decreases { total - f } {\n";
+    s = s + "        let mut m = 0;\n";
+    s = s + "        while m < 32 invariant { m >= 0 } decreases { 32 - m } {\n";
+    s = s + "            if quit != 0 || __win(20, __bptr(msg), 0, 0, 0, 1) == 0 {\n";
+    s = s + "                m = 32;\n";
+    s = s + "            } else {\n";
+    s = s + "                if __peek(__bptr(msg, 8), 0) == 18 {\n";
+    s = s + "                    quit = 1;                // WM_QUIT\n";
+    s = s + "                } else {\n";
+    s = s + "                    __win(21, __bptr(msg), 0, 0, 0);   // TranslateMessage\n";
+    s = s + "                    __win(22, __bptr(msg), 0, 0, 0);   // DispatchMessageW\n";
+    s = s + "                }\n";
+    s = s + "                m += 1;\n";
+    s = s + "            }\n";
+    s = s + "        }\n";
+    s = s + "        if quit != 0 {\n";
+    s = s + "            f = total;\n";
+    s = s + "        } else {\n";
+    s = s + "            c.f = f;\n";
+    s = s + "            c.fill_all(Color { r: 0, g: 0, b: 0 });\n";
+    s = s + "            __draw0(c);\n";
+    s = s + "            let dc = __win(12, hwnd, 0, 0, 0);\n";
+    s = s + "            __win(46, dc, 0, 0, app.w, app.h, c.dc, 0, 0, 13369376);   // BitBlt, SRCCOPY\n";
+    s = s + "            __win(13, hwnd, dc, 0, 0);\n";
+    s = s + "            f += 1;\n";
+    s = s + "        }\n";
+    s = s + "        // The host sleeps 14 ms between frames; this image spins until the clock says the same\n";
+    s = s + "        // thing, because `Sleep` is not in the import table yet (`12 § 8.68`).\n";
+    s = s + "        let last = __win(8, 0, 0, 0, 0);\n";
+    s = s + "        let mut spin = 0;\n";
+    s = s + "        while spin < 2000000 && __win(8, 0, 0, 0, 0) - last < 14\n";
+    s = s + "            invariant { spin >= 0 }\n";
+    s = s + "            decreases { 2000000 - spin }\n";
+    s = s + "        {\n";
+    s = s + "            spin += 1;\n";
+    s = s + "        }\n";
+    s = s + "    }\n";
+    s = s + "    __win(24, hwnd, 0, 0, 0);            // DestroyWindow\n";
+    s = s + "    Exit { ok: 0 }\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __cref(c: Color) -> i64 {\n";
+    s = s + "    (c.r & 255) | ((c.g & 255) << 8) | ((c.b & 255) << 16)\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __b8(b: bytes, o: i64, v: i64) {\n";
+    s = s + "    set_byte(b, o, v & 255);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __b16(b: bytes, o: i64, v: i64) {\n";
+    s = s + "    set_byte(b, o, v & 255);\n";
+    s = s + "    set_byte(b, o + 1, (v >> 8) & 255);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __b32(b: bytes, o: i64, v: i64) {\n";
+    s = s + "    set_byte(b, o, v & 255);\n";
+    s = s + "    set_byte(b, o + 1, (v >> 8) & 255);\n";
+    s = s + "    set_byte(b, o + 2, (v >> 16) & 255);\n";
+    s = s + "    set_byte(b, o + 3, (v >> 24) & 255);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __b32be(b: bytes, o: i64, v: i64) {\n";
+    s = s + "    set_byte(b, o, (v >> 24) & 255);\n";
+    s = s + "    set_byte(b, o + 1, (v >> 16) & 255);\n";
+    s = s + "    set_byte(b, o + 2, (v >> 8) & 255);\n";
+    s = s + "    set_byte(b, o + 3, v & 255);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "/// `s` as the UTF-16 the window manager reads, one byte of the source at a time.\n";
+    s = s + "///\n";
+    s = s + "/// The first eight bytes of the block hold the number of UTF-16 units, because `TextOutW` and\n";
+    s = s + "/// `GetTextExtentPoint32W` count in units and a string is counted in bytes: a `·` is two bytes\n";
+    s = s + "/// and one unit, and a face that was handed the byte count drew a second glyph. A four-byte\n";
+    s = s + "/// sequence becomes the surrogate pair it is, so nothing is lost above the basic plane.\n";
+    s = s + "fn __wide(s: str) -> bytes {\n";
+    s = s + "    let n = len(s);\n";
+    s = s + "    let b = bytes(8 + n * 2 + 8);\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    let mut o = 0;\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        let c = byte_at(s, i);\n";
+    s = s + "        let mut cp = c;\n";
+    s = s + "        let mut k = 1;\n";
+    s = s + "        if c >= 240 {\n";
+    s = s + "            cp = c - 240;\n";
+    s = s + "            k = 4;\n";
+    s = s + "        } else if c >= 224 {\n";
+    s = s + "            cp = c - 224;\n";
+    s = s + "            k = 3;\n";
+    s = s + "        } else if c >= 192 {\n";
+    s = s + "            cp = c - 192;\n";
+    s = s + "            k = 2;\n";
+    s = s + "        }\n";
+    s = s + "        let mut j = 1;\n";
+    s = s + "        while j < k invariant { j >= 1 } decreases { k - j } {\n";
+    s = s + "            cp = cp * 64 + (byte_at(s, i + j) - 128);\n";
+    s = s + "            j += 1;\n";
+    s = s + "        }\n";
+    s = s + "        if cp >= 65536 {\n";
+    s = s + "            __b16(b, 8 + o * 2, 55296 + (cp - 65536) / 1024);\n";
+    s = s + "            o += 1;\n";
+    s = s + "            __b16(b, 8 + o * 2, 56320 + (cp - 65536) % 1024);\n";
+    s = s + "            o += 1;\n";
+    s = s + "        } else {\n";
+    s = s + "            __b16(b, 8 + o * 2, cp);\n";
+    s = s + "            o += 1;\n";
+    s = s + "        }\n";
+    s = s + "        i += k;\n";
+    s = s + "    }\n";
+    s = s + "    __b16(b, 8 + o * 2, 0);\n";
+    s = s + "    __poke(__bptr(b, 0), 0, o);\n";
+    s = s + "    b\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __cstr(s: str) -> bytes {\n";
+    s = s + "    let n = len(s);\n";
+    s = s + "    let b = bytes(n + 1);\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        set_byte(b, i, byte_at(s, i));\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    set_byte(b, n, 0);\n";
+    s = s + "    b\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __surface(w: i64, h: i64) -> Canvas {\n";
+    s = s + "    let screen = __win(12, 0, 0, 0, 0);\n";
+    s = s + "    let dc = __win(33, screen, 0, 0, 0);\n";
+    s = s + "    let bi = bytes(44);\n";
+    s = s + "    __b32(bi, 0, 40);\n";
+    s = s + "    __b32(bi, 4, w);\n";
+    s = s + "    __b32(bi, 8, 0 - h);\n";
+    s = s + "    __b16(bi, 12, 1);\n";
+    s = s + "    __b16(bi, 14, 32);\n";
+    s = s + "    __b32(bi, 16, 0);\n";
+    s = s + "    __b32(bi, 20, w * h * 4);\n";
+    s = s + "    __b32(bi, 24, 0);\n";
+    s = s + "    __b32(bi, 28, 0);\n";
+    s = s + "    __b32(bi, 32, 0);\n";
+    s = s + "    __b32(bi, 36, 0);\n";
+    s = s + "    __b32(bi, 40, 0);\n";
+    s = s + "    let cell = zeros(1);\n";
+    s = s + "    let bmp = __win(34, dc, __bptr(bi), 0, __bptr(cell), 0);\n";
+    s = s + "    __win(35, dc, bmp, 0, 0);\n";
+    s = s + "    __win(13, 0, screen, 0, 0, 0);\n";
+    s = s + "    Canvas { dc: dc, bmp: bmp, px: __peekw(__bptr(cell)), w: w, h: h, f: 0 }\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "impl Canvas {\n";
+    s = s + "    fn width(&mut self) -> i64 {\n";
+    s = s + "        self.w\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn height(&mut self) -> i64 {\n";
+    s = s + "        self.h\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn frame(&mut self) -> i64 {\n";
+    s = s + "        self.f\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn fps(&mut self) -> f64 {\n";
+    s = s + "        60.0\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    /// The shapes are GDI, because `tools/karat/src/ui.rs` draws them with GDI into the same\n";
+    s = s + "    /// top-down 32-bit DIB: `Ellipse` with a solid brush and `NULL_PEN`, `Ellipse` with a pen and\n";
+    s = s + "    /// `NULL_BRUSH` for a ring, `MoveToEx`+`LineTo` for a line, and `RoundRect` with the radius\n";
+    s = s + "    /// doubled exactly as the host doubles it (`12 § 8.68`). `line`'s weight is its *sixth* argument\n";
+    s = s + "    /// and its colour the fifth, which is the order the evaluator reads them in.\n";
+    s = s + "    fn circle(&mut self, x: i64, y: i64, r: i64, c: Color) {\n";
+    s = s + "        let mut rad = r;\n";
+    s = s + "        if rad < 1 {\n";
+    s = s + "            rad = 1;\n";
+    s = s + "        }\n";
+    s = s + "        let b = __win(38, __cref(c), 0, 0, 0);\n";
+    s = s + "        let ob = __win(35, self.dc, b, 0, 0);\n";
+    s = s + "        let op = __win(35, self.dc, __win(40, 8, 0, 0, 0), 0, 0);\n";
+    s = s + "        __win(47, self.dc, x - rad, y - rad, x + rad, y + rad);\n";
+    s = s + "        __win(35, self.dc, op, 0, 0);\n";
+    s = s + "        __win(35, self.dc, ob, 0, 0);\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn ring(&mut self, x: i64, y: i64, r: i64, w: i64, c: Color) {\n";
+    s = s + "        let mut ww = w;\n";
+    s = s + "        if ww < 1 {\n";
+    s = s + "            ww = 1;\n";
+    s = s + "        }\n";
+    s = s + "        let p = __win(39, 0, ww, __cref(c), 0);\n";
+    s = s + "        let op = __win(35, self.dc, p, 0, 0);\n";
+    s = s + "        let ob = __win(35, self.dc, __win(40, 5, 0, 0, 0), 0, 0);\n";
+    s = s + "        __win(47, self.dc, x - r, y - r, x + r, y + r);\n";
+    s = s + "        __win(35, self.dc, ob, 0, 0);\n";
+    s = s + "        __win(35, self.dc, op, 0, 0);\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn line(&mut self, x1: i64, y1: i64, x2: i64, y2: i64, c: Color, w: i64) {\n";
+    s = s + "        let mut ww = w;\n";
+    s = s + "        if ww < 1 {\n";
+    s = s + "            ww = 1;\n";
+    s = s + "        }\n";
+    s = s + "        let p = __win(39, 0, ww, __cref(c), 0);\n";
+    s = s + "        let op = __win(35, self.dc, p, 0, 0);\n";
+    s = s + "        __win(49, self.dc, x1, y1, 0, 0);\n";
+    s = s + "        __win(50, self.dc, x2, y2, 0, 0);\n";
+    s = s + "        __win(35, self.dc, op, 0, 0);\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn round_rect(&mut self, r: Rect, radius: i64, c: Color) {\n";
+    s = s + "        let mut rr = radius;\n";
+    s = s + "        if rr < 0 {\n";
+    s = s + "            rr = 0;\n";
+    s = s + "        }\n";
+    s = s + "        let b = __win(38, __cref(c), 0, 0, 0);\n";
+    s = s + "        let ob = __win(35, self.dc, b, 0, 0);\n";
+    s = s + "        let op = __win(35, self.dc, __win(40, 8, 0, 0, 0), 0, 0);\n";
+    s = s + "        __win(48, self.dc, r.x, r.y, r.x + r.w, r.y + r.h, rr * 2, rr * 2, 0);\n";
+    s = s + "        __win(35, self.dc, op, 0, 0);\n";
+    s = s + "        __win(35, self.dc, ob, 0, 0);\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn fill(&mut self, c: Color) {\n";
+    s = s + "        self.fill_all(c)\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn clear(&mut self, c: Color) {\n";
+    s = s + "        self.fill_all(c)\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    /// The three text entry points the evaluator has: `text` and `text_centered` take a rect,\n";
+    s = s + "    /// `text_at` takes a point and a zero-height rect — the same three, one body.\n";
+    s = s + "    fn __txt(&mut self, r: Rect, s: str, size: i64, c: Color, centered: bool) {\n";
+    s = s + "        let mut px = size * 4 / 3;\n";
+    s = s + "        if px < 8 {\n";
+    s = s + "            px = 8;\n";
+    s = s + "        }\n";
+    s = s + "        let mut wt = 400;\n";
+    s = s + "        if size >= 26 {\n";
+    s = s + "            wt = 600;\n";
+    s = s + "        }\n";
+    s = s + "        let face = __wide(\"Segoe UI\");\n";
+    s = s + "        let f = __win(45, 0 - px, 0, 0, 0, wt, 0, 0, 0, 1, 5, 0, 4, 0, __bptr(face, 8));\n";
+    s = s + "        let of = __win(35, self.dc, f, 0, 0);\n";
+    s = s + "        __win(41, self.dc, __cref(c), 0, 0);\n";
+    s = s + "        __win(42, self.dc, 1, 0, 0);\n";
+    s = s + "        __win(51, self.dc, 0, 0, 0);\n";
+    s = s + "        let u = __wide(s);\n";
+    s = s + "        let n = __peek(__bptr(u, 0), 0);\n";
+    s = s + "        let sz = zeros(2);\n";
+    s = s + "        __win(44, self.dc, __bptr(u, 8), n, __bptr(sz), 0);\n";
+    s = s + "        let cx = __peek(__bptr(sz), 0);\n";
+    s = s + "        let cy = __peek(__bptr(sz), 1);\n";
+    s = s + "        let mut tx = r.x;\n";
+    s = s + "        if centered {\n";
+    s = s + "            tx = r.x + (r.w - cx) / 2;\n";
+    s = s + "        }\n";
+    s = s + "        let mut ty = r.y;\n";
+    s = s + "        if r.h > 0 {\n";
+    s = s + "            ty = r.y + (r.h - cy) / 2;\n";
+    s = s + "        }\n";
+    s = s + "        __win(43, self.dc, tx, ty, __bptr(u, 8), n, 0);\n";
+    s = s + "        __win(35, self.dc, of, 0, 0);\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn text(&mut self, r: Rect, s: str, size: i64, c: Color) {\n";
+    s = s + "        self.__txt(r, s, size, c, false)\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn text_centered(&mut self, r: Rect, s: str, size: i64, c: Color) {\n";
+    s = s + "        self.__txt(r, s, size, c, true)\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn text_at(&mut self, x: i64, y: i64, s: str, size: i64, c: Color) {\n";
+    s = s + "        self.__txt(Rect { x: x, y: y, w: 0, h: 0 }, s, size, c, false)\n";
+    s = s + "    }\n";
+    s = s + "    fn fill_all(&mut self, c: Color) {\n";
+    s = s + "        let v = 4278190080 + ((c.r & 255) << 16) + ((c.g & 255) << 8) + (c.b & 255);\n";
+    s = s + "        let n = self.w * self.h;\n";
+    s = s + "        let mut i = 0;\n";
+    s = s + "        while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "            __poke(self.px, i, v);\n";
+    s = s + "            i += 1;\n";
+    s = s + "        }\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn fill_rect(&mut self, r: Rect, c: Color) {\n";
+    s = s + "        let v = 4278190080 + ((c.r & 255) << 16) + ((c.g & 255) << 8) + (c.b & 255);\n";
+    s = s + "        let mut x0 = r.x;\n";
+    s = s + "        let mut y0 = r.y;\n";
+    s = s + "        let mut x1 = r.x + r.w;\n";
+    s = s + "        let mut y1 = r.y + r.h;\n";
+    s = s + "        if x0 < 0 {\n";
+    s = s + "            x0 = 0;\n";
+    s = s + "        }\n";
+    s = s + "        if y0 < 0 {\n";
+    s = s + "            y0 = 0;\n";
+    s = s + "        }\n";
+    s = s + "        if x1 > self.w {\n";
+    s = s + "            x1 = self.w;\n";
+    s = s + "        }\n";
+    s = s + "        if y1 > self.h {\n";
+    s = s + "            y1 = self.h;\n";
+    s = s + "        }\n";
+    s = s + "        let mut y = y0;\n";
+    s = s + "        while y < y1 invariant { y >= 0 } decreases { y1 - y } {\n";
+    s = s + "            let mut x = x0;\n";
+    s = s + "            while x < x1 invariant { x >= 0 } decreases { x1 - x } {\n";
+    s = s + "                __poke(self.px, y * self.w + x, v);\n";
+    s = s + "                x += 1;\n";
+    s = s + "            }\n";
+    s = s + "            y += 1;\n";
+    s = s + "        }\n";
+    s = s + "    }\n";
+    s = s + "\n";
+    s = s + "    fn vgrad(&mut self, r: Rect, top: Color, bottom: Color) {\n";
+    s = s + "        let mut y0 = r.y;\n";
+    s = s + "        let mut y1 = r.y + r.h;\n";
+    s = s + "        if y0 < 0 {\n";
+    s = s + "            y0 = 0;\n";
+    s = s + "        }\n";
+    s = s + "        if y1 > self.h {\n";
+    s = s + "            y1 = self.h;\n";
+    s = s + "        }\n";
+    s = s + "        let mut span = r.h - 1;\n";
+    s = s + "        if span < 1 {\n";
+    s = s + "            span = 1;\n";
+    s = s + "        }\n";
+    s = s + "        let sp = span as f64;\n";
+    s = s + "        let tr = (top.r & 255) as f64;\n";
+    s = s + "        let tg = (top.g & 255) as f64;\n";
+    s = s + "        let tb = (top.b & 255) as f64;\n";
+    s = s + "        let dr = (bottom.r & 255) as f64;\n";
+    s = s + "        let dg = (bottom.g & 255) as f64;\n";
+    s = s + "        let db = (bottom.b & 255) as f64;\n";
+    s = s + "        let mut y = y0;\n";
+    s = s + "        while y < y1 invariant { y >= 0 } decreases { y1 - y } {\n";
+    s = s + "            let mut t = (y - r.y) as f64 / sp;\n";
+    s = s + "            if t < 0.0 {\n";
+    s = s + "                t = 0.0;\n";
+    s = s + "            }\n";
+    s = s + "            if t > 1.0 {\n";
+    s = s + "                t = 1.0;\n";
+    s = s + "            }\n";
+    s = s + "            let cr = (tr + (dr - tr) * t) as i64;\n";
+    s = s + "            let cg = (tg + (dg - tg) * t) as i64;\n";
+    s = s + "            let cb = (tb + (db - tb) * t) as i64;\n";
+    s = s + "            let v = 4278190080 + (cr << 16) + (cg << 8) + cb;\n";
+    s = s + "            let mut x = r.x;\n";
+    s = s + "            let mut x1 = r.x + r.w;\n";
+    s = s + "            if x < 0 {\n";
+    s = s + "                x = 0;\n";
+    s = s + "            }\n";
+    s = s + "            if x1 > self.w {\n";
+    s = s + "                x1 = self.w;\n";
+    s = s + "            }\n";
+    s = s + "            while x < x1 invariant { x >= 0 } decreases { x1 - x } {\n";
+    s = s + "                __poke(self.px, y * self.w + x, v);\n";
+    s = s + "                x += 1;\n";
+    s = s + "            }\n";
+    s = s + "            y += 1;\n";
+    s = s + "        }\n";
+    s = s + "    }\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __crcb(c: i64, x: i64) -> i64 {\n";
+    s = s + "    let mut v = (c ^ x) & 255;\n";
+    s = s + "    let mut k = 0;\n";
+    s = s + "    while k < 8 invariant { k >= 0 } decreases { 8 - k } {\n";
+    s = s + "        if (v & 1) == 1 {\n";
+    s = s + "            v = (v >> 1) ^ 3988292384;\n";
+    s = s + "        } else {\n";
+    s = s + "            v = v >> 1;\n";
+    s = s + "        }\n";
+    s = s + "        k += 1;\n";
+    s = s + "    }\n";
+    s = s + "    (c >> 8) ^ v\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __crc2(a: bytes, an: i64, b: bytes, bn: i64) -> i64 {\n";
+    s = s + "    let mut c = 4294967295;\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    while i < an invariant { i >= 0 } decreases { an - i } {\n";
+    s = s + "        c = __crcb(c, byte_at(a, i));\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    let mut j = 0;\n";
+    s = s + "    while j < bn invariant { j >= 0 } decreases { bn - j } {\n";
+    s = s + "        c = __crcb(c, byte_at(b, j));\n";
+    s = s + "        j += 1;\n";
+    s = s + "    }\n";
+    s = s + "    c ^ 4294967295\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __adler(b: bytes, n: i64) -> i64 {\n";
+    s = s + "    let mut a = 1;\n";
+    s = s + "    let mut s = 0;\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        a = (a + byte_at(b, i)) % 65521;\n";
+    s = s + "        s = (s + a) % 65521;\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    (s << 16) | a\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __chunk(out: bytes, o: i64, k1: i64, k2: i64, k3: i64, k4: i64, d: bytes, n: i64) -> i64 {\n";
+    s = s + "    let kb = bytes(4);\n";
+    s = s + "    set_byte(kb, 0, k1);\n";
+    s = s + "    set_byte(kb, 1, k2);\n";
+    s = s + "    set_byte(kb, 2, k3);\n";
+    s = s + "    set_byte(kb, 3, k4);\n";
+    s = s + "    __b32be(out, o, n);\n";
+    s = s + "    set_byte(out, o + 4, k1);\n";
+    s = s + "    set_byte(out, o + 5, k2);\n";
+    s = s + "    set_byte(out, o + 6, k3);\n";
+    s = s + "    set_byte(out, o + 7, k4);\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        set_byte(out, o + 8 + i, byte_at(d, i));\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    __b32be(out, o + 8 + n, __crc2(kb, 4, d, n));\n";
+    s = s + "    n + 12\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __png(w: i64, h: i64, px: i64, path: str) {\n";
+    s = s + "    let stride = w * 3 + 1;\n";
+    s = s + "    let rawn = h * stride;\n";
+    s = s + "    let raw = bytes(rawn);\n";
+    s = s + "    let mut y = 0;\n";
+    s = s + "    while y < h invariant { y >= 0 } decreases { h - y } {\n";
+    s = s + "        set_byte(raw, y * stride, 0);\n";
+    s = s + "        let mut x = 0;\n";
+    s = s + "        while x < w invariant { x >= 0 } decreases { w - x } {\n";
+    s = s + "            let v = __peek(px, y * w + x);\n";
+    s = s + "            let o = y * stride + 1 + x * 3;\n";
+    s = s + "            set_byte(raw, o, (v >> 16) & 255);\n";
+    s = s + "            set_byte(raw, o + 1, (v >> 8) & 255);\n";
+    s = s + "            set_byte(raw, o + 2, v & 255);\n";
+    s = s + "            x += 1;\n";
+    s = s + "        }\n";
+    s = s + "        y += 1;\n";
+    s = s + "    }\n";
+    s = s + "    let nb = (rawn + 65534) / 65535;\n";
+    s = s + "    let zn = 6 + rawn + nb * 5;\n";
+    s = s + "    let z = bytes(zn);\n";
+    s = s + "    set_byte(z, 0, 120);\n";
+    s = s + "    set_byte(z, 1, 1);\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    let mut o = 2;\n";
+    s = s + "    let mut k = 0;\n";
+    s = s + "    while i < rawn invariant { i >= 0 } decreases { rawn - i } {\n";
+    s = s + "        let mut n = rawn - i;\n";
+    s = s + "        if n > 65535 {\n";
+    s = s + "            n = 65535;\n";
+    s = s + "        }\n";
+    s = s + "        let mut fin = 0;\n";
+    s = s + "        if i + n == rawn {\n";
+    s = s + "            fin = 1;\n";
+    s = s + "        }\n";
+    s = s + "        set_byte(z, o, fin);\n";
+    s = s + "        set_byte(z, o + 1, n & 255);\n";
+    s = s + "        set_byte(z, o + 2, (n >> 8) & 255);\n";
+    s = s + "        let inv = n ^ 65535;\n";
+    s = s + "        set_byte(z, o + 3, inv & 255);\n";
+    s = s + "        set_byte(z, o + 4, (inv >> 8) & 255);\n";
+    s = s + "        let mut j = 0;\n";
+    s = s + "        while j < n invariant { j >= 0 } decreases { n - j } {\n";
+    s = s + "            set_byte(z, o + 5 + j, byte_at(raw, i + j));\n";
+    s = s + "            j += 1;\n";
+    s = s + "        }\n";
+    s = s + "        o = o + 5 + n;\n";
+    s = s + "        i = i + n;\n";
+    s = s + "        k += 1;\n";
+    s = s + "    }\n";
+    s = s + "    __b32be(z, o, __adler(raw, rawn));\n";
+    s = s + "    let total = 8 + 25 + 12 + zn + 12;\n";
+    s = s + "    let out = bytes(total);\n";
+    s = s + "    set_byte(out, 0, 137);\n";
+    s = s + "    set_byte(out, 1, 80);\n";
+    s = s + "    set_byte(out, 2, 78);\n";
+    s = s + "    set_byte(out, 3, 71);\n";
+    s = s + "    set_byte(out, 4, 13);\n";
+    s = s + "    set_byte(out, 5, 10);\n";
+    s = s + "    set_byte(out, 6, 26);\n";
+    s = s + "    set_byte(out, 7, 10);\n";
+    s = s + "    let ih = bytes(13);\n";
+    s = s + "    __b32be(ih, 0, w);\n";
+    s = s + "    __b32be(ih, 4, h);\n";
+    s = s + "    set_byte(ih, 8, 8);\n";
+    s = s + "    set_byte(ih, 9, 2);\n";
+    s = s + "    set_byte(ih, 10, 0);\n";
+    s = s + "    set_byte(ih, 11, 0);\n";
+    s = s + "    set_byte(ih, 12, 0);\n";
+    s = s + "    let mut p = 8;\n";
+    s = s + "    p = p + __chunk(out, p, 73, 72, 68, 82, ih, 13);\n";
+    s = s + "    p = p + __chunk(out, p, 73, 68, 65, 84, z, zn);\n";
+    s = s + "    p = p + __chunk(out, p, 73, 69, 78, 68, __cstr(\"\"), 0);\n";
+    s = s + "    write_bytes(path, out, total);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __dig(f: i64) -> str {\n";
+    s = s + "    let d = f % 10;\n";
+    s = s + "    if d == 0 {\n";
+    s = s + "        return \"0\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 1 {\n";
+    s = s + "        return \"1\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 2 {\n";
+    s = s + "        return \"2\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 3 {\n";
+    s = s + "        return \"3\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 4 {\n";
+    s = s + "        return \"4\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 5 {\n";
+    s = s + "        return \"5\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 6 {\n";
+    s = s + "        return \"6\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 7 {\n";
+    s = s + "        return \"7\";\n";
+    s = s + "    }\n";
+    s = s + "    if d == 8 {\n";
+    s = s + "        return \"8\";\n";
+    s = s + "    }\n";
+    s = s + "    \"9\"\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __pad4(f: i64) -> str {\n";
+    s = s + "    __dig((f / 1000) % 10) + __dig((f / 100) % 10) + __dig((f / 10) % 10) + __dig(f % 10)\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __mkdir(dir: str) {\n";
+    s = s + "    let n = len(dir);\n";
+    s = s + "    if n == 0 {\n";
+    s = s + "        return;\n";
+    s = s + "    }\n";
+    s = s + "    __win(10, __bptr(__cstr(dir)), 0, 0, 0);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __shot(c: &mut Canvas, dir: str, f: i64) {\n";
+    s = s + "    let mut d = dir;\n";
+    s = s + "    if len(d) == 0 {\n";
+    s = s + "        d = \".\";\n";
+    s = s + "    }\n";
+    s = s + "    let path = d + \"/frame_\" + __pad4(f) + \".png\";\n";
+    s = s + "    __png(c.w, c.h, c.px, path);\n";
+    s = s + "    println!(\"wrote {}\", path);\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __num(s: str) -> i64 {\n";
+    s = s + "    let mut v = 0;\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    let n = len(s);\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        let c = byte_at(s, i);\n";
+    s = s + "        if c < 48 || c > 57 {\n";
+    s = s + "            break;\n";
+    s = s + "        }\n";
+    s = s + "        v = v * 10 + (c - 48);\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    v\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __argn() -> i64 {\n";
+    s = s + "    let mut k = 0;\n";
+    s = s + "    while len(arg(k)) > 0 invariant { k >= 0 } decreases { 1073741824 - k } {\n";
+    s = s + "        k += 1;\n";
+    s = s + "    }\n";
+    s = s + "    k\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __argstr(i: i64) -> str {\n";
+    s = s + "    arg(i)\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __argis(i: i64, w: str) -> bool {\n";
+    s = s + "    arg(i) == w\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __flagnum(name: str, dflt: i64) -> i64 {\n";
+    s = s + "    let n = __argn();\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        if __argis(i, name) {\n";
+    s = s + "            if i + 1 < n {\n";
+    s = s + "                return __num(arg(i + 1));\n";
+    s = s + "            }\n";
+    s = s + "            return dflt;\n";
+    s = s + "        }\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    dflt\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s = s + "fn __flagstr(name: str) -> str {\n";
+    s = s + "    let n = __argn();\n";
+    s = s + "    let mut i = 0;\n";
+    s = s + "    while i < n invariant { i >= 0 } decreases { n - i } {\n";
+    s = s + "        if __argis(i, name) {\n";
+    s = s + "            if i + 1 < n {\n";
+    s = s + "                return arg(i + 1);\n";
+    s = s + "            }\n";
+    s = s + "            return \"\";\n";
+    s = s + "        }\n";
+    s = s + "        i += 1;\n";
+    s = s + "    }\n";
+    s = s + "    \"\"\n";
+    s = s + "}\n";
+    s = s + "\n";
+    s
 }
+
 
 /// How many arguments the driver was given. `arg(i)` is `""` past the end, which is the only
 /// question this compiler needs to ask the command line, so there is no second builtin for it.
@@ -12642,27 +13833,15 @@ fn main() {
     let C = zeros(1048576);
     let M = bytes(4194304);
 
-    // What the crate asks of `ui`, read as syntax and answered by name (`12 § 8.63`). `ui` used to
-    // be the one module this compiler had no lowering for at all — one sentence for the whole
-    // module (`12 § 8.25`), which beat the byte offset the parser used to answer for
-    // `examples/gui-demo` but still could not say *which* part was missing. The two value types
-    // and their constants are here now; `App`, `Canvas` and `Exit` are still refused, each by
-    // its own name.
-    let ui = ui_scan(src);
-    if ui == 7 {
-        eprintln!("karatn: `use ui;` imports the whole window module, which is not in this compiler's subset (docs/12 § 8.63)");
-        exit(65);
-    }
-    if ui == 6 {
-        eprintln!("karatn: `ui` is imported with a name that is not `Color` or `Rect` (docs/12 § 8.63)");
-        exit(65);
-    }
-    if ui > 0 && ui < 6 {
-        eprintln!("karatn: `ui::{}` is not in this compiler's subset (docs/12 § 8.63)", ui_name(ui));
-        exit(65);
-    }    if ui == 0 {
-        src = ui_prelude() + src;
-    }
+    // `ui` is the one module this compiler answers for rather than refuses: its types, its surface
+    // and its PNG writer are a prelude of ordinary Karat, prepended to the crate, so a `Canvas`
+    // method is compiled by the same path as the crate's own methods and a `fill_rect` in a prelude
+    // is checked like a `fill_rect` in a program (`12 § 8.68`).
+    src = ui_prelude() + src;
+    // ... and the one shape a prelude cannot express: `on_draw(|canvas| { .. })` hands a closure to
+    // the host, and this subset has no function values. The call is removed and its body becomes
+    // `fn __draw0(canvas: Canvas)`, which `App::run` in the prelude calls once per frame.
+    src = ui_rewrite(src);
 
     emit_kalloc(S, C);
     emit_kput_i64(S, C);
@@ -12706,15 +13885,15 @@ fn main() {
     // A struct's name before its fields, because a field may be one; and all of that before any
     // function, because a signature or a body may name one.
     if !scan_structs(src, S, 0) {
-        fail(S);
+        fail(S, src);
         return;
     }
     if !scan_structs(src, S, 1) {
-        fail(S);
+        fail(S, src);
         return;
     }
     if !scan_fns(src, S) {
-        fail(S);
+        fail(S, src);
         return;
     }
     loop invariant { S[S_NFIX] >= 0 } {
@@ -12725,15 +13904,15 @@ fn main() {
         }
         if kw(src, S, "const") {
             if !parse_const(src, S) {
-                fail(S);
+                fail(S, src);
                 return;
             }
         } else if kw(src, S, "use") {
             // A unit's names are one namespace: a struct, a function and a constant are visible
             // from every file in it, so an import is a claim this compiler has already honoured.
-            // `ui` never reaches here — `uses_ui` refused it above, by name (`12 § 8.25`).
+            // `ui` never reaches here as a refusal: the prelude supplies every name it carries, so the import is already honoured (`12 § 8.68`).
             if !skip_semi(src, S) {
-                fail(S);
+                fail(S, src);
                 return;
             }
         } else if kw(src, S, "pub") {
@@ -12746,22 +13925,22 @@ fn main() {
             // this line the whole library was `check 80` — "expected fn" — at its seventh byte
             // (`12 § 8.38`).
             if !skip_attr(src, S) {
-                fail(S);
+                fail(S, src);
                 return;
             }
         } else if kw(src, S, "struct") {
             if !skip_block(src, S) {
-                fail(S);
+                fail(S, src);
                 return;
             }
         } else if kw(src, S, "impl") {
             if !parse_impl(src, S, C) {
-                fail(S);
+                fail(S, src);
                 return;
             }
         } else {
             if !parse_fn(src, S, C) {
-                fail(S);
+                fail(S, src);
                 return;
             }
         }
@@ -12788,6 +13967,5 @@ fn main() {
         i += 1;
     }
 }
-
 
 

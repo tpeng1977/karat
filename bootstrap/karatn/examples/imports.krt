@@ -1,6 +1,6 @@
 fn main() {
     let a = "kernel32";
-    println!("{} {}", a.len(), 30);
+    println!("{} {}", a.len(), 54);
     let mut i = 0;
     while i < 2 invariant { i >= 0 } decreases { 2 - i } {
         println!("dll {}", i);

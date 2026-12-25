@@ -721,9 +721,11 @@ static krt_str krt_read_stdin(void) {
 }
 
 static int64_t krt_byte_at(krt_str s, int64_t i) {
+    static krt_str last = 0;
+    static size_t lastlen = 0;
     if (!s || i < 0) return 0;
-    size_t n = strlen(s);
-    if ((size_t)i >= n) return 0;
+    if (s != last) { last = s; lastlen = strlen(s); }
+    if ((size_t)i >= lastlen) return 0;
     return (int64_t)(unsigned char)s[i];
 }
 

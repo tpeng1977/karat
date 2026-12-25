@@ -1889,3 +1889,45 @@ every ILT slot mirrored in the IAT, ordinal 0 and a NUL on each. `bootstrap/ladd
 **7/7** — 417,507 B `karatc` → **433,265 B** of C → one `cc -O2` → 458,662 B → an 825,344 B image →
 the same 825,344 B from the compiler that image is → `karatc` as machine code at 293,376 B → the
 same 433,265 B of C out of it.
+
+## Baseline, re-measured 2026-12-25, after an image drew a frame and opened a window of its own
+
+The last `00 § Open` item closed: `bootstrap/karatn` compiles `examples/gui-demo` — the crate that
+draws — into a **69,120 B** PE32+ with no C anywhere, and the image draws the same 780×500 frames
+`karat run` draws and opens a window from its own window procedure (`12 § 8.68`). The prelude is
+**Karat source**: `ui_prelude()` returns 777 lines — the `BITMAPINFOHEADER`, `__surface`,
+`impl Canvas`, `__txt`, the stored-deflate PNG writer, `__wndproc`, `__window` — prepended to the
+crate, so a `Canvas` method is compiled by the same path as the crate's own methods. Four compiler
+gaps closed with it: `FIX_GCON` and a 512-word global constant area (a crate-level struct constant
+used to live in `main`'s frame and no other function could name it), `FIX_ABSL` with
+`__caddr(name)` (a label's address as an `imm64`, for `WNDCLASSEXW.lpfnWndProc`), `__pokeq` (the
+eight-byte store: `__poke` writes a dword and the first bridge truncated the callback's address, so
+`CreateWindowExW` died with `0xC000041D` inside the API), and `sin`/`cos` on `is_f64_at` with
+`ucrtbase` slots 52/53 rather than x87 `fsin`. `ui_rewrite`'s scan now skips line comments, nested
+block comments and string bodies, because the compiler's own source contains the literal
+`.on_draw(` and the first version cut a hole in itself (`check 20`, byte 521,230).
+
+It also found a quadratic going back to the first C runtime: `krt_byte_at` called `strlen` per read,
+so the C route compiling `karatn`'s own 500 KB source never finished — in v0.87 either. One cached
+`(pointer, length)` pair (immutable strings, an arena that never frees) took it to **48.3 s,
+969,728 bytes**, and those bytes are the image `karatn` writes.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**, 638
+functions, 383 goals; `tests/run.ps1` 6/6; `tests/agree.ps1` 19 checks / 0 failures (10 crates
+within `karatc`'s subset, 5 refused by name); `diff`/`shape`/`census` **68 files / 158,934 tokens /
+1,102 items / 707 functions / 15,062 statements / 0 mismatches** (1 declaration form outside the
+census); `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (`stage2.c == stage1.c`, FNV-1a
+`1DC04031E6BEE7B9`), stage 2 352,440 B, 4/4; `tests/native.ps1` **26/26** over 328,704 B of image;
+`tests/proofs.ps1 -Fuzz 30` 11 crates / 113 comparisons / 0 failures; `tests/bench.ps1` both
+engines agree inside every ceiling; `bootstrap/subset.ps1` 9/9 compiled and identical to `karat
+run`, 3 refused by name; `bootstrap/gui.ps1` 21/21; `bootstrap/karatn.ps1` **168/168** — stage 0
+**756,224 B** (308 fn, 724,382 B of x86-64, 711 strings), the fixpoint **969,728 B** identical from
+the pipe, an argument, the compiler's own `write_bytes` and the C route (**779,950 B** of exe), the
+import section reading **100 B** of directory with four descriptors, a 20-byte terminator, four DLL
+names and **54** mirrored slots, the `ui` import shapes now *compiling* instead of refused, and
+section 20 — `gui-demo` identical from stages 0, 1 and 2, eight `--shot` frames of 1,170,653 B
+byte-identical to `karat run`'s, and an image that opens a window, runs two frames, closes its
+message loop and exits 0 with an empty stderr. `bootstrap/ladder.ps1` **7/7**: 421,699 B `karatc` →
+**494,201 B** of C for `karatn` → one `cc -O2` → 522,805 B → a 969,728 B image → the same 969,728 B
+from the compiler that image is → `karatc` as machine code at 339,456 B → the same 494,201 B of C
+out of it.

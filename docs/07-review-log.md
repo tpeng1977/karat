@@ -2807,3 +2807,65 @@ Scope: `bootstrap/karatn/src/main.krt` (`NDLL`/`NUSER`/`NGDI`/`NIMP`, `imp_dll`,
   each DLL, walks each run of ILT slots, compares each IAT entry, and checks every hint is zero.
   The loader's own verdict (`STATUS_ENTRYPOINT_NOT_FOUND` versus a running process) is what turned
   R111-01 from a green gate into a fact. `fixed`.
+
+## Pass 112 — v0.88, an image that draws, and a window it opens itself (2026-12-25)
+
+Fifty-eight versions in, this is the pass that closes the last `00 § Open` item, so the hostile
+reader's question is not "does it work" but "what is the smallest thing in this delivery that a
+stranger would call a lie". The answer turned out to be a sentence about performance that nobody
+had measured and a gate that had been silently unable to finish.
+
+- **R112-01 — the prelude is Karat source, and that is the whole design.** The alternative was a
+  second host written in C inside `karatn`, which `§ 8.23`–`§ 8.24` already have in `ui.rs` and
+  `karatc` and which would then exist three times. Because `ui_prelude()` returns text that the
+  compiler compiles like any other crate in the unit, the `Canvas` methods, the PNG encoder, the
+  window procedure and the message loop are *in the language*, reachable by both engines and by a
+  reader. `kept` — and the cost is named: 777 lines are prepended to every crate that draws, which
+  is why stage 0 grew from 686,080 to 761,856 B.
+
+- **R112-02 — `__poke` wrote a dword into an eight-byte slot.** `WNDCLASSEXW.lpfnWndProc` is a
+  pointer; the store truncated `__wndproc`'s address to its low half, `CreateWindowExW` called
+  `0x0000xxxx` during `WM_NCCREATE`, and the process died with `0xC000041D`. A white window, no
+  output, no exception line — the failure mode of a callback bridge that is wrong by four bytes.
+  `__pokeq` is the same store with `REX.W`; eight class fields use it. `fixed`.
+
+- **R112-03 — `ui_rewrite` rewrote the compiler's own source.** The scan looked for `.on_draw(`
+  anywhere, including inside a string literal and a comment in `bootstrap/karatn/src/main.krt`,
+  cut a hole in it and appended a `__draw0` the rest of the file did not expect: the self-compile
+  stopped at byte 521,230 with `check 20` *after* 46 gate checks had already gone green, because
+  only the C route compiles that source. Three skips — `//`, nested `/* */`, and `"` through
+  `strbody` — and the fixpoint came back. The lesson is the one `§ 8.11` keeps teaching: a
+  text-level pass over a compiler's own source has to understand comments and strings. `fixed`.
+
+- **R112-04 — `krt_byte_at` called `strlen` on every read, and the gate had never finished.** A
+  lexer reads one byte three or four times per character; a 500 KB source was 10^12 byte
+  comparisons. Compiling `bootstrap/karatn/src/main.krt` through the C route took *over five
+  minutes and produced nothing*, in v0.87 as well — the gate hung there and the summary line was
+  never written, so nothing said so. One static `(pointer, length)` pair is a true answer because
+  a `str` is immutable and the arena never frees: **48.3 s, 975,872 bytes**, byte-identical to the
+  image `karatn` writes. `fixed`, and recorded in `12 § 8.68` as a property of the runtime, not of
+  the gate.
+
+- **R112-05 — three refusal checks had to become acceptance checks, and that is a feature
+  moving.** `ui::App`, `use ui;` and `use ui::*` were refused by name since v0.83; layers 2–5 lower
+  them, so the old block asked for a refusal of the crate section 20 now compiles and renders. It
+  compiles and prints `1`, both shapes, and the gate says so. A gate item that outlives its
+  compiler is not diligence; it is a test of the past. `fixed`.
+
+- **R112-06 — `sin`/`cos` answered an integer and were imported from the right DLL the wrong way.**
+  Missing from `is_f64_at` (so the answer was an integer, printed `9223372036854775.808`), and the
+  cheap fix — x87 `fsin` — is not correctly rounded, so one frame in a thousand would differ from
+  the evaluator's in the last bit. They are `ucrtbase.dll` slots 52 and 53, the routines Rust's
+  `f64::sin` calls. `fixed`.
+
+- **R112-07 — the host sleeps 14 ms; the image spins.** `Sleep` is not in the import table and
+  adding it renumbers all 54 slots, so `__window` busy-waits on `GetTickCount64` between frames.
+  A spin holds a core for 14 ms out of every 16 — measurable, and worth a row of its own rather
+  than a sentence in a paragraph. `kept` and named in `12 § 8.68`; the fix is one slot and a
+  renumber, not a design.
+
+- **R112-08 — the gate script is LF and must stay LF.** Rewriting `bootstrap/karatn.ps1` with
+  `WriteAllLines` gave it CRLF inside its own multi-line expected strings while every program it
+  runs prints LF, and three checks that had nothing to do with `ui` failed — the failure was in
+  the checker's alphabet, not in the compiler. `fixed`, and the file is asserted pure LF.
+

@@ -3890,6 +3890,149 @@ the drawing: `docs/00 § Open` stays open, with layer 1 done and layer 2's first
 `BITMAPINFOHEADER` and the `RECT` field order) next.
 
 
+### § 8.68 An image that draws, and a window it opens itself
+
+`§ 8.67` ended by naming layer 1 as done and saying the *drawing* — a `BITMAPINFOHEADER`, the
+`Canvas` methods, the closure in `App::on_draw`, and a window procedure — was the whole of layer 2
+onward. This version closes all five layers: `bootstrap/karatn` compiles `examples/gui-demo/src/
+main.krt` (69,120 bytes of image, no C anywhere) and the image it writes draws the same 780×500 frame the
+evaluator draws, byte for byte, and opens a real window of its own when there is no `--shot`.
+
+The shape of the answer is one sentence: **the prelude is Karat source, and `karatn` compiles it
+like any other crate in the unit.** Everything the `ui` layer needs that is not a new instruction is
+a function in the block `ui_prelude()` returns, prepended to the crate being compiled; the compiler
+learned four things that were missing, each of which is a fixup or an instruction the prelude could
+not express.
+
+**Layer 2 — the ABI data, and the frame buffer.** `BITMAPINFOHEADER` is 44 bytes: `biSize = 40`,
+`biWidth = w`, `biHeight = -h` (negative, so the rows run downwards and the image is top-down the way
+`ui.rs` writes it), planes 1, 32 bits, `biSizeImage = w * h * 4`, and four zeroed counts. `__surface`
+asks `GetDC(0)`, `CreateCompatibleDC`, then `CreateDIBSection` with a 256 MiB arena block behind it,
+and reads the bits pointer out of the cell the API fills (`__peekw`). From that moment the DIB is the
+frame buffer and every `Canvas` method is a write into it. The PNG encoder is in the prelude too —
+signature, `IHDR`, one stored-deflate `IDAT`, `IEND`, `__b32be` for the big-endian lengths and
+`__crc2`/`__adler` for the two checksums — 1,170,653 bytes for a 780×500 frame, the same bytes the
+Rust encoder in `tools/karat/src/png.rs` writes, because both use stored deflate and the same filter.
+
+**Layer 3 — the closure.** `app.on_draw(|canvas: &mut Canvas| { … })` is the one shape in which the
+crate hands the frame loop a body. `ui_rewrite` scans for `.on_draw(`, skips the `|`-bracketed
+parameter names, finds the body's `}` with `brace_end`, and appends `fn __draw0(canvas: Canvas) { … }`
+to the end of the source — *the end*, because a body that builds a `Rect` before `struct Rect` is
+declared is `check 21`; items are order-independent (`01 § 3`), passes are not. The `.on_draw(…)`
+segment and its `)` are deleted, leaving `app;`, and a body-less crate gets an empty `__draw0`. One
+`on_draw` per crate is the shape; a second is refused rather than silently keeping the first.
+
+**Layer 4 — the shapes and the text.** `impl Canvas` in the prelude is the host's method table, in
+the host's order: `circle(x,y,r,c)` and `ring(x,y,r,w,c)` through `Ellipse`, `line(x1,y1,x2,y2,c,w)`
+through `CreatePen`/`MoveToEx`/`LineTo`, `round_rect(rect,radius,c)` through `RoundRect`,
+`vgrad(rect,top,bottom)` as per-row `fill_rect`, and `text`/`text_centered`/`text_at` through one
+`__txt` that calls `CreateFontW(-px,0,0,0,weight,0,0,0,1,5,0,4,0,face)` with `px = max(size * 4 / 3,
+8)`, `weight = 600` for a size of 26 or more and `400` below it, face `Segoe UI`, quality 5
+(`CLEARTYPE`), charset 1 — the numbers `ui.rs` uses, because a compiled frame has to be the frame
+the evaluator draws, not an approximation of it.
+
+`__wide` is the one place a string changes alphabet, and it was wrong twice before it was right: the
+first version mapped one UTF-8 byte to one UTF-16 unit, so `·` and `—` took two units and every
+`TextOutW` after them was off by a glyph; the second kept the unit count in a word *after* the text,
+so `GetTextExtentPoint32W` measured the count. The block is `[+0] the number of units` and `[+8]
+the units`, NUL-terminated, with a four-byte sequence becoming the surrogate pair it is — and
+`__bptr` grew an optional byte offset so a caller can hand `TextOutW` `__bptr(block, 8)`.
+
+**The four compiler-side gaps this layer found, all of them real**
+
+1. *A crate-level struct constant could not be read outside `main`.* `canvas.round_rect(r, 10,
+   PANEL)` stopped at byte 18,052 with `check 21`, because `struct_consts` built each constant into a
+   hidden *local* slot of `main`'s frame, which no other function can name, and it ran while
+   compiling `main`'s body — after the functions above it had already been compiled. The constant is
+   a global word now: `.rdata` ends with `GCON_WORDS = 512` words (`rdata_body` is the block, and
+   `rdata_len` is `rdata_body + GCON_WORDS * 8`), a `FIX_GCON` fixup patches the `imm64` of its
+   address (`5368709120 + rdata_va + rdata_body + k * 8`), and both the declaring write
+   (`struct_consts`) and every read (`sconst_crate`) go through `mov_gcon`. The read compares
+   `seq(src, a, b, packed-name)` byte by byte: the first version compared offsets and answered
+   `-1` for every name, which made a `const` invisible in a way that looked like a parser bug.
+2. *A local bound to a struct constant forgot that it held a struct.* `let c = PANEL; c.r` was
+   `check 63` — `parse_const` recorded the declared type's end into the word that had never been
+   read, and `expr_struct_kind` knows a struct from `sd`. `S_SCONST`'s fourth word is the struct
+   now (`sd_find`), and the new branch answers `KIND_STRUCT + sd` for a bound constant.
+3. *`sin` and `cos` answered an integer.* `let a = sin(0.5) * 26.0;` printed `9223372036854775.808`
+   from `to_fixed`, `a as i64` was `INT64_MIN`, and the waveform in the demo was a flat line: `is_f64_at`
+   lists the builtins whose answer is a double, and `sin`/`cos` were not on it. They are, and they
+   are imported — `ucrtbase.dll` slots 52 and 53 — because that is the routine Rust's `f64::sin`
+   calls on Windows: x87's `fsin` is not correctly rounded, and one frame in a thousand would have
+   differed in the last bit (`§ 8.38` is the same argument for `pow`).
+4. *A `const` in an `impl` is a value anywhere in the crate.* `§ 8.64` and `§ 8.65` gave `Type::NAME`
+   a value and then a number; the crate-level case above is the same table with owner 0, so the
+   reading path is shared rather than doubled.
+
+**Layer 5 — a window the image opens itself.** A window needs one thing no fixture had ever needed:
+a pointer to Karat code, in an `imm64`, in a class the OS calls back. Two instructions and one
+builtin carry it.
+
+`const FIX_ABSL = 8` is that fixup: `arg` is a label id, and the value written is `5368709120 + 4096
++ S[S_LBL + arg]` — image base, plus `.text`'s RVA, plus the label's offset. `__caddr(name)` resolves
+the name with `fn_find` and emits `mov rax, imm64` followed by `fx(FIX_ABSL, site, lbl)`. A name,
+not an expression: taking the address of a local would need a stack that outlives the call.
+
+`__pokeq(p, i, v)` is the second: `__poke` writes a *dword*, and `WNDCLASSEXW.lpfnWndProc` is eight
+bytes wide. The first version of the bridge stored the low half of `__wndproc`'s address into the
+class, `CreateWindowExW` sent `WM_NCCREATE` to `0x0000xxxx`, and the process died with
+`0xC000041D`, `STATUS_FATAL_USER_CALLBACK_EXCEPTION` — an exception out of a window procedure, with
+nothing printed and no window painted, because the crash is inside `CreateWindowExW` before it
+returns. `__pokeq` is the same store with `REX.W` (bytes `76 137 4 145`), and the same window that
+crashed opened on the next build.
+
+`__wndproc(h, m, w, l)` answers four of the four hundred messages — `WM_DESTROY` posts the quit,
+`WM_CLOSE` destroys the window, `WM_ERASEBKGND` answers 1 because the frame covers every pixel,
+`WM_PAINT` brackets `BeginPaint`/`EndPaint` — and hands the rest back through `DefWindowProcW` as
+its own return value (`return __win(17, h, m, w, l);`, because a tail expression that is a call is
+one instruction cheaper and one counter shorter).
+
+`__window(app, c, total)` registers the class (`WNDCLASSEXW`, 80 bytes: `cbSize` 80, `lpfnWndProc`
+`__caddr(__wndproc)`, `hCursor` `LoadCursorW(0, IDC_ARROW)`, `lpszClassName` a `__wide` block), asks
+`AdjustWindowRect` for the window size that holds a 780×500 client area, and creates it with twelve
+arguments (`CreateWindowExW`, `WS_OVERLAPPEDWINDOW`, 120, 90). The `RECT` it reads back is four `i32`s
+— `__peek(__bptr(wr, 8), 0)` reads `right` as a dword, and reading it as a word would have folded
+`right | bottom << 32` into one number. The loop is a counter, not a condition on a flag: `while f <
+total … decreases { total - f }`, `if quit != 0 { f = total } else { draw; f += 1 }`, because a loop
+whose measure stalls on the iteration that sets the flag does not prove. Messages are pumped 32 at a
+time per frame; the host's 14 ms sleep is a spin bounded by `GetTickCount64`, because `Sleep` is not
+in the table yet and adding it would renumber all 54 slots.
+
+**The gate.** `bootstrap/karatn.ps1` grew one section (20): the image and `karat run` render the
+same eight frames of `examples/gui-demo` (`--shot`, `--frames 8 --every 1`, 1,170,653 B each,
+compared as bytes), and — when the session has a desktop — the same image opened without `--shot`
+runs two frames, closes its message loop and exits 0 with nothing on stderr. The import section
+reads **100 bytes** of directory, four descriptors and a 20-byte terminator, four DLL names, **54**
+hint/name rows, each ILT slot mirrored in the IAT, and `imports.krt` prints `8 54`.
+
+**One quadratic, found by a gate that could not finish.** Gate 10 builds the C route
+(`karat build bootstrap/karatn`) and has it compile its own source; in v0.87 that step never
+returned either — the process burned CPU and the summary line was never written. The answer was
+one line of `krt_runtime.h`: `krt_byte_at` called `strlen(s)` **on every read**, and a lexer reads
+one byte at three or four places per character, so a 500 KB source was three million reads of a
+500 KB scan — 10^12 byte comparisons for one compile. A `str` is immutable here and the arena never
+frees, so one `(pointer, length)` pair cached in a static is a *true* answer for every string:
+`if (s != last) { last = s; lastlen = strlen(s); }`, then the same bounds test as before, the same
+`0` outside the buffer, the same byte inside. Compiling `bootstrap/karatn/src/main.krt` went from
+*over five minutes, no image* to **48.3 s, 969,728 bytes** — and those bytes are the image `karatn`
+itself writes (SHA-256 `EF0A5AD033EFA3AC…`), so the C route and the direct backend now produce one
+compiler byte for byte through three paths: native stage 0, the fixpoint, and one `cc`.
+
+**Measured.** `karat native bootstrap/karatn` writes a 756,224-byte image (308 functions, 724,382
+bytes of x86-64, 711 strings); that image writes itself as 969,728 bytes and the next generation
+writes the same 975,872; `karat build bootstrap/karatn` links a 779,950-byte `karatn.exe` whose
+image is those same 969,728 bytes — stage 0 is up from 686,080 B in v0.87 because of the
+777-line prelude, `__caddr`, `__pokeq`, `FIX_ABSL`, `FIX_GCON` and the global constant block.
+`karatn` compiles `examples/gui-demo` to a 69,120-byte `gui.exe`,
+and `--shot 8` renders 8 frames of 1,170,653 bytes each, identical to `karat run --shot 8`'s — the
+same SHA-256 for all eight; without `--shot` it opens the window, runs its message loop and exits
+0 with an empty stderr.
+
+**What is still refused.** Nothing about `ui` in `karatn`; `gui-demo` is inside its subset. The `c`
+backend still refuses `ui` by name (`§ 8.8`) and `karatc` with it — that is a paragraph in
+`docs/00 § Open`, not a line in this section, because the C route has to lower the same prelude
+before it can draw, and the prelude is Karat, which `karatc` cannot read (`§ 8.27`).
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -212,7 +212,7 @@ $expected = @{
     'ops'     = "div -3 mod -1 div2 -3 mod2 1`nneg -3 -3`npick 7 9`ncmp 6 6`nloop 103`nbits 20 15 8 15`nesc [a`tb] [c\d] [e""f]`nlen 5 3`nbool true`ncast 3 -1`n"
     # An ordinary program whose *image* is inspected by the section below: the import table is a
     # table now, so the bytes have to carry two DLLs and eleven hint/name entries (`12 § 8.61`).
-    'imports' = "8 30`ndll 0`ndll 1`n"
+    'imports' = "8 54`ndll 0`ndll 1`n"
     'fmt'     = "[42] [      42] [42      ] [3.142]`n[      ab] [ab      ] [91.89]`nneg [-7] [    -7] [-0.000]`nbig [9223372036854775807] [-9223372036854775808]`ndbl [1.0] [0.0] [100.0] [-2.5]`ntiny [0.000001] [1234567890.5]`nstruct P { x: 1, y: -2 }`nbraces { } [5]`njoin a-b-c`nrepeat xyxyxy`nfixed 3.14 -1.5`nfixed0 [0] [2] [7]`nempty []`nparse 123`ncentre [  9  ] [  ab  ] [abcdef ] [ -12 ]`nlen [6] [6] [2] [2]`nchain [6] [3.5] [XYXY]`nsplit [3] [a-b-c]`nnumjoin [312] [3,1,2]`nparen [2] [abc]`n"
     # The one crate in this list that imports `ui`: two value types, their constructors, their
     # fields, a whole value through `{}`, one component out of range where `as u8` truncates, one
@@ -266,7 +266,7 @@ foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', '
 #     The table answers two questions (which DLL a slot comes from, and what the slot is called),
 #     and every offset, block size and descriptor is a prefix sum over it. What is checked here is
 #     the *image*, not the compiler: `imports.krt` is an ordinary program whose image must carry
-#     three descriptors, thirty hint/name entries in slot order, and a zero terminator after each
+#     three descriptors, fifty-two hint/name entries in slot order, and a zero terminator after each
 #     DLL's run of ILT slots and after each run in the IAT. The third is the drawing half:
 #     `gdi32.dll` with the nineteen calls the window host makes (`12 § 8.67`).
 function Raw([byte[]]$img, [int]$rva) {
@@ -297,19 +297,24 @@ $impDirRva = [BitConverter]::ToInt32($impImg, $impPe + 24 + 120)
 $impDirSize = [BitConverter]::ToInt32($impImg, $impPe + 24 + 124)
 $impDesc = Raw $impImg $impDirRva
 $impTerm = $true
-for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 60 + $k] -ne 0) { $impTerm = $false } }
-Say (($impDirSize -eq 80) -and $impTerm) ("import table: three descriptors and a 20-byte terminator, $impDirSize B")
+for ($k = 0; $k -lt 20; $k++) { if ($impImg[$impDesc + 80 + $k] -ne 0) { $impTerm = $false } }
+Say (($impDirSize -eq 100) -and $impTerm) ("import table: four descriptors and a 20-byte terminator, $impDirSize B")
 
-$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll')
+$dllWant = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'ucrtbase.dll')
 $slotWant = @('GetStdHandle', 'WriteFile', 'ExitProcess', 'VirtualAlloc', 'ReadFile', 'CreateFileA',
-              'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'GetSystemMetrics',
+              'CloseHandle', 'GetCommandLineA', 'GetTickCount64', 'GetActiveProcessorCount', 'CreateDirectoryA',
+              'GetSystemMetrics', 'GetDC', 'ReleaseDC', 'SetProcessDPIAware', 'RegisterClassExW',
+              'CreateWindowExW', 'DefWindowProcW', 'ShowWindow', 'UpdateWindow', 'PeekMessageW',
+              'TranslateMessage', 'DispatchMessageW', 'PostQuitMessage', 'DestroyWindow', 'BeginPaint',
+              'EndPaint', 'GetClientRect', 'AdjustWindowRect', 'LoadCursorW', 'SetForegroundWindow',
+              'SetWindowTextW', 'MessageBoxW',
               'CreateCompatibleDC', 'CreateDIBSection', 'SelectObject', 'DeleteObject', 'DeleteDC',
               'CreateSolidBrush', 'CreatePen', 'GetStockObject', 'SetTextColor', 'SetBkMode', 'TextOutW',
               'GetTextExtentPoint32W', 'CreateFontW', 'BitBlt', 'Ellipse', 'RoundRect', 'MoveToEx', 'LineTo',
-              'SetTextAlign')
+              'SetTextAlign', 'sin', 'cos')
 $dllOk = $true; $rowOk = $true; $hintOk = $true
 $slot = 0
-for ($d = 0; $d -lt 3; $d++) {
+for ($d = 0; $d -lt 4; $d++) {
     $do = $impDesc + $d * 20
     $iltRva = [BitConverter]::ToInt32($impImg, $do)
     $dllRva = [BitConverter]::ToInt32($impImg, $do + 12)
@@ -330,7 +335,7 @@ for ($d = 0; $d -lt 3; $d++) {
     }
 }
 Say ($dllOk) 'each descriptor names its own DLL: kernel32.dll, user32.dll and gdi32.dll'
-Say (($rowOk -and $slot -eq 30)) 'thirty hint/name entries in slot order, each ILT slot mirrored in the IAT'
+Say (($rowOk -and $slot -eq 54)) 'fifty-four hint/name entries in slot order, each ILT slot mirrored in the IAT'
 Say ($hintOk) 'every entry begins with the ordinal 0 and ends with a NUL'
 
 # 4b. A unit, not a file. `karatn dep.krt … root.krt out.exe` compiles every file as one
@@ -522,38 +527,36 @@ $said = (Get-Content (Join-Path $work 'bad2.err') -Raw).Trim()
 $empty = (Get-Item (Join-Path $work 'bad2.exe')).Length -eq 0
 Say ($said -like 'karatn: cannot parse*' -and $empty -and $p.ExitCode -eq 65) ("stage 1 refused it too, wrote no image, exit 65: `"$said`"")
 
-#    Refusals by name, not by byte offset — three of them, because `ui` now has two value types
-#    this compiler lowers (with their constants, `12 § 8.64`) and a window it does not
-#    (`12 § 8.63`). `examples/gui-demo` is the crate that
-#    reaches for the window, and it imports `App` first, which is the name the sentence carries. The
-#    parser used to answer `cannot parse near byte 478 (check 92)` — the byte offset of the first
-#    `const` a typed constructor hides behind — which names nothing a reader can act on.
-$uiSrc = Join-Path $root 'examples\gui-demo\src\main.krt'
-$uiExe = Join-Path $work 'ui.exe'
-$p = Start-Process $stage0 -ArgumentList ('"' + $uiSrc + '"'), ('"' + $uiExe + '"') -RedirectStandardOutput (Join-Path $work 'ui.out') -RedirectStandardError (Join-Path $work 'ui.err') -PassThru -NoNewWindow
-if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'gui-demo: stage 0 did not finish in 30 s' }
-$said = (Get-Content (Join-Path $work 'ui.err') -Raw).Trim()
-$empty = (-not (Test-Path $uiExe)) -or ((Get-Item $uiExe).Length -eq 0)
-Say ($p.ExitCode -eq 65 -and $empty -and $said.Contains('ui::App') -and $said.Contains('not in this compiler')) ("stage 0 refused gui-demo by the name it is missing, wrote no image, exit 65: `"$said`"")
-
-#    The other shapes of the same import, each refused by its own name: the whole module and the
-#    glob. The associated constant `impl Color` declares used to be the third — it is a *value*
-#    since `12 § 8.64`, so the check below compiles it and runs it instead, and the name it
-#    prints is the name that used to be refused.
-$uiRules = @(
-    @{ n = 'ui-bare';  src = 'use ui;' + "`n" + 'fn main() { println!("1"); }';                                  want = 'imports the whole window module' },
-    @{ n = 'ui-glob';  src = 'use ui::*;' + "`n" + 'fn main() { println!("1"); }';                                want = 'ui::*' }
+#    `ui` is no longer a refusal. There were three: `ui::App` was the name the sentence carried for
+#    a crate that draws (`12 § 8.63`), `use ui;` imported "the whole window module", and `use ui::*`
+#    the glob (`12 § 8.25`). Layers 2-5 (`12 § 8.68`) lower the value types, the frame buffer, the
+#    canvas methods, the closure and the window procedure, so the shapes that needed a refusal
+#    compile and run now — and the check is that they do, because a compiler that still refused
+#    them would be refusing `examples/gui-demo`, which section 20 compiles and renders.
+$uiShapes = @(
+    @{ n = 'ui-bare'; src = 'use ui;' + "`n" + 'fn main() { println!("1"); }' },
+    @{ n = 'ui-glob'; src = 'use ui::*;' + "`n" + 'fn main() { println!("1"); }' }
 )
-foreach ($r in $uiRules) {
+foreach ($r in $uiShapes) {
     $sp = Join-Path $work "$($r.n).krt"
     [IO.File]::WriteAllText($sp, $r.src, (New-Object Text.UTF8Encoding($false)))
     $spExe = Join-Path $work "$($r.n).exe"
     if (Test-Path $spExe) { Remove-Item $spExe }
     $p = Start-Process $stage0 -ArgumentList ('"' + $sp + '"'), ('"' + $spExe + '"') -RedirectStandardOutput (Join-Path $work "$($r.n).out") -RedirectStandardError (Join-Path $work "$($r.n).err") -PassThru -NoNewWindow
     if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "$($r.n): stage 0 did not finish in 30 s" }
-    $said = (Get-Content (Join-Path $work "$($r.n).err") -Raw).Trim()
-    $empty = (-not (Test-Path $spExe)) -or ((Get-Item $spExe).Length -eq 0)
-    Say ($p.ExitCode -eq 65 -and $empty -and $said.Contains($r.want) -and $said.Contains('not in this compiler')) ("$($r.n):" + ' refused by name, wrote no image, exit 65: `"' + $said + '`"')
+    $err = Get-Content (Join-Path $work "$($r.n).err") -Raw -ErrorAction SilentlyContinue
+    if ($null -eq $err) { $err = '' }
+    $made = (Test-Path $spExe) -and ((Get-Item $spExe).Length -gt 0)
+    $ran = ''; $code = -1
+    if ($made) {
+        $q = Start-Process $spExe -RedirectStandardOutput (Join-Path $work "$($r.n).run.out") -RedirectStandardError (Join-Path $work "$($r.n).run.err") -PassThru -NoNewWindow
+        if (-not $q.WaitForExit(30000)) { $q.Kill(); throw "$($r.n).exe did not finish in 30 s" }
+        $ran = (Get-Content (Join-Path $work "$($r.n).run.out") -Raw -ErrorAction SilentlyContinue)
+        if ($null -eq $ran) { $ran = '' }
+        $ran = $ran.Trim()
+        $code = $q.ExitCode
+    }
+    Say ($p.ExitCode -eq 0 -and $made -and $code -eq 0 -and $ran -eq '1' -and $err.Trim() -eq '') ("$($r.n):" + ' imported, compiled, ran and printed "' + $ran + '", nothing on stderr')
 }
 #    The name that used to be refused, now compiled by both stages and run: a constant of a
 #    runtime type is a value like any other (`12 § 8.64`).
@@ -1149,6 +1152,41 @@ $gotAccel = & $maskDev (Join-Path $work 'accel-s0.out')
 Say ($cAccelI -eq 0 -and $cAccel0 -eq 0 -and $gotAccel -eq $wantAccel) `
     ("examples/accel compiled with no C agrees with the evaluator on one answer from three engines (v0.67)")
 
+# 20. `examples/gui-demo` — a window drawn by an image. This is the crate the whole `ui` layer
+#     exists for, and until v0.88 the only engine that could draw it was the evaluator: the
+#     `c` backend refuses `ui` by name (`12 § 8.8`). Two things are checked. Offscreen first, because
+#     a PNG is a file and a file can be compared: `--shot` frames from the image and from
+#     `karat run` must be the same bytes, and the encoder was already checked from the outside
+#     (`12 § 8.54`). Then the window, which is not compared but *run*: `RegisterClassExW`,
+#     `CreateWindowExW`, a window procedure written in Karat whose address went into the class
+#     through an immediate, and a `BitBlt` from the image's own DIB every frame (`12 § 8.68`).
+#     The window needs a desktop, so it is the one check this gate skips when there is none.
+$guiSrc = Join-Path $root 'examples\gui-demo\src\main.krt'
+$guiExe = @()
+foreach ($pair in @(@($stage0, 's0'), @($s1, 's1'), @($s2, 's2'))) {
+    $guiExe += (Compile $pair[0] $guiSrc ('gui.' + $pair[1]))
+}
+Say ((SameBytes $guiExe[0] $guiExe[1]) -and (SameBytes $guiExe[0] $guiExe[2])) ("gui-demo: stage0 == stage1 == stage2 (" + (Get-Item $guiExe[0]).Length + ' B)')
+$fa = Join-Path $work 'gui-a'
+$fb = Join-Path $work 'gui-b'
+$ei = Join-Path $work 'gui-i.err'
+$cGuiI = RunSay $karat @('run', (Join-Path $root 'examples\gui-demo'), '--shot', $fb, '--frames', '8', '--every', '1') $ei 'gui-i'
+$cGuiA = RunSay $guiExe[0] @('--shot', $fa, '--frames', '8', '--every', '1') (Join-Path $work 'gui-a.err') 'gui-a'
+$frames = 0
+for ($f = 0; $f -lt 8; $f++) {
+    $nm = 'frame_' + ([string]$f).PadLeft(4, '0') + '.png'
+    $x = Join-Path $fa $nm
+    $y = Join-Path $fb $nm
+    if ((Test-Path $x) -and (Test-Path $y) -and (SameBytes $x $y)) { $frames += 1 }
+}
+Say ($cGuiI -eq 0 -and $cGuiA -eq 0 -and $frames -eq 8) ("gui-demo --shot: 8 frames, image == karat run, byte for byte (" + (Get-Item (Join-Path $fa 'frame_0000.png')).Length + ' B each)')
+if ($env:SESSIONNAME) {
+    $gw = Join-Path $work 'gui-win.err'
+    $cGuiW = RunSay $guiExe[0] @('--frames', '2') $gw 'gui-win'
+    Say ($cGuiW -eq 0 -and (Get-Item $gw).Length -eq 0) 'gui-demo without --shot: a window, two frames, a closed message loop, exit 0'
+} else {
+    Say $true 'gui-demo without --shot: skipped (no desktop session)'
+}
 Remove-Item -Recurse -Force $work
 if ($bad -ne 0) { Write-Host "$bad of $total check(s) failed"; exit 1 }
 Write-Host "karatn: $total/$total"

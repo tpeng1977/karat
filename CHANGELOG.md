@@ -1,3 +1,69 @@
+## v0.88 — an image that draws, and a window it opens itself
+
+`§ 8.67` grew the import table to three DLLs and said nothing called a `gdi32` slot yet. This
+version calls them: `bootstrap/karatn` compiles `examples/gui-demo` — the crate that draws — into a
+**69,120 B** PE32+ with no C anywhere, and the image it writes renders the same 780×500 frames the
+evaluator renders, byte for byte, and opens a window of its own when there is no `--shot`.
+
+The shape of the answer is one sentence: **the prelude is Karat source, and `karatn` compiles it like
+any other crate in the unit.** `ui_prelude()` returns 777 lines of Karat — the `BITMAPINFOHEADER`,
+`__surface` on `CreateDIBSection`, `impl Canvas` with the host's method table in the host's order,
+one `__txt` through `CreateFontW`/`TextOutW`, the stored-deflate PNG writer, `__wndproc` and
+`__window` — prepended to the crate being compiled, so a `Canvas` method is compiled by the same
+path as the crate's own methods and a `fill_rect` in the prelude is checked like a `fill_rect` in a
+program. Everything the `ui` layer needs that is not a new instruction is a function in that block.
+Four things were missing, and each is a fixup, a builtin or an instruction:
+
+- `FIX_GCON` and a global word area: a crate-level struct constant used to be built into a *local*
+  slot of `main`'s frame, which no other function can name — `canvas.round_rect(r, 10, PANEL)`
+  stopped at byte 18,052 with `check 21`. `.rdata` ends with `GCON_WORDS = 512` words and the
+  constant is a global; `sconst_crate` compares the name byte by byte, because the first version
+  compared offsets and answered `-1` for every name.
+- `FIX_ABSL` and `__caddr(name)`: a window procedure needs the *address* of Karat code in an
+  `imm64` — image base + `.text` RVA + the label's offset — so a name, not an expression, is
+  resolved by `fn_find` and emitted with `mov rax, imm64` plus that fixup.
+- `__pokeq(p, i, v)`: `__poke` writes a dword, and `WNDCLASSEXW.lpfnWndProc` is eight bytes wide.
+  The first bridge stored the low half of `__wndproc`'s address, `CreateWindowExW` sent
+  `WM_NCCREATE` to `0x0000xxxx`, and the process died with `0xC000041D`,
+  `STATUS_FATAL_USER_CALLBACK_EXCEPTION` — inside the API, before it returned, with no window and
+  nothing printed. `__pokeq` is the same store with `REX.W`.
+- `sin`/`cos` imported from `ucrtbase.dll`: `is_f64_at` did not list them, so `sin(0.5) * 26.0`
+  printed `9223372036854775.808` and the waveform in the demo was a flat line. Slots 52 and 53 are
+  the Win64 `ucrtbase` routines Rust's `f64::sin` calls; x87's `fsin` is not correctly rounded.
+
+`ui_rewrite` turns `app.on_draw(|canvas: &mut Canvas| { … })` into `fn __draw0(canvas: Canvas) { … }`
+appended to the end of the source — *the end*, because a body that builds a `Rect` before `struct
+Rect` is declared is `check 21`. Its scan skips line comments, nested block comments and string
+bodies now: the compiler's own source contains the literal `.on_draw(`, so the first version cut a
+hole in itself and the self-compile stopped at byte 521,230 with `check 20` — a bug that made the
+fixpoint hang rather than fail. A window is `RegisterClassExW` with `__caddr(__wndproc)`, twelve
+`CreateWindowExW` arguments, an `AdjustWindowRect` `RECT` read as four `i32`, and a `PeekMessage`
+loop that draws, `BitBlt`s and spins 14 ms on `GetTickCount64`, because `Sleep` is not in the table.
+
+The gate also found a pre-existing quadratic. `krt_byte_at` called `strlen(s)` on every read, and a
+lexer reads one byte at three or four places per character, so the C route compiling `karatn`'s own
+500 KB source was 10^12 byte comparisons: it never finished, in v0.87 either. One cached
+`(pointer, length)` pair — a `str` is immutable here and the arena never frees, so the answer is true
+for every string — took that compile from *over five minutes, no image* to **48.3 s, 969,728 bytes**,
+and those bytes are the image `karatn` itself writes: the C route and the direct backend produce one
+compiler byte for byte through three paths.
+
+Measured, all fourteen gates green: stage 0 **756,224 B** (308 fn, 724,382 B of x86-64, 711
+strings), the fixpoint **969,728 B** identical from the pipe, from an argument, from the compiler's
+own write and from the C route (**779,950 B** of exe); `gui.exe` **69,120 B**, eight frames of
+**1,170,653 B** identical to `karat run --shot`'s, and a window that opens, runs its loop and exits 0
+with an empty stderr. `check` 20 crates / 22 files / 638 fn / 383 goals; `run` 6/6; `agree` 19 checks
+/ 0 failures; `diff` 68 files / 158,934 tokens; `shape` 1,102 items / 1 skipped form; `census` 707 fn
+/ 15,062 statements; `selfhost` 158,912 B of C, FNV `1DC04031E6BEE7B9`, 4/4; `karatn` **168/168**
+with the import section reading 54 slots across four DLLs; `native` 26/26 (328,704 B); `proofs` 11
+crates / 113 comparisons / 0; `bench` inside every ceiling; `subset` 9/9 and 3 refused; `gui` 21/21;
+`ladder` 7/7 — 421,699 B `karatc` → **494,201 B** of C for `karatn` → one `cc -O2` → 522,805 B → a
+969,728 B image → the same 969,728 B from the compiler that image is → `karatc` as machine code at
+339,456 B → the same 494,201 B of C out of it.
+
+`docs/00 § Open` closes: the last item was the no-C `ui` backend, its five layers are landed and
+named in `§ 8.68`, and the table above is what it measures.
+
 ## v0.87 — the import table names every DLL the window needs
 
 `§ 8.61` made the import table a table, and `docs/00 § Open` layer 1 asked for "more than one DLL
