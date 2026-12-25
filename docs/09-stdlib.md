@@ -161,6 +161,14 @@ path (`/health` 200, `/echo` 201, else 404), a response built as text and sent i
 `http-cli.krt` printing the status it parsed off the wire (`12 § 8.75`). The four builtins above
 are still the shape `net` should have in *both* engines; what exists today is the compiled half of
 the capability and the protocol half in the interpreter, and neither is described as the other.
+Since v1.01 the compiled half also frames a request *past* its headers: `keep-srv.krt` reads
+`Content-Length` body bytes before it looks at the next request, keeps a cursor so two requests
+handed over in one 85-byte write are two requests, and serves one connection until a request says
+`close` (`12 § 8.80`), with `keep-cli.krt` reading four answers on one socket and a fifth on a
+fresh one. That is what makes the missing four builtins the whole of the gap: the protocol half and
+the framing half now both exist, and `vendor/net` needs `tcp_listen`, `tcp_accept`, `tcp_read` and
+`tcp_write` in the interpreter and the C backend before its `Conn` bodies can be written by a
+program rather than by the host.
 
 A thread is the same shape one rung up: `__th0(start, param)` is `CreateThread` and `__th1(h)` is
 `WaitForSingleObject`, both emitted rather than called through a library, with `__caddr(f)` as the

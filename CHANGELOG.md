@@ -1,3 +1,53 @@
+## v1.01 — one connection, four requests
+
+Rung D's other promised half: a connection that carries more than one request, and a body that is
+read after the headers. `http-srv.krt` had neither, and both are one defect — it framed a request at
+the blank line, so it could not have read a body even if it had wanted to, and it closed the socket
+after one answer because a connection had no end other than yours. `keep-srv.krt` frames a request
+as *headers plus the `Content-Length` bytes they declare* and a connection as *requests until one
+of them says `close`*, and `keep-cli.krt` measures both.
+
+The mechanism is a cursor, not a bigger buffer. `serve(c, buf, idx)` holds `pos` (the first byte of
+the request being parsed) and `n` (the buffer's end) as locals, and every read lands at `buf + n`, so
+nothing is moved and a second request that arrived in the same read is already waiting at `pos`.
+`header_end_at(buf, start, n)` turns `§ 8.75`'s `header_end(buf, n)` into a question about a range,
+which is the whole difference between one request and many; `clen_at` reads a `Content-Length`
+**only** when it begins a line, so a path containing those bytes is not a length; `has_close` tests
+for the five bytes `close` in the headers rather than parsing a header, and the fixture is its only
+caller. A body is read before the next request is looked at (`n >= he + clen`), `pos = he + clen` starts
+the next frame where this one ended, and two flags — `stop` for "peer gone or buffer full", `full`
+for "body in hand" — stand in for the `break` the language does not have. The number of requests a
+connection carried is the server's own count (`end <idx> <k>`), not the loop's.
+
+Pipelining falls out of the cursor rather than being special-cased: the client hands the third and
+fourth requests over in **one** 85-byte `send`, and the server answers both, with the cursor at 128
+(`97 + 31`) after the first and 182 (`128 + 54`) after the second — so no byte was read twice and
+none was skipped. The other numbers are the wire's: the GET is 37 bytes and its answer 91 (17 status
+line + 26 `Content-Type` + 19 `Content-Length: 3` + 24 `Connection: keep-alive` + 2 + `ok\n`); the
+POST is 60 bytes and its body sums to **532**, the five bytes of `hello` added up by the server, which
+is a number only a server that read the body can print, and its answer is `len=5\n`, six bytes; the
+fourth request asked for `close`, so its answer is 101 rather than 91 (a 24-byte status line, 20 of
+`Content-Length: 10`, 19 of `Connection: close`, 2 and ten bytes of body). A second accept prints
+`req 1 1 … 56`, which is the per-connection cursor and not a per-process one.
+
+The client frames answers by the same rule and prints what it read, so `resp 0 2 200 6 94` is six
+bytes of `Content-Length` and 94 bytes read, and `conn 0 4 37 60 85 182` is three writes totalling
+182 bytes. A response that never arrived prints `conn <idx> -1 …` instead of framing at a stale
+cursor.
+
+Two things this does not claim. A request split across two `recv` calls is the sender's stack's
+choice, not the fixture's, so nothing counts reads — what is asserted is the consequence, the echo's
+byte sum and the following request's framing. And `Content-Length` is the only body rule: chunked
+framing, trailers and a body whose length is "until close" are not implemented.
+
+Measured: `keep-srv.exe` 73,728 B, `keep-cli.exe` 70,144 B, and the import table is **unchanged**
+(66 slots, 140 B of descriptors, six descriptors) because every call these fixtures use was already
+there; stage 0 796,672 B, fixpoint 1,024,512 B, the `c` route 812,107 B; `bootstrap/karatn.ps1`
+**190/190**.
+
+Still open on rung D: `vendor/net`'s `Conn` bodies, which need `tcp_listen`, `tcp_accept`, `tcp_read`
+and `tcp_write` in `interp.rs` **and** `cgen.rs` before the crate is a library rather than a
+declaration (`docs/09 § 10`).
 ## v1.00 — `par_run` gets the machine's cores
 
 Rung E's second half, and the one the word "parallel" was waiting on. Every image `karatn` wrote

@@ -1367,6 +1367,48 @@ $hWant = @(  # what the server must print, one connection per line
 ) -join "`n"
 $hWantCli = @('cli 0 0 200 86', 'cli 0 0 201 95', 'cli 0 0 404 101')
 Say ((-not $hkilled) -and ($hSrvTxt -eq $hWant) -and (($hCli -join "`n") -eq ($hWantCli -join "`n"))) ("http-srv -> http-cli on loopback: three paths served in one accept loop, server '" + ($hSrvTxt -replace "`n", '; ') + "', clients '" + ($hCli -join '; ') + "'")
+#    And one connection is not one request (`12 § 8.80`). `keep-srv.krt` frames a request past
+#    its headers: it reads `Content-Length` body bytes before it looks at the next request, keeps a
+#    cursor so two requests handed over in one write are two requests, serves until the request
+#    asks for `Connection: close`, and resets its cursor when a new connection is accepted.
+#    `keep-cli.krt` sends four requests on one socket — the third and fourth in a single 85-byte
+#    write — and then a fifth on a fresh socket, reading every answer through the same rule. Two
+#    numbers can only come from a real body read: the echo's body sums to 532, which is the five
+#    bytes of `hello`, and its answer carries `Content-Length: 6`, which is `len=5` plus a newline.
+$keepSrv = Compile $s2 (Join-Path $crate 'examples\keep-srv.krt') 'keep-srv.exe'
+$keepCli = Compile $s2 (Join-Path $crate 'examples\keep-cli.krt') 'keep-cli.exe'
+$keepOut = Join-Path $work 'keep-srv.out'
+$kp = Start-Process $keepSrv -RedirectStandardOutput $keepOut -PassThru -WindowStyle Hidden
+Start-Sleep -Milliseconds 900
+$kCli = ((((& $keepCli 2>&1 | Out-String) + '').Trim()) -replace "`r`n", "`n")
+$kdead = (Get-Date).AddSeconds(15)
+while (-not $kp.HasExited -and (Get-Date) -lt $kdead) { Start-Sleep -Milliseconds 50 }
+$kkilled = -not $kp.HasExited
+if ($kkilled) { $kp.Kill() }
+$kSrvTxt = ''
+if (Test-Path $keepOut) { $kSrvTxt = (((Get-Content $keepOut -Raw) + '') -replace "`r`n", "`n").Trim() }
+$kWant = @(  # one accept, four requests, then a second connection with its own cursor
+    'serve 0 0 0'
+    'req 0 1 200 3 0 91 37'
+    'req 0 2 200 6 532 94 97'
+    'req 0 3 200 3 0 91 128'
+    'req 0 4 404 10 0 101 182'
+    'end 0 4 0'
+    'req 1 1 200 3 0 86 56'
+    'end 1 1 0'
+    'done 0'
+) -join "`n"
+$kWantCli = @(
+    'resp 0 1 200 3 91'
+    'resp 0 2 200 6 94'
+    'resp 0 3 200 3 91'
+    'resp 0 4 404 10 101'
+    'conn 0 4 37 60 85 182'
+    'resp 1 1 200 3 86'
+    'conn 1 1 56 0 0 56'
+    'done 0 0 0'
+) -join "`n"
+Say ((-not $kkilled) -and ($kSrvTxt -eq $kWant) -and ($kCli -eq $kWantCli)) ('keep-alive: one accept carried four requests (the third and fourth in a single 85-byte write, the echo body summing to 532), a second connection started at its own cursor — server ' + ($kSrvTxt -replace "`n", '; ') + ' | client ' + ($kCli -replace "`n", '; '))
 #    Defender, a scanner and a just-ended process can each hold one of the files in `$work` for a
 #    moment; a gate that turns green and then throws on `Remove-Item` is a gate that fails for a
 #    reason that is not a claim.

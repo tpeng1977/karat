@@ -3145,3 +3145,62 @@ had measured and a gate that had been silently unable to finish.
   and the same splice rewrote 837 lines that nobody touched, which the diff stat showed before the
   commit and `git checkout` undid. The fix is the rule: a file whose endings are mixed is appended
   to as text, never rewritten line by line. `kept`.
+## Pass 125 — v1.01, one connection carries four requests
+
+- **R125-01 — "one request per connection" and "no body" were one defect.** `§ 8.75` framed a
+  request at the blank line, which is exactly why it could not read a body: without a length a
+  request has no end except the socket's, so keep-alive is not a feature that was skipped but a
+  thing the framing made impossible. The fix is one change, not two — `Content-Length` gives the
+  frame its end, and a frame that ends is a frame that can be followed by another. `kept`.
+- **R125-02 — a header that does not begin a line is not a header.** `clen_at` accepts a
+  `Content-Length` only at `i == start` or after a `\n`; scanning the whole header block would let
+  a request line whose path contains those bytes decide the body's length, and the failure would
+  look like a hang rather than a wrong number. The check costs one compare and is the difference
+  between a frame and a search. `kept`.
+- **R125-03 — `has_close` is a token test, and the document says so.** Parsing `Connection:` into
+  its comma-separated tokens is the general answer, and the general answer buys nothing here while
+  it costs a parser and its own fixtures. The five bytes `close` inside the headers cannot occur in
+  `keep-alive`, and a path called `/close` would close the connection early — a false positive the
+  code can afford and the note states, so that a later version inherits a limitation rather than a
+  surprise. `kept`.
+- **R125-04 — the language has no `break`, so a nested loop has to say what it did.** Each read
+  loop exits by setting a flag, and the code below it asks that flag before answering: `stop` for
+  "peer gone or buffer full", `full` for "the body is in hand". The first draft set `stop` inside
+  the header loop and answered anyway, which would have sent a response to a body that had not
+  arrived and framed the next request at a cursor inside it. Every response sits under
+  `if stop == 0`. `kept`.
+- **R125-05 — a cursor that is about to move is not the cursor to ask about.** The draft read the
+  `close` bit twice: once before `pos = need` and again as `has_close(buf, pos - clen, he)` after
+  it, undoing the move arithmetically. That works until the body's length is what the headers just
+  said it was — and then it is `pos - clen` against a `he` from the *next* frame. The flag is now
+  saved once as `last` and both the header choice and the loop exit use it. `kept`.
+- **R125-06 — a printed zero that means nothing is the same defect as a guessed number.** The
+  client's first draft printed a `big` variable that held `len(q34)` on one path and `len(q2)` on
+  the other, and a `let s2 = 0` standing in for a write that path never makes. Both are gone: the
+  `conn` line prints the three writes and their sum, and a request that is not sent prints nothing
+  rather than a zero. `R124-05` said this about prose; a gate that compares numbers makes it
+  stricter, because a placeholder number passes. `kept`.
+- **R125-07 — the gate asserts the framing, and refuses to assert the segmentation.** The check is
+  an exact match on nine server lines and eight client lines, and the two numbers that make it a
+  test rather than a transcript are the cursor at `182` (the fourth request found already in the
+  buffer) and the body sum at `532` (the five bytes of `hello`, added up by the server). What it
+  does not count is `recv` calls: whether a request arrives in one segment or three is the
+  sender's stack's decision, so a check on reads would be green on a fast machine and red on a
+  loaded one. `kept`.
+- **R125-08 — a here-string does not end with a newline, so splicing it joins two lines.** The
+  block that added the gate section was built in a here-string and inserted immediately before
+  the cleanup comment; PowerShell strips the newline before the closing `'@`, so the last line of
+  the new section and the first line of the old one became one line — syntactically valid,
+  because the old line was a `#` comment, and therefore silent. Found by reading the seam after
+  the edit (`Select-String` printed both fragments on one line number). The rule: a splice adds
+  its separator explicitly and reads the seam afterwards. This entry itself was first appended
+  with the same mistake and put R125-08 into the middle of R125-07's paragraph, which is how
+  the rule got a second proof inside one hour. `kept`.
+- **R125-09 — a native program's stdout arrives with CRLF, so an exact match can print the same
+  text and fail.** The keep-alive check failed its first gate run with the server's lines exact
+  and the client's lines exact to the eye: `Out-String` handed back `\r\n`, the expectation was
+  `-join "`n"`, and `-eq` said no. The blocks above never showed it because they compare a *line
+  array*, each element trimmed, instead of the whole text. The fix normalises the client text
+  where it is captured, and the message now prints both halves — a check that says `FAIL` and
+  shows only the half that passed costs another twelve-minute run to diagnose. `kept`.
+

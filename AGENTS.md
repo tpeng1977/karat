@@ -2107,3 +2107,19 @@ Measured: `bootstrap/karatn.ps1` **189/189**; `thread.exe` 60,416 B, `thread2.ex
 60,416 B; stage 0 796,672 B (324 functions), fixpoint 1,024,512 B from 14,764 lines; the `c` route
 812,107 B.
 
+v1.01 — one connection carries more than one request, and a body is read past the headers. `keep-srv.krt`
+frames a request as its headers plus the `Content-Length` bytes they declare, holds `pos` and `n` as a
+cursor so nothing is ever moved, reads the body before it looks at the next request, serves a connection
+until a request says `close`, and gives every accept its own cursor; `keep-cli.krt` sends four requests on
+one socket — the third and fourth in one 85-byte `send` — then a fifth on a fresh one. The proof is in the
+numbers rather than a count of reads: the cursor at 182 is 37 + 60 + 31 + 54, so the pipelined pair
+framed without a byte read twice or skipped, and the echo's body sums to 532, which is `hello` added up by
+the server. Two flags stand in for the `break` the language does not have; `has_close` is a token test and
+the doc says so; `Content-Length` is the only body rule (no chunked framing, no trailers, no "until close").
+
+Measured: `bootstrap/karatn.ps1` **190/190**; `keep-srv.exe` 73,728 B, `keep-cli.exe` 70,144 B; the import
+table unchanged (66 slots, 140 B of descriptors, six descriptors) because every call these fixtures use was
+already there; stage 0 796,672 B (324 functions), fixpoint 1,024,512 B from 14,764 lines; the `c` route
+812,107 B. Rung D's last open item is `vendor/net`'s `Conn` bodies, which need `tcp_listen`, `tcp_accept`,
+`tcp_read` and `tcp_write` in `interp.rs` **and** `cgen.rs` (`docs/09 § 10`).
+

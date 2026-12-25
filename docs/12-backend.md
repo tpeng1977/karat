@@ -4506,6 +4506,97 @@ Still missing: `gpu_run` in an image is the serial loop and stays one until an i
 `OpenCL.dll` (the runner above is the shape a device path would replace), the arena still never
 returns a block, and the standard library still has no `thread::spawn` — no scheduler, no channel,
 no join that hands a value back (`docs/09`).
+### 8.80 One connection, four requests: a request ends past its headers
+
+`§ 8.75`'s server was one request per connection, framed at the blank line. Both halves of that
+are the same defect: a request's length is its headers plus the body those headers declare, and
+a connection's length is until one side says `close`. `keep-srv.krt` is the same socket with
+both fixed, and `keep-cli.krt` is the client that measures it.
+
+Framing is a cursor, not a buffer. `serve(c, buf, idx)` keeps `pos` (the first byte of the
+request being parsed) and `n` (the buffer's end) as locals, and every read lands at `buf + n` —
+nothing is ever moved, so a second request that arrived in the same read is already waiting at
+`pos`. The three questions the loop asks are each a function:
+
+- `header_end_at(buf, start, n)` — the first `\r\n\r\n` at or after `start`, -1 when the buffer
+  does not hold it yet. The cursor turns `§ 8.75`'s `header_end(buf, n)`, which began at 0, into
+  a question about a range, and that is the whole difference between one request and many.
+- `clen_at(buf, start, he)` — the `Content-Length` that begins a line inside the headers, 0 when
+  there is none. A header that does not begin a line is not a header, which is the check that
+  keeps a path containing that word from being read as a length.
+- `has_close(buf, start, he)` — the five bytes `close` anywhere in the headers. A token test,
+  not a header parse, and the fixture is its only caller; `Connection: keep-alive` does not
+  contain those bytes.
+
+A request is answered only once `n >= he + clen`, so the body is read — possibly over several
+`recv` calls — *before* the next request is looked at, and `pos = he + clen` is what makes the
+next request start where the body ended. Two flags replace the `break` the language does not
+have: `stop` for "the peer went away or the buffer is full" and `full` for "the body is in hand".
+A connection ends when `has_close` answered true, and `main` prints `end <idx> <k>` so the
+connection's length is the server's own count and not the loop's.
+
+One 4096-byte buffer, two accepts, and every number below was read off the wire:
+
+```
+serve 0 0 0
+req 0 1 200 3 0 91 37
+req 0 2 200 6 532 94 97
+req 0 3 200 3 0 91 128
+req 0 4 404 10 0 101 182
+end 0 4 0
+req 1 1 200 3 0 86 56
+end 1 1 0
+done 0
+```
+
+`req <conn> <k> <status> <body length> <body byte sum> <send> <cursor>`. Four requests on one
+accept. The GET is 37 bytes and its answer 91 — 17 of status line, 26 of `Content-Type`, 19 of
+`Content-Length: 3`, 24 of `Connection: keep-alive`, 2 of blank line and 3 bytes of `ok\n`. The
+POST is 60 bytes and its body sums to **532**, the five bytes of `hello` added up by the server,
+so that number can only be printed by a server that read them; its answer is `len=5\n`, six
+bytes. The third and fourth requests arrived in **one** 85-byte write and the cursor proves the
+framing: `128` is `97 + 31` (the third request) and `182` is `128 + 54` (the fourth), so no byte
+was read twice and none was skipped. The fourth asked for `close`, so its answer carries
+`Connection: close` and its 101 is the arithmetic of a longer status line and a longer body — 24
+bytes of `HTTP/1.1 404 Not Found`, 26 of `Content-Type`, 20 of `Content-Length: 10`, 19 of
+`Connection: close`, 2 of blank line and 10 bytes of `not found\n` — where the 200 above was 91.
+The second accept starts at its own cursor — `req 1 1 … 56` — so `n` and `pos` are per
+connection and not per process.
+
+The client frames answers by the same rule and prints what it read:
+
+```
+resp 0 1 200 3 91
+resp 0 2 200 6 94
+resp 0 3 200 3 91
+resp 0 4 404 10 101
+conn 0 4 37 60 85 182
+resp 1 1 200 3 86
+conn 1 1 56 0 0 56
+done 0 0 0
+```
+
+`resp <conn> <k> <status> <Content-Length> <bytes read>`, and `conn <idx> <k> <write 1> <write 2>
+<write 3> <bytes written>`: 37 and 60 for the first two requests, 85 for the pipelined pair in
+one `send`, 56 on the fresh socket. `ensure_hdr` and `ensure_body` answer the buffer's end rather
+than the cursor, the same split the server makes: one value says how much is in hand, the other
+says where the next frame starts. A response that never arrived is counted and printed as
+`conn <idx> -1 …` rather than silently framing at a stale cursor.
+
+Two things this deliberately does not claim. A request split across two `recv` calls is the
+sender's stack's decision, not the fixture's, so nothing counts reads; what is asserted is the
+consequence — the echo's sum, and the following request's framing. And `Content-Length` is the
+only body rule implemented: chunked framing, trailers, and a body whose length is "until close"
+are not here.
+
+Still missing on rung D: `vendor/net`'s `Conn` bodies. The four builtins such a library needs —
+`tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write` — have to exist in the interpreter **and** the
+C backend before `vendor/net` is a library rather than a declaration (`docs/09 § 10`); the
+compiled engine reached the capability by the other door, ten import slots and `__ws`.
+
+Measured: `keep-srv.exe` 73,728 B, `keep-cli.exe` 70,144 B, and the import table is unchanged —
+66 slots, 140 B of descriptors — because every socket call these fixtures use was already in
+the table. Gate 10 **190/190**.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

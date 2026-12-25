@@ -1,0 +1,249 @@
+// `keep-cli.krt` — the other half of `12 § 8.80`: one socket, four requests, and a fifth on a
+// second connection so the server's cursor reset is also measured.
+//
+// The client frames responses the same way the server frames requests — headers, then
+// `Content-Length` bytes — and it keeps a cursor, so two responses arriving in one read are two
+// responses. Requests 3 and 4 are handed over in **one** `send`, which is the case a cursor exists
+// for: the server must answer the third and find the fourth already in its buffer.
+//
+// Nothing here writes a status down: every number printed was read off the wire. The `conn` line
+// carries the writes' return values and the byte count of the one pipelined send (88), so a send
+// that went short is a number the gate sees.
+
+fn find_byte(buf: bytes, from: i64, n: i64, c: i64) -> i64 {
+    let mut i = from;
+    while i < n
+        invariant { from <= i }
+        decreases { n - i }
+    {
+        if byte_at(buf, i) == c {
+            return i;
+        }
+        i += 1;
+    }
+    0 - 1
+}
+
+fn header_end_at(buf: bytes, start: i64, n: i64) -> i64 {
+    let mut i = start;
+    while i + 3 < n
+        invariant { start <= i }
+        decreases { n - i }
+    {
+        if byte_at(buf, i) == 13 {
+            if byte_at(buf, i + 1) == 10 {
+                if byte_at(buf, i + 2) == 13 {
+                    if byte_at(buf, i + 3) == 10 {
+                        return i + 4;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    0 - 1
+}
+
+fn lit_cl(buf: bytes, at: i64) -> bool {
+    if byte_at(buf, at) != 67 { return false; }
+    if byte_at(buf, at + 1) != 111 { return false; }
+    if byte_at(buf, at + 2) != 110 { return false; }
+    if byte_at(buf, at + 3) != 116 { return false; }
+    if byte_at(buf, at + 4) != 101 { return false; }
+    if byte_at(buf, at + 5) != 110 { return false; }
+    if byte_at(buf, at + 6) != 116 { return false; }
+    if byte_at(buf, at + 7) != 45 { return false; }
+    if byte_at(buf, at + 8) != 76 { return false; }
+    if byte_at(buf, at + 9) != 101 { return false; }
+    if byte_at(buf, at + 10) != 110 { return false; }
+    if byte_at(buf, at + 11) != 103 { return false; }
+    if byte_at(buf, at + 12) != 116 { return false; }
+    if byte_at(buf, at + 13) != 104 { return false; }
+    if byte_at(buf, at + 14) != 58 { return false; }
+    true
+}
+
+fn num_at(buf: bytes, from: i64, until: i64) -> i64 {
+    let mut i = from;
+    let mut started = 0;
+    let mut v = 0;
+    while i < until
+        invariant { 0 <= i }
+        decreases { until - i }
+    {
+        let d = byte_at(buf, i);
+        if started == 0 {
+            if d >= 48 {
+                if d <= 57 {
+                    started = 1;
+                    v = d - 48;
+                }
+            }
+        } else {
+            if d >= 48 {
+                if d <= 57 {
+                    v = v * 10 + (d - 48);
+                } else {
+                    return v;
+                }
+            } else {
+                return v;
+            }
+        }
+        i += 1;
+    }
+    v
+}
+
+fn clen_at(buf: bytes, start: i64, he: i64) -> i64 {
+    let mut i = start;
+    while i + 15 <= he
+        invariant { 0 <= i }
+        decreases { he - i }
+    {
+        if i == start {
+            if lit_cl(buf, i) {
+                return num_at(buf, i + 15, he);
+            }
+        } else {
+            if byte_at(buf, i - 1) == 10 {
+                if lit_cl(buf, i) {
+                    return num_at(buf, i + 15, he);
+                }
+            }
+        }
+        i += 1;
+    }
+    0
+}
+
+fn recv_more(c: i64, buf: bytes, n: i64) -> i64 {
+    let r = __ws(6, c, __bptr(buf, n), 4096 - n, 0);
+    if r <= 0 { return 0 - 1; }
+    n + r
+}
+
+// Read until the headers at `pos` are whole, answering the new length or -1.
+fn ensure_hdr(c: i64, buf: bytes, pos: i64, n: i64) -> i64 {
+    let mut have = n;
+    let mut he = header_end_at(buf, pos, have);
+    while he < 0
+        invariant { pos <= have }
+        decreases { 4096 - have }
+    {
+        if have >= 4096 { return 0 - 1; }
+        let got = recv_more(c, buf, have);
+        if got < 0 { return 0 - 1; }
+        have = got;
+        he = header_end_at(buf, pos, have);
+    }
+    have
+}
+
+// Read until `need` bytes from `pos` are in hand, answering the new length or -1.
+fn ensure_body(c: i64, buf: bytes, pos: i64, n: i64, need: i64) -> i64 {
+    let mut have = n;
+    let mut full = 0;
+    while full == 0
+        invariant { pos <= have }
+        decreases { 4096 - have }
+    {
+        if have >= need {
+            full = 1;
+        } else {
+            if have >= 4096 {
+                return 0 - 1;
+            } else {
+                let got = recv_more(c, buf, have);
+                if got < 0 { return 0 - 1; }
+                have = got;
+            }
+        }
+    }
+    have
+}
+
+// The socket for `127.0.0.1:47810`, or -1 when `connect` failed.
+fn dial() -> i64 {
+    let s = __ws(1, 2, 1, 6, 0);
+    let sa = zeros(16);
+    set_byte(sa, 0, 2);
+    set_byte(sa, 2, 186);
+    set_byte(sa, 3, 194);
+    set_byte(sa, 4, 127);
+    set_byte(sa, 7, 1);
+    let con = __ws(2, s, __bptr(sa, 0), 16, 0);
+    if con != 0 { return 0 - 1; }
+    s
+}
+
+// One conversation. `idx == 0` is the four requests on one socket (the third and fourth in one
+// write); `idx == 1` is the one request that asks for `close` on a fresh socket. Answers the
+// socket's `closesocket` value.
+fn talk(buf: bytes, idx: i64, want: i64) -> i64 {
+    let a = dial();
+    if a < 0 {
+        println!("conn {} -1 0 0 0", idx);
+        return 0 - 1;
+    }
+    let q1 = "GET /health HTTP/1.1\r\nHost: karat\r\n\r\n";
+    let q2 = "POST /echo HTTP/1.1\r\nHost: karat\r\nContent-Length: 5\r\n\r\nhello";
+    let q34 = "GET / HTTP/1.1\r\nHost: karat\r\n\r\nGET /nope HTTP/1.1\r\nHost: karat\r\nConnection: close\r\n\r\n";
+    let q5 = "GET /health HTTP/1.1\r\nHost: karat\r\nConnection: close\r\n\r\n";
+    let mut s1 = 0;
+    let mut s2 = 0;
+    let mut s3 = 0;
+    if idx == 0 {
+        s1 = __ws(7, a, __bptr(q1, 0), len(q1), 0);
+        s2 = __ws(7, a, __bptr(q2, 0), len(q2), 0);
+        s3 = __ws(7, a, __bptr(q34, 0), len(q34), 0);
+    } else {
+        s1 = __ws(7, a, __bptr(q5, 0), len(q5), 0);
+    }
+
+    let mut n = 0;
+    let mut pos = 0;
+    let mut k = 0;
+    let mut stop = 0;
+    while stop == 0
+        invariant { 0 <= n }
+        decreases { 4096 - n }
+    {
+        let mut have = ensure_hdr(a, buf, pos, n);
+        if have < 0 {
+            stop = 1;
+            k = 0 - 1;
+        } else {
+            let he = header_end_at(buf, pos, have);
+            let clen = clen_at(buf, pos, he);
+            let need = he + clen;
+            have = ensure_body(a, buf, pos, have, need);
+            if have < 0 {
+                stop = 1;
+                k = 0 - 1;
+            } else {
+                let code = (byte_at(buf, pos + 9) - 48) * 100
+                    + (byte_at(buf, pos + 10) - 48) * 10
+                    + (byte_at(buf, pos + 11) - 48);
+                k += 1;
+                println!("resp {} {} {} {} {}", idx, k, code, clen, need - pos);
+                pos = need;
+                n = have;
+                if k >= want { stop = 1; }
+            }
+        }
+    }
+    let cl = __ws(8, a, 0, 0, 0);
+    println!("conn {} {} {} {} {} {}", idx, k, s1, s2, s3, s1 + s2 + s3);
+    cl
+}
+
+fn main() {
+    let wsa = zeros(512);
+    let up = __ws(0, 514, __bptr(wsa, 0), 0, 0);         // WSAStartup(0x0202, &wsa)
+    let buf = zeros(4096);
+    let r1 = talk(buf, 0, 4);
+    let r2 = talk(buf, 1, 1);
+    println!("done {} {} {}", up, r1, r2);
+    0
+}
