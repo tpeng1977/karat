@@ -2968,3 +2968,17 @@ had measured and a gate that had been silently unable to finish.
   `socket` and `inet_pton` at the end, `$slot -eq 62` became `64`, and the sentence said
   sixty-four. A table assertion that counts rows but reads the old names would have passed
   while the image carried the wrong exports. `kept`.
+## Pass 118 — v0.94, the socket table's first caller
+
+- **R118-01 — a builtin that takes a slot must refuse a variable, not guess.** The first run of
+  `net.krt` failed at check 61 because the fixture passed the slot through a wrapper `fn
+  ws(call: i64, …)`; the slot is part of the instruction and of the fixup, so it can only be a
+  literal. The refusal was already in the builtin; the fixture was rewritten to call `__ws`
+  directly, and the reason it cannot be a variable is now written in both. `kept`.
+- **R118-02 — arguments are parked in the frame, as a user call parks them.** Loading `rcx`
+  and then evaluating the next argument would have let the second call clobber the first register.
+  The reserved region sits above the shadow space so a nested call's stack arguments cannot
+  overwrite a parked value. `kept`.
+- **R118-03 — the gate's expectation came before the run.** `'net' = "0 1`n"` was written from the
+  fixture's spec — startup status and whether all three steps held — and the first compile of
+  `net.krt` printed exactly that, 59,392 B, three stages agreeing. `kept`.

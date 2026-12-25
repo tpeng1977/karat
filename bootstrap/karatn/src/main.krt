@@ -8430,6 +8430,81 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         x_movq_r(S, C, R_AX, 0);
         return true;
     }
+    // `__ws(call, a, b, c, d)`: one Windows socket call, chosen by slot (`12 § 8.72`, `12 § 8.73`).
+    // `call` is a decimal literal 0..9 and the slot is `54 + call`; the next four are the arguments
+    // Win64 wants in `rcx`, `rdx`, `r8` and `r9`. They are written into a reserved part of the
+    // frame first and loaded at the call, because an argument may itself be a call and every call
+    // clobbers the registers — the same order a user call uses, for the same reason.
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__ws") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        let k0 = skipws(src, S[S_POS]);
+        let mut slotn = 0;
+        let mut k = k0;
+        while byte_at(src, k) >= 48 && byte_at(src, k) <= 57 {
+            slotn = slotn * 10 + (byte_at(src, k) - 48);
+            k += 1;
+        }
+        if k == k0 || slotn > 9 {
+            S[S_ERR] = 61;               // `__ws` needs a literal slot, so the number is known here
+            return false;
+        }
+        S[S_POS] = k;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        tb(S, C, 72);                    // sub rsp, 160 — 32 B of shadow space, four parked values
+        tb(S, C, 129);
+        tb(S, C, 236);
+        t32(S, C, 160);
+        let mut ai = 0;
+        while ai < 4 {
+            if !expr(src, S, C) {
+                return false;
+            }
+            tb(S, C, 72);                // mov [rsp + 128 + 8*ai], rax
+            tb(S, C, 137);
+            tb(S, C, 132);
+            tb(S, C, 36);
+            t32(S, C, 128 + ai * 8);
+            if ai < 3 {
+                if !expect(src, S, ",") {
+                    return false;
+                }
+            }
+            ai += 1;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);                    // mov rcx, [rsp + 128]
+        tb(S, C, 139);
+        tb(S, C, 140);
+        tb(S, C, 36);
+        t32(S, C, 128);
+        tb(S, C, 72);                    // mov rdx, [rsp + 136]
+        tb(S, C, 139);
+        tb(S, C, 148);
+        tb(S, C, 36);
+        t32(S, C, 136);
+        tb(S, C, 76);                    // mov r8, [rsp + 144]
+        tb(S, C, 139);
+        tb(S, C, 132);
+        tb(S, C, 36);
+        t32(S, C, 144);
+        tb(S, C, 76);                    // mov r9, [rsp + 152]
+        tb(S, C, 139);
+        tb(S, C, 140);
+        tb(S, C, 36);
+        t32(S, C, 152);
+        call_iat(S, C, 54 + slotn);
+        tb(S, C, 72);                    // add rsp, 160
+        tb(S, C, 129);
+        tb(S, C, 196);
+        t32(S, C, 160);
+        return true;
+    }
     if byte_at(src, g) == 40 && (name_is(src, p, e, "sqrt") || name_is(src, p, e, "abs")) {
         let sq = name_is(src, p, e, "sqrt");
         if !expect(src, S, "(") {

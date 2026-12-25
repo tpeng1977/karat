@@ -4162,6 +4162,35 @@ so the next step, the calls themselves, has no slot left to add.
 The gate keeps three structural checks: five descriptors followed by a 20-byte terminator
 (120 B), each descriptor naming its own DLL in order, and sixty-four hint/name rows in slot
 order with every ILT slot mirrored in the IAT.
+### 8.73 `__ws`: the table's first caller
+
+A table with no caller proves nothing about a socket, so rung D's second half is one builtin:
+`__ws(call, a, b, c, d)`. `call` is a decimal literal 0..9 and the slot is `54 + call`; the other
+four are the arguments Win64 passes in `rcx`, `rdx`, `r8` and `r9`; the answer is `rax`. Nothing
+else about the ten calls is special-cased — the calls are a table row and this builtin is the
+instruction that reads it.
+
+The four arguments are written into a reserved part of the frame and loaded at the call rather
+than moved straight into registers, which is the order a user call already uses (`load_arg`) and
+for the same reason: an argument may itself be a call, and every call clobbers every
+caller-saved register. `sub rsp, 160` keeps the stack 16-aligned and leaves the 32 bytes of
+shadow space the callee is entitled to at `[rsp..rsp+32]`; the four values sit above it at
+`[rsp+128..rsp+152]`, out of reach of a nested call's stack arguments.
+
+`call` must be a literal because the slot number is inside the `call qword ptr [rip+disp32]`
+instruction and a `FIX_IAT` site, so a variable cannot supply it. That is the one shape this
+builtin refuses, by name, at check 61 rather than by emitting a wrong slot.
+
+`examples/net.krt` is the measurement, and it is a real one: `WSAStartup(0x0202, &wsa)` on 512
+bytes of `zeros`, `socket(2, 1, 6)` — a stream socket in `AF_INET` — and `closesocket(handle)`
+on the handle that came back. The image is 59,392 B, it prints `0 1`, and it exits 0; a
+`WSAStartup` status other than 0 or a handle of 0 prints a different second number. Gate 10
+compiles the fixture from stages 0, 1 and 2 and checks that the three images are the same bytes
+and that stdout says `0 1`.
+
+What this does not yet do is `bind` a port, and the reason is written in the fixture and in the
+rung: those calls need a `sockaddr_in` filled from `inet_pton` and a client on the other end,
+which is the loopback gate.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

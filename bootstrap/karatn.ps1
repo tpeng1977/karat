@@ -235,9 +235,13 @@ $expected = @{
     # the next pass — on a number array and on a `[str]`, twice in a row on an empty one, and a
     # `join` after the clear that must see nothing (`12 § 8.69`).
     'clear'   = "len 3 first 11`nlen 0 after clear`nlen 2 first 7 last 8`nlen 0 cleared twice`n2 alice|bob`nnames 0`n"
+    # Rung D's first calls, and the table's first caller: `WSAStartup`, `socket`, `closesocket` —
+    # `WSAStartup` answers 0, a stream socket answers a handle above zero, and the handle closes —
+    # the two printed numbers being the startup status and whether all three steps held (`12 § 8.73`).
+    'net'     = "0 1`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver', 'clear', 'net')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

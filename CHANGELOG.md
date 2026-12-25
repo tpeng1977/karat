@@ -1,3 +1,22 @@
+## v0.94 — a real socket, opened by a Karat program
+
+Rung D's table had ten rows and no caller. `__ws(call, a, b, c, d)` is the caller: `call` is a
+decimal literal 0..9 and the slot is `54 + call`, the next four arguments go where Win64 wants
+them — `rcx`, `rdx`, `r8`, `r9` — and the answer is `rax`. The four are evaluated into a
+reserved part of the frame and loaded at the call, in the order a user call already uses, because
+an argument may itself be a call and every call clobbers the registers.
+
+`examples/net.krt` is the measurement: `WSAStartup(0x0202, &wsa)`, `socket(AF_INET, SOCK_STREAM,
+IPPROTO_TCP)` and `closesocket(handle)` from source with no runtime helper beside it. It prints
+`0 1` — startup answered 0, the handle was above zero and closed — from a 59,392 B image, and
+gate 10 compiles it three ways and checks that number.
+
+The literal slot is not a convenience: the call instruction carries the slot number, so a
+variable cannot stand in for it. It is the one shape `__ws` refuses, by name, at check 61.
+
+Measured: `bootstrap/karatn.ps1` **178/178**; stage 0 766,976 B (309 fn, 728 strings); fixpoint
+**985,600 B** from 14,221 lines; `karat build` route 786,823 B; `gui-demo` 70,144 B with eight
+`--shot` frames still byte-identical to `karat run`; `bare.exe` still 5,632 B, status 4950.
 ## v0.93 — connect and inet_pton: the socket table is now ten calls
 
 Rung D's table was two calls short of a conversation: a client needs `connect`, and an address

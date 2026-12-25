@@ -1,0 +1,31 @@
+// `net.krt` — rung D's first calls, from Karat source with no runtime helper.
+//
+// `__ws(call, a, b, c, d)` is one Windows socket call by slot (`12 § 8.72`, `12 § 8.73`):
+// 54 `WSAStartup`, 55 `socket`, 56 `connect`, 57 `bind`, 58 `listen`, 59 `accept`,
+// 60 `recv`, 61 `send`, 62 `closesocket`, 63 `inet_pton`. The slot is a literal because the
+// call instruction carries its number, so a variable cannot stand in for it.
+//
+// What this fixture measures is that the table has a caller: a real socket handle comes back
+// from `socket(2, 1, 6)`, `WSAStartup` accepts `0x0202` (`MAKEWORD(2, 2)`), `closesocket` takes
+// that handle, and a failure of any of the three is a different number on stdout. It binds
+// nothing yet — that is the next step, and it is a fixture with a port in it.
+
+fn main() {
+    let wsa = zeros(512);                    // WSADATA is 400 B; 512 is the round number beside it
+    let up = __ws(0, 514, wsa, 0, 0);        // WSAStartup(0x0202, &wsa)
+    let s = __ws(1, 2, 1, 6, 0);              // socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    let shut = __ws(8, s, 0, 0, 0);          // closesocket(s)
+    let good = 0;
+    if up == 0 {
+        if s > 0 {
+            if shut == 0 {
+                good = 1;
+            }
+        }
+    }
+    println!("{} {}", up, good);
+    if good == 0 {
+        return 1;
+    }
+    0
+}

@@ -2021,3 +2021,13 @@ Measured: stage 0 **762,368 B** (309 fn, 727 strings); fixpoint **979,968 B** fr
 byte-identical from the pipe and from an argument; `karat build` route **783,751 B**; `karatc`'s
 C for `karatn` **498,534 B**; `gui-demo` 70,144 B and eight `--shot` frames byte-identical to
 `karat run`; `bootstrap/karatn.ps1` **175/175** (descriptors 120 B, sixty-four hint/name rows).
+v0.94 — the socket table has a caller. `__ws(call, a, b, c, d)` takes a literal slot (0..9 →
+`54 + call`), four arguments in `rcx`/`rdx`/`r8`/`r9`, and answers `rax`; the arguments are parked
+above the shadow space and loaded at the call, the order a user call uses. `examples/net.krt`
+starts WinSock, opens an `AF_INET` stream socket and closes it, printing `0 1` from a 59,392 B
+image; `bind` and the loopback gate are still ahead, with `inet_pton` for the IPv4 and IPv6
+addresses both.
+
+Measured: stage 0 **766,976 B** (309 fn, 728 strings); fixpoint **985,600 B** from 14,221 lines,
+byte-identical from the pipe, an argument and the C route (**786,823 B**); `gui-demo` 70,144 B,
+eight `--shot` frames byte-identical to `karat run`; `bootstrap/karatn.ps1` **178/178**.
