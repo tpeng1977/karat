@@ -227,9 +227,13 @@ $expected = @{
     # method and in `main`, and one name carried by two `impl`s so the owner word cannot be
     # dropped without a wrong answer (`12 § 8.65`).
     'impl-number' = "3 6`n6`n7`n10`n"
+    # A value with no slot as a receiver: a literal's method, a literal bound to a local, a chain
+    # through a struct answer, an associated call as the receiver, a `}` inside a string field that
+    # must not end the literal scan, and a field read at the end of the chain (`12 § 8.66`).
+    'literal-receiver' = "3`n10`n26`n10`n2`n9`n"
 }
 
-foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number')) {
+foreach ($name in @('empty', 'strings', 'expr', 'control', 'memory', 'shapes', 'bool', 'consts', 'structs', 'sconsts', 'arrays', 'for', 'ifcast', 'parencast', 'f64cmp', 'methods', 'slots', 'arrays-str', 'arrays-num', 'math-shapes', 'parse', 'fconst', 'arrtype', 'push', 'arrstruct', 'strmeth', 'braces', 'struct-print', 'fmt', 'arms', 'arrels', 'ops', 'imports', 'ui-types', 'assoc-const', 'impl-number', 'literal-receiver')) {
     $src = Join-Path $crate "examples\$name.krt"
     $a = Compile $stage0 $src "$name.s0"
     $b = Compile $s1 $src "$name.s1"

@@ -1,0 +1,38 @@
+// A value with no slot can be a receiver: `Body { n: 4 }.twice()` and `Body::new(5).twice()`.
+// The literal says the type, the call says the answer, and both are what the `.` after them needs
+// (`12 § 8.66`).
+struct P {
+    x: i64,
+    y: i64,
+}
+
+impl P {
+    fn of(a: i64, b: i64) -> P {
+        P { x: a, y: b }
+    }
+
+    fn add(&self, o: &P) -> P {
+        P { x: self.x + o.x, y: self.y + o.y }
+    }
+
+    fn sum(&self) -> i64 {
+        self.x + self.y
+    }
+}
+
+struct S {
+    name: str,
+    k: i64,
+}
+
+fn main() {
+    let a = P { x: 1, y: 2 }.sum();
+    println!("{}", a);
+    let b = P { x: 1, y: 2 }.add(&P { x: 3, y: 4 });
+    println!("{}", b.sum());
+    println!("{}", P { x: 5, y: 6 }.add(&P { x: 7, y: 8 }).sum());
+    println!("{}", P::of(1, 2).add(&P::of(3, 4)).sum());
+    println!("{}", S { name: "}", k: 2 }.k);
+    let c = P { x: 9, y: 9 }.x;
+    println!("{}", c);
+}

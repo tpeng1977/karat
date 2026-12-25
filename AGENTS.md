@@ -83,9 +83,9 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,578 lines)
-  examples/            thirty-six fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
-                       and 2 (12 § 8.11; the three newest are `impl-number`, 12 § 8.65; `assoc-const`, 12 § 8.64;
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,722 lines)
+  examples/            thirty-seven fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
+                       and 2 (12 § 8.11; the three newest are `literal-receiver`, 12 § 8.66; `impl-number`, 12 § 8.65; `assoc-const`, 12 § 8.64;
                        and `ui-types`, 12 § 8.63)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
                        stage1.c must equal stage2.c byte for byte (the fixpoint)

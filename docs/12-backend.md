@@ -3785,13 +3785,64 @@ One gap was found by writing the fixture and is *not* closed here: a struct lite
 position — `Body { n: 4 }.twice()` — is `check 63` in `karatn`, because the member call reads a name
 and a literal has none; the evaluator and the `c` backend both accept it. The fixture binds a local
 first, and the row is recorded rather than papered over: a literal receiver needs the call to take
-the block the literal just built, which is the same address the local would hold.
+the block the literal just built, which is the same address the local would hold. `§ 8.66` closes
+it — the address was already there, and what was missing was the kind the `.` is answered with.
 
 **Measured.** Stage 0 is **679,424 B** (303 functions, 673,478 B of x86-64, 166 strings) against
 677,376 B in v0.84: `assoc_number` (19 lines), the owner word, and the two narrowed guards.
 `impl-number.exe` is 12,288 B and prints 11 B. `karat run` and the binary print the same four lines;
 `karat build`'s C prints them too, and reports `0 op(s) proved in range, 3 check(s) kept` because
 every operand here is a folded constant.
+
+## 8.66 — a value with no slot can be a receiver
+
+`§ 8.65` ended by recording the gap its own probe found: `Body { n: 4 }.twice()` was `check 63` in
+`karatn` while `karat run` and `karat build` both printed `8`. The paragraph said what it would take
+— the call has to take the block the literal just built — and that was already true: the block is
+in `rax`, which is where a method reads its receiver. What the literal did not have was a *kind* for
+the `.` to be answered with.
+
+`expr_prim` reads a primary and then loops on `.`, asking `rt_method_kind` what the receiver is. A
+literal has no slot, so no symbol table said. The primary says it now: `expr_struct_new` ends with
+`S[S_MK] = KIND_STRUCT + sd`, and `expr_assoc` ends with `S[S_MK] = fn_ret_kind(S, lbl)`, so
+`Body::new(5).twice()` is the same shape. The loop learned one branch — a struct kind is a field or
+a method of that type, which is `expr_member`, the walker a bound local already used.
+
+That is one face of the shape. The other is the binding. `let b = Body { n: 4 }.twice();` asked
+`expr_struct_kind` what `b` holds, and that function answered `KIND_STRUCT + sd` at the literal and
+stopped reading, so `b` was marked a struct, `{}` walked `8` as a block address, and the image died
+where the interpreter printed `8`. The repair is a helper, `chain_kind`, which walks `.field` and
+`.method(..)` hops from a struct id and answers what the chain ends on: a struct, `KIND_STR`,
+`KIND_F64`, or `0` for a number. The literal branch steps over its `}` first, counting nested
+literals and skipping string bodies, so `S { name: "}", k: 2 }.k` is not cut at the quote; the
+associated-call branch steps over its argument list, then walks the same helper.
+
+**One write was tried and removed.** Setting `S[S_MK]` at both ends of `expr_member` looked like the
+tidy place to keep the kind honest, and it broke two fixtures: `S[S_MK]` is one scratch word, so a
+field read *inside an argument* — `len(p.v).to_string()`, twice in `strmeth` — wrote the argument's
+kind into the receiver's slot, and `strmeth` printed 56 B where 71 were expected while `http-demo`
+printed a request table with the wrong bytes. The kind is set where a primary ends, never inside a
+walk other expressions run through.
+
+**What is still refused.** A method that answers a number cannot be a receiver for `.to_string()` in
+a chain that started at a literal: `P { x: 4 }.sum().to_string()` is `check 55`, where `karat run`
+prints `4`. `len(p.v).to_string()` is that text with a call at the front and compiles, because
+`rt_is_str` stops its scan at a `{` — a literal receiver cannot be known to end on text, and a
+printer that guessed would write the string's address instead of its bytes, so the shape is refused
+by number rather than approximated. `karat native` refuses the whole crate for its methods, which is
+`§ 8.8`'s existing boundary and not this shape.
+
+**The gate.** `bootstrap/karatn/examples/literal-receiver.krt` is the thirty-seventh fixture,
+13,312 B of image and 15 B of output: a literal's method, a literal bound to a local, a chain through
+a struct-answering method called on a literal, an associated call as the receiver, a `}` inside a
+string field, and a field read at the end of a chain — `3`, `10`, `26`, `10`, `2`, `9`, byte for
+byte against `karat run`.
+
+**Measured.** Stage 0 is **684,544 B** (304 functions, 678,558 B of x86-64, 166 strings) against
+679,424 B in v0.85: `chain_kind` (74 lines), the two `S[S_MK]` writes, the loop branch, the literal
+`}` scan and the argument skip. The fixpoint is **822,272 B**, identical from the pipe, from an
+argument, from the compiler's own write and from the C route (**710,697 B**). `literal-receiver.exe`
+is 13,312 B and prints 15 B; `karat run`, the image and the `c` backend print the same six lines.
 
 ## 9. Every core, and the device when there is one
 

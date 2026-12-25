@@ -2728,3 +2728,42 @@ Four questions about a change whose whole point is that a number stopped being w
   version asserted `check 94` for an `impl` initialiser by number and exit code. The count in
   `AGENTS.md` and `docs/00` moves with them, which is the only thing keeping a gate count honest.
   `fixed`.
+
+- **R110-01 — a `kept` row is the next version's first line.** `§ 8.65` ended with `R109-06`'s gap,
+  and the first thing the next version did was compile the program that gap described: `Body { n: 4
+  }.twice()` prints `8` from `karat run` and now from an image. `fixed`.
+
+- **R110-02 — the receiver's kind is per primary, not per walk.** `expr_member` looked like the
+  right place to keep `S[S_MK]` current, and writing it there made a field read *inside an
+  argument* — `len(p.v).to_string()` — announce the argument's kind as the receiver's. `S[S_MK]` is
+  one shared word, so the effect was two failing fixtures (`strmeth` 56 B where 71 were expected,
+  `http-demo` one table with the wrong bytes) and the whole write was removed rather than guarded.
+  `fixed`, and the measurement is the two FAIL lines that made it visible.
+
+- **R110-03 — `expr_struct_kind` read the literal and stopped reading.** `let b = Body { n: 4
+  }.twice();` was marked a struct because the initialiser *starts* with one, so `{}` walked the
+  answer `8` as a block address and the image took an access violation where the interpreter
+  printed `8`. A binding records what the whole chain answers, and `chain_kind` is the walk that
+  says so. `fixed`.
+
+- **R110-04 — stepping over `}` needs the string bodies skipped.** `S { name: "}", k: 2 }.k` is one
+  line a fixture can be written in, and a scan that counts braces without skipping strings ends the
+  literal at the quote inside the field. The scan skips `strbody` and counts nesting, the way
+  `lit_count` does. `fixed`.
+
+- **R110-05 — an address printed as a number is worse than a refusal.** `P { x: 4
+  }.sum().to_string()` compiled once the walk let it through, and printed `165675072` — the string
+  object's address — because `rt_is_str` stops at a `{` and cannot see that the chain ends on text.
+  The shape is `check 55` now. `kept`, named, with what it would take: a print-side scan that walks
+  a literal's chain instead of stopping at its brace.
+
+- **R110-06 — the walker is the array scan's walker.** `chain_kind` walks `.field` and
+  `.method(..)` hops the way `expr_struct_kind`'s array-element branch already walked them, because
+  the two answer the same question from different starting points. Two copies of hop logic is one
+  copy that will be fixed and one that will not; the array branch keeps its inline copy for now and
+  the debt is named here. `kept`.
+
+- **R110-07 — a fixture with a brace inside a string, on purpose.** `literal-receiver.krt` is the
+  thirty-seventh fixture, 13,312 B of image and 15 B of output, and one of its six lines exists only
+  to keep R110-04 from coming back. The gate moves 163 → 166 and the counts in `AGENTS.md` and
+  `docs/00` move with it. `fixed`.
