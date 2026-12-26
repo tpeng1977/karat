@@ -1,3 +1,51 @@
+## v1.07 — a channel: a queue one thread fills and another drains
+
+Rung E had two halves and v1.05 finished one of them. `thread_start`/`thread_join` let a program
+hold a thread and read one number back when it ended — one number *out*, and nothing *in*: two
+threads could not exchange anything while either of them was still running. A channel is that
+half, and it is three builtins: `chan_new()` answers a handle, `chan_send(h, v)` appends one `i64`
+to the queue the handle names, `chan_recv(h)` waits for one and answers it. There is no fourth:
+no `chan_close` (a program that stops reading leaves its queue to the process, which is what a
+thread's own stack already does), no bound (a bound is a capacity a program cannot exceed — rule
+10 — so the ring doubles from 64 and the channel table doubles with it), and no message type (the
+payload is the same one `i64` a thread already carries in and out).
+
+The C text is a `krt_lock` and a `krt_cv` under two typedefs — `CRITICAL_SECTION` and
+`CONDITION_VARIABLE` with `SleepConditionVariableCS`/`WakeConditionVariable` on Windows,
+`pthread_mutex_t` and `pthread_cond_t` elsewhere — and above them one ring, one `head`, one
+`count`, one `krt_chan` per handle. `krt_chan_send` grows under the lock, writes, releases, and
+wakes a waiter **after** the release; `krt_chan_recv` waits in a `while` until `count` is non-zero,
+which is the loop a condition variable requires — a single `if` is the lost-wakeup bug.
+
+The evaluator's half had one requirement the C side did not: `thread_start` and `par_run` both
+spawn a *fresh* `Interp` over the crate's `Arc<Program>`, because a tree-walking evaluator is
+`Rc`/`RefCell` and cannot cross a thread. So the channel table is `chans: Arc<Mutex<Vec<Arc<Chan>>>>`
+and every spawn clones that `Arc` into the worker before the prelude runs — a handle taken before a
+thread started still names the same queue inside it, which is the property the demo measures rather
+than asserts.
+
+Measured (`examples/channels`, new): `feed` fills a queue and `sink` drains it on two threads the
+program started, then `main` fills a second queue and a third `sink` drains it, and both sums must
+equal the one a single thread computes. Both engines print the same **212 bytes** —
+`fed 1000 got 2000 want 2000`, `back 2000 want 2000 agree true`, `sent 0 seen -1 agree true` — from
+`karat run` and from a binary of **270,746 B** written out of **62,628 B** of C.
+
+Gates: `check` 22 crates / 22 files / 0 warnings; `agree` **24 checks / 0** (11 crates inside
+`karatc`'s subset, 9 refused — `channels` is the new one); `subset` **10/10 + 4/4 + 7 refused**
+(the v1.04 assertion still green, 36 ms against 148 ms, 4.1x); `proofs` **16 crates / 128
+comparisons / 0**; `gui` **21/21**; `ladder` **7/7**; `native` **26/26, 328,704 B**; `run` **6/6**;
+`diff` **86 files / 174,299 tokens / 0**; `shape` **86 files / 1,207 items / 0**; `census` **86
+files / 788 functions / 16,592 statements / 0**; `karatn` **190/190**; `selfhost` fixpoint
+**158,912 B** (`1DC04031E6BEE7B9`), 4/4, with `bootstrap/karatc/krt_runtime.h` regenerated to
+**78,978 B / 2,066 lines**. `tools/karat` is **16,417 lines, 11 files** (`cgen.rs` 6,299,
+`interp.rs` 2,004).
+
+`karatc` and `karatn` refuse the three builtins by name and the gate prints their sentences, but
+the reason `karatn` gives is worth reading exactly: `cannot parse near byte 24141 (check 21)` is its
+closed name table, not the queue — `let c = nosuchbuiltin(1, 2);` fails identically, and so does
+`thread_start`. The direct backend has `CreateThread` in its import table and does not lower
+channels; that is a lowering not yet written, not a gap in the language.
+
 ## v1.06 — one layer of nesting, now in the runtime as well
 
 `12 § 8.83` stated a rule — a `par_run` reached inside a `par_run` chunk runs in place — and the

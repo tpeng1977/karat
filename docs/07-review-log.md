@@ -3509,3 +3509,40 @@ had measured and a gate that had been silently unable to finish.
   single test ran. That is the second version in a row where forgetting the regeneration is the
   likeliest mistake, so the number is now written in `CHANGELOG v1.06`, `12 § 8.83` and the baseline
   below — a size in the prose is a size the next person can compare. `fixed`.
+
+## Pass 131 — v1.07, the half rung E was missing
+
+- **R131-01 — half a feature is a feature that only one engine has.** The C block for `chan_*` was
+  written first and the evaluator second, and at the halfway point `examples/channels` could have been
+  made to "pass" by running it on one engine only. The check that mattered was the one that came
+  before any claim: the same eight lines, from `karat run` and from the binary, 212 bytes both ways.
+  A builtin that exists in one engine is a prelude, not a language. `kept`.
+- **R131-02 — the channel table had to be an `Arc`, because a worker is a *new* `Interp`.** `thread_start`
+  and `par_run` each build a fresh evaluator over the crate's `Arc<Program>`; an evaluator is
+  `Rc`/`RefCell` and cannot cross a thread, so nothing of the caller's can be borrowed into the worker
+  — every shared thing has to be cloned in. The first cut had the field but no clone at either spawn,
+  which reads correct and behaves as "the handle is unknown inside the thread". Both spawn sites now
+  carry `let chans = self.chans.clone(); … it.chans = chans;` before `prelude()`. `fixed`.
+- **R131-03 — a condition variable's wait is a loop, in both engines, and the Rust one said so by
+  refusing to compile.** `Condvar::wait` returns `LockResult`, and the first draft mapped it with
+  `?`, which does not convert `PoisonError` into the evaluator's `Ctl` — the compiler rejected the
+  shortcut and the fix became an explicit `match` with the poisoned-lock sentence in one place. C's
+  side was written as `while (c->count == 0) krt_cv_wait(...)` from the start; a single `if` there is
+  the lost-wakeup bug, and the two engines now agree on the loop as well as the answer. `kept`.
+- **R131-04 — `karatn`'s "cannot parse" is a name table, not a syntax gap, and the doc has to say
+  which.** The gate prints `cannot parse near byte 24141 (check 21)` for `channels`, which reads like
+  the queue is unparsable. A probe outside the tree settles it: `let c = nosuchbuiltin(1, 2);` fails in
+  exactly the same shape, so the mirror's front end resolves call names against a closed table and a
+  name outside it is not a parse — the same door `thread_start` closed in `§ 8.83`, and one `par_run`
+  passes through because it is a name the mirror has. The refusal sentence stays in the record; the
+  cause is written next to it rather than guessed. `kept`.
+- **R131-05 — growth is the only capacity story, and the demo crosses it.** The ring doubles from 64
+  and the table doubles from 64, so 1,000 values cross four doublings and four channels never grow the
+  table — both measured by running the crate, not by reading the loop. A bound was never an option
+  (rule 10): a queue a program can fill is a queue the program must be able to exceed. `kept`.
+- **R131-06 — the runtime header moved again and the gate caught it before a test did.**
+  `karat build --emit-runtime` writes to the working directory, and the file it writes is
+  `bootstrap/karatc/krt_runtime.h` only after a copy; section 1 of `bootstrap/selfhost.ps1` compared
+  75,431 B against 78,978 B and went red on the first run. Third version in a row where the omission is
+  the likely mistake, and the third where the size is now printed in the CHANGELOG, in `12 § 8.84` and
+  in the baseline. `fixed`.

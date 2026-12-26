@@ -195,9 +195,10 @@ answers a handle, and `thread_join(h)` waits for it and answers the `i64` that f
 one number in, one number out, a table of slots that is never reused and grows by doubling, and a
 thread the OS refuses runs on the caller's stack instead of failing (`12 § 8.83`). `examples/threads`
 is the fixture in both engines: four handles, joined in reverse, printing the same 197 bytes from
-`karat run` and from its binary. What is still missing from a `thread::spawn` is the library half —
-a scheduler, a channel, and a decision about what a thread's stack owns — which is why the surface
-is two functions and a number rather than a type a library could wrap.
+`karat run` and from its binary. What a `thread::spawn` still needs is the rest of the library half
+— a scheduler, and a decision about what a thread's stack owns — which is why the surface is two
+functions and a number rather than a type a library could wrap; the other half, the way two threads
+talk, arrived in v1.07 below.
 
 `par_run` is the first thing in the language that uses those two calls on a program's behalf: since
 v1.00 it takes `min(cores(), n)` threads and hands each a contiguous run of the `n` pieces, so a
@@ -205,4 +206,13 @@ crate that asks for "every core" gets them without writing a gate, a cell or a j
 (`12 § 8.79`). The contract it puts on `work` is the same one a thread would: it may allocate — the
 arena is locked — and it may not touch anything another piece also touches. `gpu_run` is still the
 serial loop in an image, because there is no `OpenCL.dll` to load.
+
+A channel is that half: `chan_new()` opens a queue and answers a handle, `chan_send(h, v)` appends
+one `i64` to it, and `chan_recv(h)` waits for one and answers it — a ring under a lock and a
+condition variable in both engines, with no close, no bound and no message type (`12 § 8.84`).
+`examples/channels` is the fixture in both engines: `feed` fills a queue and `sink` drains it on two
+threads, then `main` fills a second queue and a third `sink` drains it, and both sums must equal the
+one a single thread computes — the same 212 bytes from `karat run` and from the binary. A queue two
+threads can name is not yet a heap two threads can name: the payload is one `i64`, and a structure
+would need a pointer a program can hold across a stack — the next rung, beside the scheduler.
 

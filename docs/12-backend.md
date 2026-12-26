@@ -4854,6 +4854,104 @@ which is the price of having no closures, and it cannot get anything back but th
 code. A program that needs two numbers will reach for a global — and in the evaluator a global is
 per-thread (`§ 9`), so that idiom is a trap there and works in C; the honest answer is that a
 thread's communication is its return value until the language has a heap two threads can name.
+### 8.84 A channel: a queue one thread fills and another drains
+
+`§ 8.83` gave a thread one way to answer: its return value, read by a join. That is enough to hand
+one number *out*, and not enough for a program that has to hand work *in* while it is running —
+the shape a worker pool, a pipeline, or a producer and a consumer all have. The missing piece is a
+place both stacks can name, and the smallest such place is a queue with a lock on it: three
+builtins, no fourth.
+
+| call | meaning |
+|---|---|
+| `chan_new() -> i64` | opens a queue; answers a handle, `>= 1` |
+| `chan_send(h, v) -> i64` | appends one `i64` to the queue `h` names; answers `0` |
+| `chan_recv(h) -> i64` | waits for one number, answers it, blocks while the queue is empty |
+
+**Why there is no fourth.** No `chan_close`: a program that stops reading leaves its queue to the
+process, which is what a thread's own stack already does when it ends — and a close would have to
+answer what happens to a `recv` that is already waiting, which is a policy this language has not
+chosen. No bound: a bound is a capacity a program cannot exceed (rule 10), so the queue grows — a
+ring that doubles from 64 numbers — and the table of channels doubles the same way, so a program
+that opens a thousand channels gets a thousand slots and never meets a limit. No message type: the
+payload is one `i64`, the same number `thread_start` carries in and `thread_join` carries out,
+because the language still has no closures, and a channel carrying a structure would be a
+serialiser before it was a channel.
+
+**The handle is a slot index that is never reused**, exactly like `§ 8.83`'s thread handle: `h`
+means the channel opened at `h` for the rest of the process. The two tables are separate, so
+channel `1` and thread `1` are different things and neither engine can confuse them — the demo
+prints `handles chan 1 thread 1 2` to say so.
+
+**C: one lock, one condition variable, one ring.** `krt_chan` is a `krt_lock`, a `krt_cv`, a ring
+of `cap` numbers with `head` and `count`, and no queue library. `krt_lock` is `CRITICAL_SECTION`
+and `krt_cv` is `CONDITION_VARIABLE` (`SleepConditionVariableCS`, `WakeConditionVariable`) on
+Windows, `pthread_mutex_t` and `pthread_cond_t` (`pthread_cond_wait`, `pthread_cond_signal`)
+everywhere else; six one-line wrappers, so everything below them is one program on two platforms.
+`krt_chan_send` takes the lock, grows if full, writes, releases, and wakes one waiter **after** the
+release. `krt_chan_recv` takes the lock and waits in a `while` until `count` is non-zero — the loop
+a condition variable requires, because a single `if` is the lost-wakeup bug.
+
+**The evaluator: a `VecDeque`, a `Mutex`, a `Condvar`, and one `Arc`.** `Chan` is
+`q: Mutex<VecDeque<i64>>` and `cv: Condvar`; `Interp` is `chans: Arc<Mutex<Vec<Arc<Chan>>>>`. The
+`Arc` is not decoration: `thread_start` and `par_run` both spawn a *fresh* `Interp` over the
+crate's `Arc<Program>`, because a tree-walking evaluator is `Rc`/`RefCell` and cannot cross a
+thread. Each spawn clones the channel table and hands it to the worker before the prelude runs, so
+a channel is the one object in the evaluator that is shared by construction rather than copied —
+and a handle taken before the thread started still names the same queue inside it.
+
+**Failure, and the one price.** A trap or a failed `req`/`ens` inside a thread ends the process in
+the `c` engine (`krt_fatal`) and is reported by `thread_join` in the evaluator — the difference
+`§ 8.83` already records, unchanged by a channel. A `recv` on a queue nobody will ever fill blocks
+forever in both engines, and that is the same answer twice: neither engine invents a timeout, and a
+program that wants one writes it with two channels.
+
+**Measured, both engines, byte for byte.** `examples/channels` moves 1,000 numbers in both
+directions:
+
+```
+  karat channels · 1000 values, two directions, one sum (`12 § 8.84`)
+  handles chan 1 thread 1 2
+  fed 1000 got 2000 want 2000
+  agree true
+  back 2000 want 2000 agree true
+  sent 0 seen -1 agree true
+```
+
+`feed` fills `h1` and `sink` drains it, on two threads the program started; then the main thread
+fills `h2` itself and a third `sink` drains it. `want` is the same sum computed on one thread, so
+`got` and `back` are the queue's own arithmetic; the last line proves a value crosses unchanged
+and a send answers `0`. `karat run examples/channels` and the binary `karat build` writes
+(270,746 B, 62,628 B of C) print the same **212 bytes** — a channel that dropped, duplicated or
+reordered one number would differ in one of those lines. `karat check` counts 10 goals and no
+warnings.
+
+**The runtime grew, and the header is regenerated.** The block above is C text in `cgen.rs`
+(`krt_lock` through `krt_chan_recv`), so `bootstrap/karatc/krt_runtime.h` moved to **78,978 B** and
+2,066 lines — the size section 1 of `bootstrap/selfhost.ps1` compares on every run, and the
+fixpoint did not move (158,912 B, `1DC04031E6BEE7B9`), because the header is not part of the image.
+
+**What the compiled compilers do with it.** `bootstrap/subset.ps1` gains a row in the table of
+crates the `c` backend builds and `karatc` refuses (that table is `4/4` now) and a row in the table
+of refusals, where the gate prints the tool's own sentence:
+
+```
+karatc: examples/channels/src/main.krt: line 91: cannot type this `let` (at `;`)
+karatn: cannot parse near byte 24141 (check 21)
+```
+
+line 91 with `karatc`'s zero-based count is the `let h1 = chan_new()` — its type table has no
+`chan_new`, so the `let` has no type. `karatn` stops in the parser, because its front end resolves
+a call name against a closed table and a name outside it is not a parse: `let c = nosuchbuiltin(1,
+2);` fails the same way, and so does `thread_start` (`§ 8.83`), while `par_run` is a name it does
+have. So the two compiled compilers decline the three builtins by name, the evaluator and the `c`
+backend lower them, and the gate records which is which.
+
+**What is not claimed.** No mutex, no thread-local storage, no scheduler: a channel is a queue and
+blocking is the OS's. No `select` or wait-on-many, no capacity, no close, no timeout, no message
+larger than one `i64`, and nothing across processes — a handle is a slot in this process's table.
+A program that needs a number to be *in two places at once*, a heap both threads can name, still
+does not have one; that rung and the scheduler are the next two.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

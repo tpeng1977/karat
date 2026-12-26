@@ -6,10 +6,10 @@
 //! which semantics are real here and which are still the front end's business.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use crate::parse::{Block, Expr, FnDecl, Pat, Program, Stmt};
@@ -277,6 +277,14 @@ enum ThreadSlot {
     Running(std::thread::JoinHandle<Result<i64, String>>),
 }
 
+/// One channel (`docs/12 § 8.84`): a queue one thread appends to and another waits on. It lives
+/// behind an `Arc` because the worker threads get their own `Interp` — an evaluator is `Rc` and
+/// cannot cross a thread, but a channel is the one thing that must.
+struct Chan {
+    q: Mutex<VecDeque<i64>>,
+    cv: Condvar,
+}
+
 pub struct Interp {
     fns: HashMap<String, Rc<FnDecl>>,
     methods: HashMap<(String, String), Rc<FnDecl>>,
@@ -298,7 +306,10 @@ pub struct Interp {
     /// index is ever handed out twice, so `thread_join(3)` after the thread finished is still the
     /// thread that was started third.
     threads: Vec<ThreadSlot>,
+    /// Channels this program opened, shared with every thread it starts (`docs/12 § 8.84`).
+    chans: Arc<Mutex<Vec<Arc<Chan>>>>,
 }
+
 
 impl Interp {
     pub fn new(prog: Arc<Program>, ui_opts: UiOpts) -> Interp {
@@ -316,7 +327,9 @@ impl Interp {
             net: NetTable { next: 1, slots: HashMap::new() },
             prog: prog.clone(),
             threads: Vec::new(),
+            chans: Arc::new(Mutex::new(Vec::new())),
         };
+
         for f in &prog.fns {
             it.fns.insert(f.name.clone(), Rc::new(f.clone()));
         }
@@ -467,9 +480,11 @@ impl Interp {
                     let prog = self.prog.clone();
                     let opts = self.ui_opts.clone();
                     let name = name.clone();
+                    let chans = self.chans.clone();
                     handles.push(std::thread::spawn(move || -> Result<i64, String> {
                         IN_WORKER.with(|b| b.set(true));
                         let mut it = Interp::new(prog, opts);
+                        it.chans = chans;
                         if let Err(c) = it.prelude() {
                             return Err(it.describe(c));
                         }
@@ -545,11 +560,13 @@ impl Interp {
         }
         let prog = self.prog.clone();
         let opts = self.ui_opts.clone();
+        let chans = self.chans.clone();
         let body = std::thread::spawn(move || -> Result<i64, String> {
             // A thread the program started is not a `par_run` chunk: it may ask for the cores
             // itself, which is exactly what clearing this flag says.
             IN_WORKER.with(|b| b.set(false));
             let mut it = Interp::new(prog, opts);
+            it.chans = chans;
             if let Err(c) = it.prelude() {
                 return Err(it.describe(c));
             }
@@ -831,6 +848,61 @@ impl Interp {
                         Err(_) => err("a thread this program started panicked"),
                     },
                 }
+            }
+            // ---- channels (`docs/12 § 8.84`) ------------------------------------------
+            // `chan_new()` answers a handle; `chan_send(h, v)` appends a number to the queue the
+            // handle names; `chan_recv(h)` waits for one and answers it. The queue is a
+            // `VecDeque` under a `Mutex` with a `Condvar` — no bound, because a bound would be a
+            // capacity a program cannot exceed (rule 10) — and the table lives in an `Arc` so
+            // every thread this program starts sees the same channels.
+            "chan_new" => {
+                if !args.is_empty() {
+                    return err("`chan_new` takes no arguments");
+                }
+                let mut t = self.chans.lock().unwrap();
+                t.push(Arc::new(Chan {
+                    q: Mutex::new(VecDeque::new()),
+                    cv: Condvar::new(),
+                }));
+                Ok(Value::Int(t.len() as i64))
+            }
+            "chan_send" => {
+                if args.len() != 2 {
+                    return err("`chan_send` takes (handle, value)");
+                }
+                let h = a0.as_int()?;
+                let v = args[1].as_int()?;
+                let c = {
+                    let t = self.chans.lock().unwrap();
+                    if h < 1 || h as usize > t.len() {
+                        return err(format!("unknown channel handle {h}"));
+                    }
+                    t[(h - 1) as usize].clone()
+                };
+                c.q.lock().unwrap().push_back(v);
+                c.cv.notify_one();
+                Ok(Value::Int(0))
+            }
+            "chan_recv" => {
+                if args.len() != 1 {
+                    return err("`chan_recv` takes (handle)");
+                }
+                let h = a0.as_int()?;
+                let c = {
+                    let t = self.chans.lock().unwrap();
+                    if h < 1 || h as usize > t.len() {
+                        return err(format!("unknown channel handle {h}"));
+                    }
+                    t[(h - 1) as usize].clone()
+                };
+                let mut q = c.q.lock().unwrap();
+                while q.is_empty() {
+                    q = match c.cv.wait(q) {
+                        Ok(g) => g,
+                        Err(_) => return err("a channel lock was poisoned"),
+                    };
+                }
+                Ok(Value::Int(q.pop_front().unwrap()))
             }
             "cores" => Ok(Value::Int(
                 std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1),

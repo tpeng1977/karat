@@ -79,7 +79,7 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,554 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,980 lines, 75,431 B)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (2,066 lines, 78,978 B)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
@@ -97,12 +97,12 @@ bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtur
                        to a path it opens (and the compiler built from that image writing it again),
                        every image a PE32+ that runs and prints what was written down, bad source
                        refused twice
-bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 85 files / 173,818 tokens, 0 mismatches
-bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 85 files / 1,202 items, 0 mismatches
-bootstrap/census.ps1   the statement diff: 783 functions / 16,546 statements over 85 files, 0 mismatches
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 86 files / 174,299 tokens, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 86 files / 1,207 items, 0 mismatches
+bootstrap/census.ps1   the statement diff: 788 functions / 16,592 statements over 86 files, 0 mismatches
 bootstrap/subset.ps1   what the Karat-written compilers accept, and what they refuse in their own
                        words: karatc on its own source and nine example crates (10/10 identical to
-                       `karat run`), three more through the `c` backend (3/3), and six refused with
+                       `karat run`), four more through the `c` backend (4/4), and seven refused with
                        the compiler's first line quoted verbatim
 bootstrap/gui.ps1      the fourteenth gate: a compiled binary that draws — gui-demo's PNGs and
                        raytracer's PPM byte-identical between `karat build` and `karat run`
@@ -121,7 +121,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (6,197 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (6,299 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -2349,3 +2349,47 @@ orphaned gate from the interrupted session (the machine dropped off mid-run) was
 denied`. Stopping the orphan and re-running the gate alone gave 1,202 items / 0 mismatches. The
 lesson is the one this repository keeps relearning: a red gate has a cause, and "the gate is wrong"
 is not one of them — but "another copy of the gate was still running" was.
+
+## Baseline, re-measured 2026-12-26, after the channel landed in both engines
+
+v1.07 is the version that gave rung E its second half. `thread_start`/`thread_join` let a program
+hold a thread and read one number back when it ended; `chan_new`/`chan_send`/`chan_recv` let two
+threads hand numbers to each other while both are running — a queue with a lock, a ring that doubles
+from 64, a handle that is never reused, and no `chan_close`, no bound and no message type (`12 §
+8.84`). The C text is `krt_lock`/`krt_cv` under `CRITICAL_SECTION`/`CONDITION_VARIABLE` on Windows and
+`pthread_mutex_t`/`pthread_cond_t` elsewhere; the evaluator's table is `chans: Arc<Mutex<Vec<Arc<Chan>>>>`
+cloned into every worker `thread_start` and `par_run` spawn, because each of those builds a fresh
+`Interp` over the crate's `Arc<Program>`.
+
+`examples/channels` reads it: `feed` fills one queue and `sink` drains it on two threads, then `main`
+fills a second queue and a third `sink` drains it, and both sums must equal the one a single thread
+computes — `handles chan 1 thread 1 2`, `fed 1000 got 2000 want 2000`, `agree true`, `back 2000 want
+2000 agree true`, `sent 0 seen -1 agree true`. `karat run` and the binary `karat build` writes
+(270,746 B, 62,628 B of C) print the same **212 bytes**, and the crate carries `req`/`ens` on four
+functions (7 operations proved, 2 checks kept, 10 goals, no warnings).
+
+All fourteen gates on the committed tree: `karat check examples vendor` **22 crates / 22 files / 0
+warnings**; `bootstrap/subset.ps1` **10/10 karatc + 4/4 karat build + 7 refused by name** (the
+`parallel` assertion still green — 36 ms against 148 ms, 4.1x); `tests/agree.ps1` **24 checks / 0
+failures** (11 crates inside `karatc`'s subset, 9 refused by name); `tests/proofs.ps1` **16 crates /
+128 comparisons / 0**; `bootstrap/gui.ps1` **21/21**; `bootstrap/ladder.ps1` **7/7**;
+`tests/native.ps1` **26/26, 328,704 B**; `tests/run.ps1` **6/6**; `bootstrap/diff.ps1` **86 files /
+174,299 tokens / 0 mismatches**; `bootstrap/shape.ps1` **86 files / 1,207 items / 0 mismatches** (one
+declaration form outside the census); `bootstrap/census.ps1` **86 files / 788 functions / 16,592
+statements / 0 mismatches**; `bootstrap/karatn.ps1` **190/190**; `bootstrap/selfhost.ps1` fixpoint
+**158,912 B** (FNV-1a `1DC04031E6BEE7B9`), 4/4, with `bootstrap/karatc/krt_runtime.h` regenerated to
+**78,978 B** (2,066 lines). `tools/karat` is **16,417 lines, 11 files** (`cgen.rs` 6,299, `interp.rs`
+2,004, `native.rs` 3,347); `bootstrap/karatc/src/main.krt` is 4,554 lines and
+`bootstrap/karatn/src/main.krt` 14,764.
+
+The two compiled compilers decline the three builtins by name and the gate prints their words, with
+the causes named: `karatc` stops at `line 91: cannot type this let` (zero-based, so the `let h1 =
+chan_new()` — its type table has no `chan_new`), and `karatn` stops earlier at `cannot parse near byte
+24141 (check 21)` because its front end resolves call names against a closed table — `let c =
+nosuchbuiltin(1, 2);` fails in the same shape, and so does `thread_start`. The direct backend has
+`CreateThread` in its import table and no channel lowering yet, which is a lowering not yet written
+rather than a gap in the language.
+
+What rung E still lacks is the rest of the library half: a scheduler, thread-local storage, and a
+heap two threads can name — so a channel carries one `i64` and a structure still has no pointer a
+program can hold across a stack. Rung F is untouched by this version.

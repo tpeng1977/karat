@@ -1,0 +1,126 @@
+//! channels: the smallest thing one thread can give another (`12 § 8.84`).
+//!
+//! `chan_new()` answers a handle. `chan_send(h, v)` appends one `i64` to the queue the handle
+//! names and `chan_recv(h)` waits for one and answers it. Nothing else — no close, no bound, no
+//! message type — because a queue one thread fills and another drains is what a program needs
+//! before it can hand work out; the rest is a program's own business.
+//!
+//! The demo moves numbers in both directions:
+//!
+//!   * `feed` fills a channel and `sink` drains it, on two threads the program started, and the
+//!     sum `sink` returns must equal the sum the main thread computes alone;
+//!   * then the main thread fills a channel itself and a second `sink` thread drains it, so the
+//!     direction is reversed and the same sum must come back again.
+//!
+//!   karat run   examples/channels
+//!   karat build examples/channels --run
+//!
+//! Nothing here depends on the clock or on scheduling order: the queue holds every value until
+//! somebody reads it, so the two engines agree on every byte, and a run prints the same bytes
+//! twice.
+
+/// `1000` values, `i % 5` each — the payload the demo moves. One number so both threads agree on
+/// how much is coming without a second channel.
+fn count() -> i64
+    ens { result == 1000 }
+{
+    1000
+}
+
+/// Send one value per step; the answer is how many were sent, so a `thread_join` can check it.
+fn feed(h: i64) -> i64
+    req { 0 < h }
+    ens { result == 1000 }
+{
+    let n = count();
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        chan_send(h, i % 5);
+        i += 1;
+    }
+    i
+}
+
+/// Receive `count()` values and answer their sum. `chan_recv` on an empty queue waits, so this
+/// thread idles until the sender has something to give — which is the whole point of the pair.
+fn sink(h: i64) -> i64
+    req { 0 < h }
+    ens { 0 <= result }
+{
+    let n = count();
+    let mut k = 0;
+    let mut s = 0;
+    while k < n
+        invariant { 0 <= k }
+        invariant { k <= n }
+        decreases { n - k }
+    {
+        s += chan_recv(h);
+        k += 1;
+    }
+    s
+}
+
+/// The same sum computed on one thread: `sink`'s answer has to be this number.
+fn alone() -> i64
+    ens { 0 <= result }
+{
+    let n = count();
+    let mut i = 0;
+    let mut s = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        s += i % 5;
+        i += 1;
+    }
+    s
+}
+
+fn main() {
+    let n = count();
+    println!("  karat channels · {} values, two directions, one sum (`12 § 8.84`)", n);
+
+    // A handle is a number from the channel table; a thread handle comes from another table,
+    // and the two never collide because neither is ever reused.
+    let h1 = chan_new();
+    let t1 = thread_start(feed, h1);
+    let t2 = thread_start(sink, h1);
+    let fed = thread_join(t1);
+    let got = thread_join(t2);
+    println!("  handles chan {} thread {} {}", h1, t1, t2);
+
+    let want = alone();
+    println!("  fed {} got {} want {}", fed, got, want);
+    println!("  agree {}", got == want && fed == n);
+
+    // The other direction: this thread fills, a thread the program started drains. A second
+    // channel, because a handle is a queue and a queue that was drained is empty.
+    let h2 = chan_new();
+    let t3 = thread_start(sink, h2);
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        chan_send(h2, i % 5);
+        i += 1;
+    }
+    let back = thread_join(t3);
+    println!("  back {} want {} agree {}", back, want, back == want);
+
+    // A send answers 0 and a value crosses unchanged: `-1` arrives as `-1`.
+    let h3 = chan_new();
+    let mut k = -1;
+    let sent = chan_send(h3, k);
+    let seen = chan_recv(h3);
+    println!("  sent {} seen {} agree {}", sent, seen, sent == 0 && seen == k);
+    println!();
+}

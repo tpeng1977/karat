@@ -3407,6 +3407,21 @@ impl Cg {
             // returned. A handle is never reused, so a second join answers the same number
             // (`12 § 8.83`).
             "thread_join" => format!("krt_thread_join({})", a0),
+            // ---- channels (`docs/12 § 8.84`) ---------------------------------------------
+            // Three builtins and three C functions: a handle from `chan_new`, one number appended
+            // by `chan_send`, and one number waited for by `chan_recv`.
+            "chan_new" => {
+                if !args.is_empty() { return err("`chan_new` takes no arguments"); }
+                "krt_chan_new()".to_string()
+            }
+            "chan_send" => {
+                if args.len() != 2 { return err("`chan_send` takes (handle, value)"); }
+                format!("krt_chan_send({}, {})", a0, a1)
+            }
+            "chan_recv" => {
+                if args.len() != 1 { return err("`chan_recv` takes (handle)"); }
+                format!("krt_chan_recv({})", a0)
+            }
             "gpu_device" => "krt_gpu_device()".to_string(),
             // ---- sockets (`docs/12 § 8.81`) ---------------------------------------------
             // The same six builtins the interpreter has, lowered to six C functions that call
@@ -3940,6 +3955,7 @@ impl Cg {
                         | "tcp_accept" | "tcp_read" | "tcp_write" | "tcp_close" => Ty::I64,
                         "par_run" | "gpu_run" => Ty::I64,
                         "thread_start" | "thread_join" => Ty::I64,
+            "chan_new" | "chan_send" | "chan_recv" => Ty::I64,
                         "args" => Ty::Arr(Box::new(Ty::Str)),
                         "zeros" => Ty::Arr(Box::new(Ty::I64)),
                         other => return err(format!("cannot infer the type of `{other}()`")),
@@ -4514,6 +4530,92 @@ static int64_t krt_thread_join(int64_t h) {
     return s->value;
 }
 
+/* ---- a channel: the smallest thing one thread can give another (`12 § 8.84`) ----
+   `chan_new()` answers a handle, `chan_send(h, v)` appends one number, `chan_recv(h)` blocks until
+   there is one. One lock and one condition variable per channel, a ring that doubles when it fills
+   (rule 10: a capacity a program can exceed, never one written into a program), and no `chan_close`
+   — a program that stops reading leaves its queue to the process, which is what a thread's own
+   stack already does when it ends. */
+#ifdef _WIN32
+typedef CRITICAL_SECTION krt_lock;
+typedef CONDITION_VARIABLE krt_cv;
+static void krt_lock_init(krt_lock* l) { InitializeCriticalSection(l); }
+static void krt_lock_enter(krt_lock* l) { EnterCriticalSection(l); }
+static void krt_lock_leave(krt_lock* l) { LeaveCriticalSection(l); }
+static void krt_cv_init(krt_cv* c) { InitializeConditionVariable(c); }
+static void krt_cv_wait(krt_cv* c, krt_lock* l) { SleepConditionVariableCS(c, l, INFINITE); }
+static void krt_cv_wake(krt_cv* c) { WakeConditionVariable(c); }
+#else
+typedef pthread_mutex_t krt_lock;
+typedef pthread_cond_t krt_cv;
+static void krt_lock_init(krt_lock* l) { pthread_mutex_init(l, NULL); }
+static void krt_lock_enter(krt_lock* l) { pthread_mutex_lock(l); }
+static void krt_lock_leave(krt_lock* l) { pthread_mutex_unlock(l); }
+static void krt_cv_init(krt_cv* c) { pthread_cond_init(c, NULL); }
+static void krt_cv_wait(krt_cv* c, krt_lock* l) { pthread_cond_wait(c, l); }
+static void krt_cv_wake(krt_cv* c) { pthread_cond_signal(c); }
+#endif
+
+typedef struct {
+    krt_lock lock;
+    krt_cv cv;
+    int64_t* buf;      /* a ring of `cap` numbers; `head` is the oldest */
+    int64_t cap, head, count;
+} krt_chan;
+
+static void krt_chan_grow(krt_chan* c) {
+    int64_t cap = c->cap ? c->cap * 2 : 64;
+    int64_t* b = (int64_t*)krt_alloc((size_t)cap * sizeof(int64_t));
+    for (int64_t i = 0; i < c->count; i++) b[i] = c->buf[(c->head + i) % c->cap];
+    if (c->buf) free(c->buf);
+    c->buf = b; c->cap = cap; c->head = 0;
+}
+
+static krt_chan** krt_chan_tab;
+static int64_t krt_chan_cap, krt_chan_len;
+
+static int64_t krt_chan_new(void) {
+    if (krt_chan_len >= krt_chan_cap) {
+        int64_t cap = krt_chan_cap ? krt_chan_cap * 2 : 64;
+        krt_chan** t = (krt_chan**)krt_alloc((size_t)cap * sizeof(krt_chan*));
+        for (int64_t i = 0; i < krt_chan_len; i++) t[i] = krt_chan_tab[i];
+        if (krt_chan_tab) free(krt_chan_tab);
+        krt_chan_tab = t; krt_chan_cap = cap;
+    }
+    krt_chan* c = (krt_chan*)krt_alloc(sizeof(krt_chan));
+    c->buf = NULL; c->cap = 0; c->head = 0; c->count = 0;
+    krt_lock_init(&c->lock); krt_cv_init(&c->cv);
+    krt_chan_tab[krt_chan_len] = c;
+    krt_chan_len += 1;
+    return krt_chan_len;    /* 1-based, and never reused, like a thread handle */
+}
+
+static krt_chan* krt_chan_at(int64_t h) {
+    if (h < 1 || h > krt_chan_len) krt_fatal("unknown channel handle");
+    return krt_chan_tab[h - 1];
+}
+
+static int64_t krt_chan_send(int64_t h, int64_t v) {
+    krt_chan* c = krt_chan_at(h);
+    krt_lock_enter(&c->lock);
+    if (c->count == c->cap) krt_chan_grow(c);
+    c->buf[(c->head + c->count) % c->cap] = v;
+    c->count += 1;
+    krt_lock_leave(&c->lock);
+    krt_cv_wake(&c->cv);
+    return 0;
+}
+
+static int64_t krt_chan_recv(int64_t h) {
+    krt_chan* c = krt_chan_at(h);
+    krt_lock_enter(&c->lock);
+    while (c->count == 0) krt_cv_wait(&c->cv, &c->lock);
+    int64_t v = c->buf[c->head];
+    c->head = (c->head + 1) % c->cap;
+    c->count -= 1;
+    krt_lock_leave(&c->lock);
+    return v;
+}
 /* ---- the OpenCL device, when there is one ----
    Loaded at run time, so an executable built here still starts on a machine with no driver.
    Every failure path falls back to `krt_par_run`: a GPU is an accelerator, not a requirement. */

@@ -184,6 +184,15 @@ place, because `IN_WORKER` is the one-layer rule in this engine; a thread the OS
 compiled runtime runs on the caller's stack for the same reason. One number goes in and one number
 comes back, which is what the language's missing closures cost.
 
+A channel is the other direction, and it is shared rather than copied (`12 § 8.84`): `Interp` keeps
+`chans: Arc<Mutex<Vec<Arc<Chan>>>>`, and both worker shapes — `thread_start` and `par_run` — clone
+that `Arc` into the fresh `Interp` they build before the prelude runs, so `chan_new()` in one thread
+and `chan_recv(h)` in another name one queue. The queue is a `VecDeque` under a `Mutex` with a
+`Condvar`; a `recv` on an empty queue waits, and nothing times it out. The compiled runtime keeps
+the same shape — a ring under a `CRITICAL_SECTION` and a `CONDITION_VARIABLE` on Windows, a
+`pthread_mutex_t` and a `pthread_cond_t` elsewhere — so `examples/channels` prints the same 212
+bytes from both engines.
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs

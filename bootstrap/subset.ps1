@@ -105,7 +105,13 @@ $built = @(
     # `thread_start`/`thread_join` a measurement in the `c` backend rather than a claim — the
     # binary's `handles` and `agree` lines have to be the evaluator's, byte for byte.
     @{ name = 'threads'; args = @() }
+    # v1.07 adds a fourth: `channels` moves numbers between threads both ways — a queue one
+    # thread fills and another drains — and the row is what makes `chan_new`/`chan_send`/
+    # `chan_recv` a measurement in the `c` backend. The binary's `agree` lines have to be the
+    # evaluator's, byte for byte, in both directions.
+    @{ name = 'channels'; args = @() }
 )
+
 
 # Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
 # nonzero exit and a diagnostic, and it prints the tool's own first line — which is the only
@@ -117,7 +123,9 @@ $refused = @(
     @{ name = 'net-talk' }
     @{ name = 'http-serve' }
     @{ name = 'threads' }
+    @{ name = 'channels' }
 )
+
 
 $passed = 0
 foreach ($case in $cases) {
