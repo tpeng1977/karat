@@ -8536,9 +8536,13 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
                     n = d - 55;
                 }
                 if n < 0 {
-                    break;
+                    // `_` between digits is a separator: `0x0000_2000_0000_0000` (`12 § 8.13`).
+                    if d != 95 {
+                        break;
+                    }
+                } else {
+                    v = v * 16 + n;
                 }
-                v = v * 16 + n;
                 i += 1;
             }
             S[S_POS] = skip_suffix(src, i);
@@ -8547,10 +8551,11 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         }
         loop invariant { i >= p } {
             let d = byte_at(src, i);
-            if d < 48 || d > 57 {
+            if d >= 48 && d <= 57 {
+                v = v * 10 + (d - 48);
+            } else if d != 95 {
                 break;
             }
-            v = v * 10 + (d - 48);
             i += 1;
         }
         // `1.5` — a decimal point followed by a digit is a double, and the word left in `rax` is
@@ -9508,7 +9513,7 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         }
         return true;
     }
-    S[S_ERR] = 21;
+    fail_name(src, p, e);
     false
 }
 
@@ -12531,6 +12536,16 @@ fn fail(S: [i64], src: str) {
     exit(65);
 }
 
+/// An identifier that names nothing — not a parameter, not a local, not a function, not a
+/// constant. It gets its own sentence: `cannot parse near byte N (check 21)` used to name the
+/// position the parse had already reached rather than the name the reader had written, and a
+/// call to a name this unit never declares is the one thing a direct backend must not turn into
+/// a call to an address nobody wrote (`12 § 8.13`, `12 § 8.88`).
+fn fail_name(src: str, a: i64, b: i64) {
+    eprintln!("karatn: `{}` is not a name this unit declares (12 § 8.13)", substr(src, a, b));
+    exit(65);
+}
+
 /// A parameter list: names, with the declared type recorded as a kind. Every value is an `i64`,
 /// so the type decides nothing about the *width* of the value — it decides what the value *is*:
 /// `xs[i]` on a `[i64]` or a `bytes` is an eight-byte element, and a `str` is written by `{}` as
@@ -13420,15 +13435,42 @@ fn parse_const(src: str, S: [i64]) -> bool {
     }
     let mut v = 0;
     let mut i = q;
-    loop invariant { i >= q } {
-        let d = byte_at(src, i);
-        if d < 48 || d > 57 {
-            break;
+    // A `const` value is a literal, and a literal may be hexadecimal or carry `_` between its
+    // digits: `const DEV: i64 = 0x0000_2000_0000_0000;` is how an address is written down. Until
+    // v1.12 this loop read the `0`, stopped at the `x`, and then tried to read the rest as a
+    // struct constructor — the refusal named a later `;` instead of the literal (`12 § 8.13`).
+    if byte_at(src, q) == 48 && (byte_at(src, q + 1) == 120 || byte_at(src, q + 1) == 88) {
+        i = q + 2;
+        loop invariant { i >= q + 2 } {
+            let d = byte_at(src, i);
+            let mut n = -1;
+            if d >= 48 && d <= 57 {
+                n = d - 48;
+            } else if d >= 97 && d <= 102 {
+                n = d - 87;
+            } else if d >= 65 && d <= 70 {
+                n = d - 55;
+            }
+            if n < 0 {
+                if d != 95 {
+                    break;
+                }
+            } else {
+                v = v * 16 + n;
+            }
+            i += 1;
         }
-        v = v * 10 + (d - 48);
-        i += 1;
-    }
-    if i == q {
+    } else {
+        loop invariant { i >= q } {
+            let d = byte_at(src, i);
+            if d >= 48 && d <= 57 {
+                v = v * 10 + (d - 48);
+            } else if d != 95 {
+                break;
+            }
+            i += 1;
+        }
+    }    if i == q {
         if byte_at(src, q) == 34 {
             // `const RULE: str = "…";` — a string constant is the literal under another name. It
             // is folded where the name is read, exactly as a number is, so no frame is needed and

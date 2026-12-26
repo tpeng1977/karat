@@ -1,3 +1,61 @@
+## v1.12 — an unknown name is refused by name: the hole v1.11 named, and a `const` that reads `0x…`
+
+v1.11 ended with a sentence about the two compilers in `bootstrap/`: they type what they are given
+and emit `fn___store8(...)`, a C call to a function no unit declared, and exit 0. Whether that was
+a program depended on luck — on whether the unit happened to hold something of that bare name. A
+unit assembled with its dependencies did, because the root file keeps the bare name; a unit of one
+file did not, so `examples/http-demo` and `bootstrap/lexer` came out as C naming functions nobody
+had declared in the same translation unit, and `examples/no-os` came out as C naming a machine
+intrinsic neither compiler had ever been told could be missing.
+
+This version closes it where the sentence said it belonged, in the front end both compilers share.
+`karatc` grows one helper, `call_refuse`, called from the two places that used to print a name with
+no declaration behind it — a callee whose `fn` the unit does not have, and a function address taken
+for `par_run`/`gpu_run` — and prints `karatc: a call to x: this unit declares no function of that
+name (12 § 8.13)`. The emitter still writes the symbol so the C it has already produced stays
+parseable, and `compile` then refuses to finish: *2 error(s) — no C written*, exit 65, the same
+status it uses for a unit it cannot lower. `karatn` changes its last arm in `expr_prim0`: an
+identifier that is not a parameter, a local, a function or a constant used to set `S_ERR = 21`, and
+`fail` then said `cannot parse near byte N (check 21)` — a sentence about a byte offset the parse
+had already reached, for a word the reader had written. It now calls `fail_name`, which prints
+`karatn: x is not a name this unit declares (12 § 8.13)` and exits 65.
+
+The gate that measures the two compilers against each other moved, and its movement is the point:
+`tests/agree.ps1` went from 12 accepted / 12 refused to **9 / 15**, and the three rows that moved
+are `http-demo`, `lexer` and `no-os` — exactly the rows where an unknown name had been written into
+the output, now "both say refused, exit 65". That is agreement about a program neither compiler
+claims to have compiled, which is the only kind of agreement that crate was ever entitled to. It is
+not a narrowing of what `karatc` can compile: `bootstrap/subset.ps1` still measures 10/10 crates
+built, linked, run and compared with `karat run`, because those units are assembled with their
+dependencies and the names are *not* unknown.
+
+Underneath the same refusal was a literal `karatn` could not read: `const DEV: i64 =
+0x0000_2000_0000_0000;` in `examples/no-os` was scanned as the number `0`, then as a struct
+constructor, and refused at a later `;` with `check 93` — a sentence about a semicolon for a literal
+written correctly. A `const` now reads hexadecimal (`0x`/`0X`) and `_` between digits, and so does
+the expression reader, so the address parses and the refusal that follows is the one about the name.
+
+Measured: `karatc` 422,838 B and `karatn` 798,208 B (they were 421,763 and 796,672); `stage1.c`
+**159,399 B** with FNV-1a `D53FB452B7EE1D43` (was 158,912 B / `1DC04031E6BEE7B9`), `cc` builds
+stage 2 at 353,074 B and the two C files are byte-identical, so the fixpoint still closes through
+the compiler it builds; `karatn` writes a **1,026,048 B** PE32+ from its own 14,805-line source,
+`karat build` builds `karatn-c.exe` (813,195 B) that writes the same bytes, `karat native
+bootstrap/karatc` is 341,504 B of machine code that writes the same C as the C route (520,091 B),
+and `karat native examples/no-os --no-os` is still a 4,608 B image that imports nothing.
+
+Fifteen gates, all green: `karat check` 29 crates / 31 files / 0 errors / 4 warnings; `agree` 28
+checks, 9 within `karatc`'s subset and 15 refused, 0 known defect (`no-os: both say refused, exit
+65`); `subset` 10/10, 7/7, 10 refused by name; `selfhost` 159,399 B / `D53FB452B7EE1D43`, 4/4;
+`karatn` 190/190; `run` 6/6; `native` 26/26 (328,704 B); `no-os` 1 image, 4,608 B, 24 bytes agreed;
+`diff` 90 files / 175,863 tokens; `shape` 90 files / 1,221 items; `census` 90 files / 801
+functions / 16,743 statements; `gui` 21/21; `ladder` 7/7; `proofs` 19 crates / 131 comparisons, 0
+failures; `bench` passes.
+
+What this version still does not do, said plainly: the freestanding image is the Rust backend's —
+neither `karatc` nor `karatn` can emit `--no-os`, they can only refuse the crate that needs it, and
+that refusal is now the honest one. Emitting an image with no import table from a compiler that was
+itself bootstrapped is the next item on rung F.
+
 ## v1.11 — an image with no operating system: `--no-os`, two machine intrinsics, and a gate that is the machine
 
 Rungs A–E each added something a program can reach, and every one of them arrives through an
@@ -59,7 +117,7 @@ what they are given and emit `fn___store8(...)` — a C call to a function no un
 `karatc` and `karatn` accept the crate and write 2,184 B that `cc` then refuses to link, and
 `tests/agree.ps1` records it as "both say wrote 2184 B" (agreement about an output that is not a
 program). Closing it belongs to the front end both of them share, and it is the first item after
-this version.
+this version — v1.12 did that (`12 § 8.89`).
 
 ## v1.10 — a scheduler: jobs a program hands to threads it did not start
 

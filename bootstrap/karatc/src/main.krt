@@ -1130,6 +1130,14 @@ fn show_refuse(S: [i64], nm: str, what: str) {
         what
     );
 }
+/// A name used as a function — a callee or an address — that no `fn` in this unit declares.
+/// Until v1.12 this fell through to `fn_<name>`, and the C named a function nobody had written:
+/// the unit was printed with exit 0 and `cc` refused to link it, which made an unknown name look
+/// like a backend failure (`12 § 8.13`, `12 § 8.88`).
+fn call_refuse(S: [i64], nm: str) {
+    S[S_NERR] += 1;
+    eprintln!("karatc: a call to `{}`: this unit declares no function of that name (12 § 8.13)", nm);
+}
 
 /// One field of `self`, rendered by the field's type. The order of the tests is the order of the
 /// type constants: the five scalars, then `bytes`, then an aggregate of known layout, then an
@@ -2494,6 +2502,8 @@ fn emit_fn_ref(N: [i64], src: str, T: [i64], S: [i64], a4: i64) {
     let fi = fn_index_owned(src, S, nm, -1);
     if fi >= 0 {
         print_pfx(S, S[FN + fi * 5 + 4]);
+    } else {
+        call_refuse(S, nm);
     }
      print!("{}", nm);
 }
@@ -3063,6 +3073,7 @@ fn emit_call(N: [i64], src: str, T: [i64], S: [i64], A: [i64], n: i64) {
             print_pfx(S, S[FN + fi * 5 + 4]);
              print!("{}", substr(src, s, e));
         } else {
+            call_refuse(S, substr(src, s, e));
              print!("fn_");
              print!("{}", substr(src, s, e));
         }

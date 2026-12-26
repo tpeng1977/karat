@@ -1452,6 +1452,16 @@ status, and identical stdout once the wall-clock numbers are masked, including t
 column in the table the demo prints. Ten other crates are refused by name with the reason, and the
 gate checks that each is still refused: a boundary that is a row in a script cannot quietly move.
 
+**One name, and no declaration behind it (v1.12).** The prefix rule above has a consequence that
+took two versions to admit: a call whose callee the unit never declares cannot be given a prefix,
+because there is no file to take it from, and `karatc` printed the bare name and exited 0. In a
+unit assembled with its dependencies that was invisible — `fn_rule` was a function `vendor/cli`
+had written — and in a unit of one file it was a C file naming a function nobody had declared.
+Both compilers now refuse the name (`12 § 8.89`): `karatc` counts it and writes no unit, `karatn`
+names the identifier instead of naming the byte its parse had reached. The same paragraph reads a
+literal it used to refuse: `0x0000_2000_0000_0000` is a hexadecimal `const` with `_` separators,
+which `karatn` had been reading as the number `0` and then as a struct constructor.
+
 ### 8.14 `&T`, `&mut T`, and a receiver that is already an address
 
 The static pass reads a reference as `TY_REF + inner` — a distinct tag above `TY_ARR` so that
@@ -5208,14 +5218,14 @@ system*, and without it `__store8`/`__load8` are refused as *writes to an addres
 has an operating system*, where the CRT already gave the program a heap and an address means
 nothing. The refusal is by name, with the reason on the line, as rule 1 requires.
 
-**The one boundary this does not close.** The two compilers in `bootstrap/` are not the two
-backends above: they type what they are given and emit `fn___store8(...)` — a C call to a function
-that no unit declared — so `karatc` and `karatn` *accept* this crate and write 2,184 B of C that
-`cc` then refuses to link (`tests/agree.ps1` says so on its row: "both say wrote 2184 B", which is
-agreement about an output that is not a program). The Rust backends refuse it by name on both
-sides, and the freestanding gate measures those two refusals; closing the hole belongs to the
-front end both bootstrapped compilers share (`12 § 8.13` — a call to a name the unit never
-declared), not to this backend, and it is the first item on the list after this version.
+**The boundary it named, closed.** v1.11 said of this crate that the two compilers in `bootstrap/`
+type what they are given and emit `fn___store8(...)` — a C call to a function no unit declared —
+so both *accept* it and write 2,184 B that `cc` refuses to link. v1.12 closed that hole where the
+sentence said it belonged, in the front end the two bootstrapped compilers share: a callee or a
+function address that no `fn` in the unit declares is now refused by name, with the unit not
+written, and a bare identifier that names nothing is refused by the name the reader wrote.
+`tests/agree.ps1`'s row changed from "both say wrote 2184 B" to "both say refused, exit 65" —
+agreement about a program neither compiler claims to have compiled (`12 § 8.89`).
 
 **Why the import table had to become a parameter.** The three ordinary images keep their
 descriptor at offset 0 of `.rdata` and their ILT/IAT right after it, and every string a program
@@ -5272,6 +5282,51 @@ underneath — and the next rung's question is what a program does once it *is* 
 frames, its own `ud2`, its own `hlt` loop. `examples/hello-os` is the sample written for that
 question, and it is still refused by name by both compilers, because the dialect it needs is not
 this language yet.
+
+### 8.89 An unknown name is refused by name, not written as `fn_<name>`
+
+A call to a name no `fn` in the unit declares is the smallest thing a compiler can get wrong in a
+way that does not look wrong. `karatc` used to print `fn_` and the name it was given and carry on:
+the C was syntactically a call, the exit status was 0, and whether the program existed depended
+entirely on whether the unit happened to contain something of that bare name. A unit assembled
+with its dependencies did — the root file keeps the bare name — and a unit of one file did not, so
+`examples/http-demo`, which reaches `rule` and `row` through `use cli::{row, rule};`, and
+`bootstrap/lexer`, which reaches `pad_left` the same way, both came out as C that named functions
+nobody had declared in that unit. `examples/no-os` was the same hole seen from the other side:
+`__store8` is a machine intrinsic of the Rust backends, and neither bootstrapped compiler had ever
+been told a name could be missing.
+
+v1.12 makes the missing name an error, in the one place each compiler knows the truth:
+
+- `karatc` — `emit_call`'s fallback and `emit_fn_ref` call `call_refuse`, which counts the error
+  and prints `karatc: a call to <name>: this unit declares no function of that name (12 § 8.13)`. The
+  emitter still prints the symbol so the C it has already written stays parseable, and `compile`
+  then refuses to finish: two errors, `no C written`, exit 65 — the same status it uses for a unit
+  it cannot lower.
+- `karatn` — the last arm of `expr_prim0`, where an identifier that is not a parameter, a local, a
+  function or a constant used to set `S_ERR = 21` and let `fail` say `cannot parse near byte N
+  (check 21)`, now calls `fail_name`, which prints `karatn: <name> is not a name this unit declares
+  (12 § 8.13)` and exits 65. The old sentence named the byte the parse had already reached; the
+  new one names the word the reader wrote.
+
+**What this costs, measured.** `tests/agree.ps1` compares the two compilers on 24 sources and its
+split moved from 12 accepted / 12 refused to **9 / 15**: `http-demo`, `lexer` and `no-os` were
+"wrote N bytes" and are now "both say refused, exit 65". Those three are exactly the rows where an
+unknown name had been written into the output, so the gate got more honest, not more lenient — and
+`bootstrap/subset.ps1` still measures 10/10 crates through `karatc` when the unit is assembled with
+its dependencies, which is the case where the name is *not* unknown.
+
+**The literal underneath it.** `karatn` refused `examples/no-os` for a second reason before it
+could even reach the name: `const DEV: i64 = 0x0000_2000_0000_0000;` was read as the number `0`,
+then as a struct constructor, and refused at a later `;` with `check 93` — a sentence about a
+semicolon for a literal the reader had written correctly. v1.12 reads hexadecimal in a `const` and
+`_` between digits in both the `const` value and the expression reader, so the address parses and
+the refusal that follows is the one about the name.
+
+**The fixpoint moved, and stayed a fixpoint.** `bootstrap/karatc` grew by eleven lines and
+`bootstrap/karatn` by 44, so `stage1.c` is now **159,399 B** with FNV-1a `D53FB452B7EE1D43` (was
+158,912 B / `1DC04031E6BEE7B9`), `karatn`'s own image is 798,208 B, and both are still reproduced
+byte for byte by the compiler they build: `selfhost` 4/4, `karatn` **190/190**, `ladder` 7/7.
 
 ## 9. Every core, and the device when there is one
 

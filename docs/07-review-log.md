@@ -3703,3 +3703,52 @@ had measured and a gate that had been silently unable to finish.
   exist, and the four-argument forms take either an `IntPtr` or a `byte[]` as the source, never a
   start index on the pointer side. One `$tailAt = [IntPtr]([int64]($dev + $expectedBytes.Length))`
   and the four-argument form. A gate is code too, and its bugs look like measurements. `kept`.
+## Pass 136 — v1.12, the name with nothing behind it
+
+- **R136-01 — the hole was closed where it was opened, in the shared front end.** v1.11 named it
+  (`fn___store8` written against no declaration, exit 0) and put it first on the list; the obvious
+  alternative was to fix it in the C emitter, which would have left `karatn` — a compiler with no C
+  emitter — writing its own bare symbol one arm later. Both compilers now refuse at the point where
+  each of them knows a name has no declaration: `karatc`'s `emit_call`/`emit_fn_ref` fallbacks
+  (`call_refuse`) and `karatn`'s last arm in `expr_prim0` (`fail_name`). Same sentence, same
+  status, two readers. `fixed`.
+- **R136-02 — the emitter still prints the symbol, and the status still says no.** `call_refuse`
+  does not suppress the `fn_<name>` it used to print, because the C already written must stay
+  parseable while the diagnostic is printed once per call; what changed is that `compile` now reads
+  `S_NERR` and refuses to finish — *2 error(s) — no C written*, exit 65. A partial unit behind a
+  nonzero status is honest; a partial unit behind 0 was not. `kept`.
+- **R136-03 — `check 21` named a byte when the complaint was about a word.** `karatn` refused a
+  genuinely undeclared identifier already, but with `cannot parse near byte N (check 21)` —
+  a sentence whose only specific part is a parse offset the reader cannot map to a line. `fail_name`
+  prints the identifier as the source spelled it and points at `12 § 8.13`, which is the same
+  apparatus the Rust front end uses for the same mistake. `fixed`.
+- **R136-04 — the gate moved 12/12 to 9/15, and that is the gate getting truer.** `agree` counts
+  crates both compilers accept; three of its twelve were `http-demo`, `lexer` and `no-os`, and all
+  three were accepted only because a name in the output happened to exist. Before believing the
+  count had fallen for a good reason, `karatc` was rebuilt from `HEAD` and pointed at the same
+  crates: it refuses `examples/physics` too (`cannot type this let`), so the three rows are not
+  collateral from this change. And `subset` — which assembles units with their dependencies, the
+  case where the names *do* exist — is still 10/10 built, linked, run and compared. Written down
+  because a gate whose number improves when a hole closes is a gate that was measuring hole.
+  `fixed`.
+- **R136-05 — a literal the second compiler could not read, under the same refusal.** `no-os` was
+  refused by `karatn` at `check 93`, a semicolon, for `const DEV: i64 = 0x0000_2000_0000_0000;`:
+  the `const` reader took the `0`, stopped at `x`, and read what followed as a struct constructor,
+  so the complaint landed on the wrong token three lines later. `const` now reads `0x`/`0X` with `_`
+  between digits, and the expression reader takes `_` in both bases. Two refusals, one sentence
+  each, and the one about the name is the one that survives. `fixed`.
+- **R136-06 — `[regex]::Replace` will not take a scriptblock, and CRLF will not stay put.** The
+  first edit passed a scriptblock as the replacement delegate; PowerShell stringified it, the
+  newlines were swallowed, and two fallbacks collapsed into `print!("fn_");print!("fn_");` with a
+  misplaced `} else {`. Rebuilt from `[regex]::Matches` groups plus exact string splicing.
+  Separately, `bootstrap/karatc/src/main.krt` is CRLF and `bootstrap/karatn/src/main.krt` is LF: one
+  whole-file rewrite showed as 9,119 changed lines for an 11-line change. Both are now checked with
+  `git diff --stat` after every edit rather than trusted. `kept`.
+- **R136-07 — every number that had to move, moved together.** The fixpoint is now 159,399 B /
+  `D53FB452B7EE1D43`, stage 2 is 353,074 B, `karatn` is 798,208 B, the image it writes is 1,026,048
+  B, `karatc` as machine code is 341,504 B, and `karatn`'s C route is 813,195 B — and `00`'s
+  census lines moved to 175,863 tokens, 1,221 items, 801 functions / 16,743 statements. Two stale
+  counts were found while doing it and were wrong before this version: `00` said `karatn`'s source
+  was 14,221 lines (it was 14,763 before this pass) and 309 functions (it was 324), and the
+  document line count said 8,574 (10,885 is measured). Stale numbers are not "close enough": they
+  are the reason the measurement, not the paragraph, is the authority. `fixed`.
