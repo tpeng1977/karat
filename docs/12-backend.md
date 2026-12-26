@@ -832,6 +832,7 @@ What is left, all refused **by name with a file and a line**, none of them silen
 | `{}` on a runtime value (`Color`, `Rect`) | `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet; `karat run` prints `Color { … }` `` | a `krt_show_N_Color` per runtime type, emitted the way `krt_show_S_…` is for a struct a crate declares (`§ 8.50`) — the value is the runtime's `krt_color`, so the rendering has to be the runtime's too (`§ 8.64`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
 | `__th0`/`__th1` — a thread a program starts and joins | `error[E-0001]: cannot infer the type of __th0()`, and `runtime: unknown function __th0` from the evaluator | a thread is a second stack and neither engine has one; the direct backend's half is `§ 8.77`, and what is still missing on both sides is a per-thread arena before a thread that allocates may exist |
+| `tcp_listen`, `tcp_listen6`, `tcp_connect`, `tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close` | ``direct backend: the call `tcp_listen(..)` is not in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C``, exit 3 | the direct backend writes PE32+ with three kernel32 imports and no loader of its own; a socket would mean naming `ws2_32.dll` in the import table and calling `WSAStartup` before anything else, which is a second DLL with its own initialisation order (`§ 8.71` did exactly that for one DLL, and the reason it worked is that the CLI, not an initialisation, decided when to call it). `karat build` lowers all eight — `§ 8.81` |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
 any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
@@ -911,6 +912,7 @@ how long it took.
 | `f64`, arrays of anything but `i64`, literals with `[1, 2]`, `push`/`pop`, structs, methods other than `.len()`, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) — and the refusal names the method (``the method `push` ``) rather than calling every method "a method call", which is what it said until v0.82 (§ 8.62) |
 | `ui`, `asm!` | yes | refused by name |
 | `rand`, `cores`, `par_run`, `gpu_run` | yes | refused by name (a runtime library, not a construct) |
+| `tcp_listen`, `tcp_listen6`, `tcp_connect`, `tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close` | yes | refused by name, with the file and the line and a pointer to this section (§ 8.81): a socket in this engine would be a second import DLL and its start-up order, not a convention |
 
 Two decisions inside that table are worth stating rather than leaving to be discovered:
 
@@ -4597,6 +4599,98 @@ compiled engine reached the capability by the other door, ten import slots and `
 Measured: `keep-srv.exe` 73,728 B, `keep-cli.exe` 70,144 B, and the import table is unchanged —
 66 slots, 140 B of descriptors — because every socket call these fixtures use was already in
 the table. Gate 10 **190/190**.
+### 8.81 A socket is a number: eight builtins, and one program holding both ends
+
+`§ 8.73` put ten Win32 socket calls in the import table of images this repository builds, and
+everything measured about networking since — `§ 8.74`'s two families, `§ 8.75`'s accept loop,
+`§ 8.80`'s four requests on one connection — has been measured through them, in fixtures written
+in the subset that lives under `bootstrap/karatn/examples/`. The gap that left was the *language*:
+a program written in `examples/` or in `vendor/` could not open a socket at all, because `__ws`
+is a call to an import slot and the direct-call surface of both reference engines is the builtin
+table. This section closes it, with eight names that mean the same thing in `karat run` and in
+`karat build`:
+
+| builtin | answers |
+|---|---|
+| `tcp_listen(port)` | a handle for `127.0.0.1:port`, or `0` |
+| `tcp_listen6(port)` | a handle for `[::1]:port`, or `0` |
+| `tcp_connect(port)` | a handle for a `127.0.0.1:port` connection, or `0` |
+| `tcp_connect6(port)` | the same for `[::1]:port` |
+| `tcp_accept(listener)` | a handle for the next connection, or `0` |
+| `tcp_read(conn, buf, n)` | the count one read returned, `0` when the peer closed, `-1` on error |
+| `tcp_write(conn, s)` | every byte of `s` sent, and how many went out, or `-1` |
+| `tcp_close(h)` | `0` when the handle was one, `-1` when it was not |
+
+Three decisions are the whole design:
+
+1. **A handle is an `i64` in a table, and the table is what makes the number unforgeable.** Both
+   runtimes hand out `1, 2, 3 …` and never reuse a number, so a closed handle is a *named* runtime
+   error rather than a read of whatever took its place: `error: runtime: `99` is not a listening
+   socket`, measured byte-identical from both engines, exit 1. The interpreter's table is a
+   `HashMap`; the C runtime's is a `uint64_t*` that doubles, because a count of open sockets is
+   not a number this product gets to decide (`AGENTS.md` rule 10).
+2. **`tcp_read` is one read, not one message.** It answers what one `recv` returned, never more
+   than `n` and never more than `len(buf)`. A program that treats a read as a message is the bug
+   `§ 8.80` was written about, and the fixture below demonstrates a short read *on purpose*.
+3. **Loopback only, and no family argument.** `127.0.0.1` and `::1` are the two addresses a test
+   can use twice, in any order, on a machine with no network. A routable address, a timeout, a
+   non-blocking socket and UDP are not here, and the reason they are not is that they are
+   `__ws`'s half — ten slots that already exist and already parse addresses (`§ 8.76`).
+
+**The C route** is six functions in the runtime, one `#include` pair, and one library:
+
+- `winsock2.h` and `ws2tcpip.h` are included **before** `windows.h`, in the same `#if defined(_WIN32)`
+  block that already brings in `fcntl.h`. `windows.h` pulls in the old `winsock.h` unless this
+  header's guard is set first, and then `WSAStartup` is an undeclared identifier — the one ordering
+  rule this section has, and it is a rule because the failure is not a warning.
+- the handle table, `WSAStartup` once, and `SO_REUSEADDR` on every listener: a gate that runs the
+  same fixture twice must not fail because the last run's connection is in `TIME_WAIT`.
+- `cc` gets `-lws2_32` **unconditionally** on Windows (not "when this crate uses sockets"), for the
+  same reason the runtime is emitted with every crate: a test that decided whether to name the
+  library would be a second opinion about what the emitted C contains. A hand build needs the same
+  flag, and `tests/proofs.ps1` — which rebuilds each crate's C with `-ftrapv` and an independent
+  opinion — now names it too, because the first version of this change linked without it and the
+  audit said `cc -ftrapv failed to build the emitted C`, which is the gate doing its job.
+
+**The measurement**: `examples/net-talk` is one program that is both ends of one conversation —
+it listens, connects to itself, accepts, writes, reads, replies, reads the reply, and closes.
+The kernel completes the handshake into the listener's backlog, so `tcp_connect` returns before
+the `accept` that collects it and nothing here waits on anything but its own peer. Nine lines,
+from `karat run` and from the binary, byte for byte:
+
+```
+handles 1 2 3
+sent 7 got 7 sum 465          KARAT-1, added up one byte at a time: 75+65+82+65+84+45+49
+back 3 got 3 sum 228          ok\n, the same question the other way
+tail 3 got 3                  ten bytes asked for, three sent: a short read is a short read
+close 0 0 0
+handles6 4 5 6
+sent6 3 got 3 sum 205         v6!
+```
+
+The handles are `1 2 3` in *both* runtimes because a handle is handed out in the order a socket
+is made; the sums are computed on the program's side from the bytes that arrived, so a line that
+prints `465` is a line that proves the payload crossed. The client closes first on purpose: the
+side that sends the first `FIN` is the side the kernel parks in `TIME_WAIT`, and if that side held
+the listening port the second run of the fixture would be refused the port it had just released
+— the one failure mode a socket test has that has nothing to do with the code under test.
+
+**What is still not true.** `vendor/net`'s `Conn` now calls `tcp_read`/`tcp_write` instead of
+answering `Ok(buf.len())`, and `is_open` is `self.id != 0` rather than `true` (`docs/09 § 10`),
+but the crate is still `karat check` only: its `read` takes `&mut [u8]` and the slice forms
+(`[..n]`, `b"…"`, `?`) are the specification's dialect, not the evaluated subset. And its
+`respond` writes a constant head — deciding a status from the path needs a `&[u8]` → `str` step
+the dialect does not have, which is why the compiled engine does that comparison in bytes
+(`§ 8.75`). Neither of these is a socket claim; both are named where they stand.
+
+The gates that now measure this: `bootstrap/subset.ps1` has a row for `net-talk` in the table of
+crates `karat build` accepts and `karatc` refuses — `karat build net-talk` must print what
+`karat run` prints, line for line — and a row in the refused table, where `karatc` says
+`cannot type this `let``; `tests/proofs.ps1` rebuilds the same C with `-ftrapv` and compares it
+against the interpreter; `tests/agree.ps1` sees `net-talk` refused by both builds of `karatc`
+(they are one compiler, so they refuse as one); and `karat native examples/net-talk` answers
+with the row above, exit 3.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

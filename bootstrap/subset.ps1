@@ -81,9 +81,17 @@ $cases = @(
 # `args` is what the demo needs to run; `mask` is a pattern for the lines the two engines are
 # allowed to disagree about, and every such entry names why it is allowed.
 #
-# **Empty as of v0.66.** `compute` and `accel` were the last two rows, both waiting on
+# **Empty from v0.66 to v1.01.** `compute` and `accel` were the last two rows, both waiting on
 # `par_run`/`gpu_run` (`12 § 8.47`); every crate the `c` backend builds, `karatc` now builds too.
-$built = @()
+#
+# v1.02 puts one row back, and it is a socket crate: the eight `tcp_*` builtins are preludes in
+# the Rust backend's two engines and absent from `karatc`, whose own emitter has `__ws` instead
+# (`12 § 8.73`, `§ 8.81`). What the row measures is the part that matters and that nothing else
+# measures: the binary `karat build` writes must print what `karat run` prints, through real
+# sockets, on the same box.
+$built = @(
+    @{ name = 'net-talk'; args = @() }
+)
 
 # Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
 # nonzero exit and a diagnostic, and it prints the tool's own first line — which is the only
@@ -92,6 +100,7 @@ $refused = @(
     @{ name = 'hello-os' }
     @{ name = 'net-service' }
     @{ name = 'gpu-kernel' }
+    @{ name = 'net-talk' }
 )
 
 $passed = 0

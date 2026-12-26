@@ -165,10 +165,17 @@ Since v1.01 the compiled half also frames a request *past* its headers: `keep-sr
 `Content-Length` body bytes before it looks at the next request, keeps a cursor so two requests
 handed over in one 85-byte write are two requests, and serves one connection until a request says
 `close` (`12 § 8.80`), with `keep-cli.krt` reading four answers on one socket and a fifth on a
-fresh one. That is what makes the missing four builtins the whole of the gap: the protocol half and
-the framing half now both exist, and `vendor/net` needs `tcp_listen`, `tcp_accept`, `tcp_read` and
-`tcp_write` in the interpreter and the C backend before its `Conn` bodies can be written by a
-program rather than by the host.
+fresh one. Since v1.02 the socket is in the language and not only in the images: eight builtins —
+`tcp_listen`/`tcp_listen6`, `tcp_connect`/`tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`,
+`tcp_close` — exist in the interpreter and in the C backend, each answers an `i64` handle drawn from
+a table that never reuses a number, and `examples/net-talk` is one program that is both ends of one
+conversation over `127.0.0.1` and then over `::1`, printing the same nine lines from `karat run` and
+from its binary (`12 § 8.81`). `vendor/net`'s `Conn` bodies call `tcp_read` and `tcp_write` now, and
+`is_open` is `self.id != 0` rather than `true`, so the crate is a declaration *with* bodies — still
+`karat check` only, because `&mut [u8]`, `?` and `b"…"` are the specification's dialect — and its
+`respond` writes a constant head, because choosing a status from the path needs a `&[u8]` → `str`
+step the dialect does not have, which is why the compiled engine compares bytes instead
+(`12 § 8.75`).
 
 A thread is the same shape one rung up: `__th0(start, param)` is `CreateThread` and `__th1(h)` is
 `WaitForSingleObject`, both emitted rather than called through a library, with `__caddr(f)` as the

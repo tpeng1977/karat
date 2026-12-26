@@ -1,3 +1,73 @@
+## v1.02 — a socket is a number: eight builtins, and one program holding both ends
+
+Rung D closes, and it closes in the language rather than in the images. Everything measured about
+networking in this repository since v0.94 was measured through `__ws`, a call to one of ten import
+slots — which means it was measured in fixtures written in the subset under
+`bootstrap/karatn/examples/`, and a program under `examples/` or `vendor/` could not open a socket
+at all. The gap was never the wire; it was the builtin table.
+
+Eight names now mean the same thing in `karat run` and in `karat build`: `tcp_listen(port)` and
+`tcp_listen6(port)` (a handle for `127.0.0.1:` / `[::1]:port`, or 0), `tcp_connect` and
+`tcp_connect6` (the other end), `tcp_accept(listener)`, `tcp_read(conn, buf, n)` (the count one read
+returned, 0 for a peer that closed, -1 for an error), `tcp_write(conn, s)` (every byte, and how many
+went out, or -1) and `tcp_close(h)` (0 when the handle was one, -1 when it was not).
+
+Three decisions are the design. A handle is an `i64` in a table, and the table is what makes the
+number unforgeable: both runtimes hand out 1, 2, 3 … and never reuse a number, so a closed handle is
+a *named* error — `error: runtime: `99` is not a listening socket`, byte-identical from both engines,
+exit 1 — instead of a read of whatever took its place. `tcp_read` is one read and not one message:
+it answers what one `recv` returned, never more than `n` and never more than `len(buf)`, because a
+program that treats a read as a message is the bug `§ 8.80` was written about. And both listener
+families are loopback only: `127.0.0.1` and `::1` are the two addresses a test can use twice, in any
+order, on a machine with no network, and a routable address, a timeout, a non-blocking socket and UDP
+are `__ws`'s half, which already exists.
+
+The C route is six functions in the runtime, two headers and one library flag. `winsock2.h` and
+`ws2tcpip.h` are included **before** `windows.h`, because `windows.h` pulls in the old `winsock.h`
+unless this header's guard is set first and then `WSAStartup` is an undeclared identifier; the
+handle table is a `uint64_t*` that doubles, because how many sockets a program may open is not a
+number this product decides; every listener sets `SO_REUSEADDR`, so running the same fixture twice
+does not fail on the last run's `TIME_WAIT`; and `cc` is given `-lws2_32` unconditionally on Windows,
+for the same reason the runtime is emitted with every crate — a test that decided whether to name the
+library would be a second opinion about what the emitted C contains.
+
+The measurement is `examples/net-talk`, one program that is both ends of one conversation: it
+listens, connects to itself, accepts, writes seven bytes, reads seven and sums them to **465**
+(75+65+82+65+84+45+49, the bytes of `KARAT-1`), replies `ok\n` in three bytes and reads them back as
+**228**, asks for ten and is answered **three** (a short read on purpose), closes, and then does the
+same over `::1` — handles **4 5 6**, sum **205**. The handles are `1 2 3` in *both* runtimes because
+a handle is handed out in the order a socket is made, and the binary `karat build` writes prints the
+same nine lines as `karat run`, byte for byte. The client closes first on purpose: the side that
+sends the first `FIN` is the side the kernel parks in `TIME_WAIT`, and if that side held the
+listening port the second run would be refused the port it had just released.
+
+`vendor/net` stops being a declaration with stubs. `Conn::read` calls `tcp_read` and turns -1 into
+`Err`, `respond` calls `tcp_write` and turns -1 into `Err`, `is_open` is `self.id != 0` and
+`Conn::from_handle` is the one constructor. It is still `karat check` only — `&mut [u8]`, `?` and
+`b"…"` are the specification's dialect, not the evaluated subset — and its `respond` still writes a
+constant head, because choosing a status from the path needs a `&[u8]` → `str` step the dialect does
+not have; that comparison is what the compiled engine does in bytes (`§ 8.75`). Both gaps are named
+in the crate's own header rather than left for a reader to discover.
+
+Gates. `bootstrap/subset.ps1` gains a `$built` row — the table that was empty from v0.66 — requiring
+`karat build net-talk` to print what `karat run` prints, line for line, and a `$refused` row where
+`karatc` says `cannot type this let`; result **9/9 compiled, 1/1 built by the C backend and
+identical to `karat run`, 4 refused by name**. `tests/proofs.ps1` had to learn `-lws2_32`, because
+its first run said `cc -ftrapv failed to build the emitted C` — the audit doing exactly its job: a
+hand build must link what the shipped binary links. `tests/agree.ps1` **20 checks / 0 failures**,
+with `net-talk` refused by both builds of `karatc` (one compiler, two ways to build it, so one
+refusal); `bootstrap/selfhost.ps1`'s drift check made `bootstrap/karatc/krt_runtime.h` a required
+part of this change — regenerated, **1,866 lines / 71,098 B**.
+
+Measured: `net-talk.exe` 267 KB, `karat run` and the binary agreeing on 9 lines, `karat native
+examples/net-talk` refused at exit 3 with ``the call `tcp_listen(..)` is not in the direct subset
+yet``, `check examples vendor --deny-warnings` 18 crates / 18 files / 0 warnings, `tests/native.ps1`
+**26/26** over 328,704 B of image.
+
+Still open on rung D, and it is not a socket: the dialect (`&[u8]`, `?`, `b"…"`, `[..n]`) in the
+evaluated subset, which is rung B's business, and `examples/http-demo`'s last half — it parses,
+routes and serialises and stops at the socket, and now that the builtins exist that is a one-crate
+job. Rung E's `thread::spawn` and rung F's freestanding work are untouched by this version.
 ## v1.01 — one connection, four requests
 
 Rung D's other promised half: a connection that carries more than one request, and a body that is

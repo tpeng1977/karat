@@ -1,13 +1,18 @@
 //! The socket and request surface the `net-service` example is written against.
 //!
-//! These bodies are stubs, and the reason is a fact about the engines rather than about the
-//! protocol: this crate is written in the interpreter's dialect, the interpreter has no `__ws`,
-//! and the ten Win32 calls that make a socket exist only in the compiled engine (`docs/12 §
-//! 8.73`). What a socket conversation looks like there is measured in
-//! `bootstrap/karatn/examples/net-srv.krt` and, with a protocol on top of it,
-//! `bootstrap/karatn/examples/http-srv.krt` — three connections in one accept loop, a request
-//! line parsed off bytes, a status decided by comparing the path, a response sent as text
-//! (`docs/12 § 8.74–8.75`). Wiring `Conn` to those calls is rung D's first remaining item.
+//! This crate is written in the interpreter's dialect, so its bodies are checked and not run
+//! (`docs/09 § 10`). What makes them more than stubs is that they call the eight builtins both
+//! engines lower (`docs/12 § 8.81`): a handle is an `i64`, `tcp_read` answers the count, `0`
+//! for a peer that closed and `-1` for a handle that is not a socket, and `tcp_write` answers
+//! the bytes it put out or `-1`. A conversation measured end to end through those builtins is
+//! `examples/net-talk`, which prints the same nine lines from `karat run` and from its binary.
+//!
+//! Two things here are still told and not driven, and both are named where they stand: the
+//! status line is the constant this crate's example serves rather than a decision made from
+//! the path, and `Request::parse` is the specification's answer (`12 § 8.80`) rather than a
+//! parser over the bytes. What the compiled engine does instead is `bootstrap/karatn/examples/
+//! http-srv.krt` — a request line parsed off bytes, a status decided by comparing the path,
+//! a response sent as text (`docs/12 § 8.74–8.75`).
 
 pub struct Error {
     pub offset: usize,
@@ -25,19 +30,42 @@ pub struct Conn {
 }
 
 impl Conn {
+    /// The one constructor: a handle is a number, and the number is what the socket layer
+    /// handed out (`docs/12 § 8.81`). A `Conn` with handle `0` is a connection that failed to
+    /// open, which is why `is_open` is a comparison and not a `true`.
+    pub fn from_handle(id: u32) -> Conn {
+        Conn { id }
+    }
+
     pub fn id(&self) -> u32 {
         self.id
     }
 
     pub fn is_open(&self) -> bool {
-        true
+        self.id != 0
     }
 
+    /// One read, one answer, and no framing: the count is what arrived, `0` is the peer
+    /// closing, and a handle that is not a socket is an error rather than a short read. The
+    /// slice's length is the bound `tcp_read` respects, so a caller cannot be written past.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-        Ok(buf.len())
+        let n = tcp_read(self.id as i64, buf, len(buf));
+        if n < 0 {
+            return Err(Error { offset: 0, code: 400 });
+        }
+        Ok(n as usize)
     }
 
+    /// One response, one `tcp_write`: every byte of it goes out, or the call is an error with
+    /// the status this crate's example answers. The head is constant here — deciding it from
+    /// the path needs a `&[u8]` → `str` step the dialect does not have yet, and the engine that
+    /// does have it compares bytes instead (`docs/12 § 8.75`).
     pub fn respond(&mut self, _request: &Request<'_>) -> Result<(), Error> {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+        let n = tcp_write(self.id as i64, head);
+        if n < 0 {
+            return Err(Error { offset: 0, code: 500 });
+        }
         Ok(())
     }
 }

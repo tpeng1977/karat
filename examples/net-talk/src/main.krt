@@ -1,0 +1,125 @@
+//! net-talk: one program, both ends of one conversation, over loopback.
+//!
+//! The socket surface is eight builtins and a handle that is an `i64` (`docs/12 § 8.81`).
+//! A fixture that needed a second process would have to be started by a gate in a particular
+//! order, and a test that depends on an order is a test that fails on a busy machine. So this
+//! program *is* both ends: it listens, connects to itself, accepts, and then talks. The kernel
+//! completes the handshake into the listener's backlog, so `tcp_connect` returns before the
+//! `accept` that collects it, and nothing here waits on anything but its own peer.
+//!
+//!     karat run   examples/net-talk
+//!     karat build examples/net-talk --run
+//!
+//! Both engines print the same bytes, and the numbers are counts off the wire rather than
+//! claims: `sent 7 got 7 sum 465` is `KARAT-1` added up one byte at a time, and the handles are
+//! `1 2 3` in both runtimes because a handle is handed out in the order a socket is made.
+//!
+//! The client closes first on purpose. The side that sends the first `FIN` is the side the
+//! kernel parks in `TIME_WAIT`, and if that side held the *listening* port the next run of this
+//! program would be refused the port it just released — the one failure mode a socket test has
+//! that has nothing to do with the code under test.
+
+fn main() {
+    // ---- one conversation, IPv4 loopback ----
+    let port = 47812;
+    let l = tcp_listen(port);
+    if l == 0 {
+        println!("listen 0");
+        return;
+    }
+    let c = tcp_connect(port);
+    if c == 0 {
+        println!("connect 0");
+        return;
+    }
+    let s = tcp_accept(l);
+    if s == 0 {
+        println!("accept 0");
+        return;
+    }
+    println!("handles {} {} {}", l, c, s);
+
+    let sent = tcp_write(c, "KARAT-1");
+    let buf = bytes(64);
+    let got = tcp_read(s, buf, 7);
+    let mut sum = 0;
+    let mut i = 0;
+    while i < got
+        invariant { 0 <= i }
+        invariant { i <= got }
+        decreases { got - i }
+    {
+        sum += byte_at(buf, i);
+        i += 1;
+    }
+    println!("sent {} got {} sum {}", sent, got, sum);
+
+    // The reply travels the other way, through the same two handles: `tcp_read` is the half a
+    // server uses and `tcp_write` is the half a client uses, and neither is bound to a role.
+    let back = tcp_write(s, "ok\n");
+    let b2 = bytes(16);
+    let got2 = tcp_read(c, b2, 3);
+    let mut sum2 = 0;
+    let mut j = 0;
+    while j < got2
+        invariant { 0 <= j }
+        invariant { j <= got2 }
+        decreases { got2 - j }
+    {
+        sum2 += byte_at(b2, j);
+        j += 1;
+    }
+    println!("back {} got {} sum {}", back, got2, sum2);
+
+    // A short read is a *short* read and not a framing error: ask for more than is waiting and
+    // the answer is what arrived. Ten bytes asked for, three sent.
+    let tail = tcp_write(c, "end");
+    let b3 = bytes(10);
+    let got3 = tcp_read(s, b3, 10);
+    println!("tail {} got {}", tail, got3);
+
+    // The peer closing is `0`, which is the answer a loop reads as "no more" — and it is not
+    // an error, because the fixture closes without saying anything first.
+    println!("close {} {} {}", tcp_close(c), tcp_close(s), tcp_close(l));
+
+    // ---- the same conversation, IPv6 loopback ----
+    // `::1` is the same interface by another family, so a socket layer that only knows IPv4
+    // fails here and nowhere else (`docs/12 § 8.74`).
+    let port6 = 47813;
+    let l6 = tcp_listen6(port6);
+    if l6 == 0 {
+        println!("listen6 0");
+        return;
+    }
+    let c6 = tcp_connect6(port6);
+    if c6 == 0 {
+        println!("connect6 0");
+        return;
+    }
+    let s6 = tcp_accept(l6);
+    if s6 == 0 {
+        println!("accept6 0");
+        return;
+    }
+    println!("handles6 {} {} {}", l6, c6, s6);
+    let sent6 = tcp_write(c6, "v6!");
+    let b6 = bytes(16);
+    let got6 = tcp_read(s6, b6, 3);
+    let mut sum6 = 0;
+    let mut k = 0;
+    while k < got6
+        invariant { 0 <= k }
+        invariant { k <= got6 }
+        decreases { got6 - k }
+    {
+        sum6 += byte_at(b6, k);
+        k += 1;
+    }
+    println!("sent6 {} got {} sum {}", sent6, got6, sum6);
+    println!("closed6 {} {} {}", tcp_close(c6), tcp_close(s6), tcp_close(l6));
+
+    // A handle that was never handed out is a named runtime error in both engines rather than
+    // a bad file descriptor — the reason the table exists. `karat run` prints
+    // `error: runtime: `99` is not a listening socket`.
+    println!("done");
+}

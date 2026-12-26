@@ -76,7 +76,7 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,515 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,631 lines, 62,806 B)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,866 lines, 71,098 B)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
@@ -2123,3 +2123,63 @@ already there; stage 0 796,672 B (324 functions), fixpoint 1,024,512 B from 14,7
 812,107 B. Rung D's last open item is `vendor/net`'s `Conn` bodies, which need `tcp_listen`, `tcp_accept`,
 `tcp_read` and `tcp_write` in `interp.rs` **and** `cgen.rs` (`docs/09 § 10`).
 
+## Baseline, re-measured 2026-12-26, after a socket became a builtin
+
+Rung D's last open item, closed in the language rather than in the images. Eight builtins —
+`tcp_listen`/`tcp_listen6`, `tcp_connect`/`tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`,
+`tcp_close` — exist in `interp.rs` and in `cgen.rs`, each answering or taking an `i64` handle drawn
+from a table that never reuses a number; `tcp_read` answers what one `recv` returned (`0` for a peer
+that closed, `-1` for an error) and never more than `n`; both listener families are loopback
+(`127.0.0.1`, `::1`), so the test runs twice on a box with no network. `winsock2.h`/`ws2tcpip.h`
+are included before `windows.h` in the runtime, the handle table doubles rather than being sized,
+every listener sets `SO_REUSEADDR`, and `cc` gets `-lws2_32` unconditionally on Windows — which is
+also what a hand build has to name, and `tests/proofs.ps1` learned that the hard way: its first run
+said `cc -ftrapv failed to build the emitted C` (`12 § 8.81`).
+
+`vendor/net` stopped being stubs: `Conn::read` calls `tcp_read` and turns `-1` into `Err`,
+`respond` calls `tcp_write`, `is_open` is `self.id != 0`, `from_handle` is the one constructor. It
+is still `karat check` only (`&mut [u8]`, `?`, `b"…"`) and its `respond` still writes a constant
+head, both named in the crate's own header (`docs/09 § 10`).
+
+`check examples vendor --deny-warnings` exits 0 over **18 crates / 18 files**; `check examples
+vendor bootstrap --deny-warnings` does **not** exit 0 — it reports four `W-0501`/`W-0502` in
+`bootstrap/karatn`'s two `__ws` digit-scanning loops (8858 and 8875), and every baseline paragraph
+above that said it exits 0 over `examples vendor bootstrap` was copied forward from before those
+loops existed. Stashing this version's three Rust files, rebuilding and running the same command
+reproduces the four exactly, so they are not this version's; the repair is a `main.krt` change that
+moves stage 0, the census counts and the fixpoint, i.e. a version of its own (R126-09). `karat
+check` over the whole tree: **21 crates / 23 files / 656 functions / 390 goals**, four warnings.
+
+`tests/agree.ps1` **20 checks / 0 failures** (10 crates inside `karatc`'s subset, 6 refused, and
+`net-talk` is one of the six — one compiler built two ways refuses as one); `tests/native.ps1`
+**26/26** over 328,704 B of image; `tests/proofs.ps1 -Fuzz 30` **12 crates / 114 comparisons / 0
+failures**; `bootstrap/selfhost.ps1` the C fixpoint at **158,912 B** (FNV-1a
+`1DC04031E6BEE7B9`), stage 2 **352,440 B**, 4/4 — unchanged, because eight `static` functions a
+crate does not call cost a `-O2` binary nothing; `bootstrap/subset.ps1` **9/9 compiled by `karatc`
+and identical to `karat run`, 1/1 built by the `c` backend and identical to `karat run` (the
+second table's first row since v0.66), 4 refused by name**. `bootstrap/karatc/krt_runtime.h`
+**1,866 lines / 71,098 B**, regenerated because the drift check is part of that gate. `tools/karat`
+**15,923 lines, 11 files** (`cgen.rs` 6,044, `interp.rs` 1,768, `native.rs` 3,347).
+
+`net-talk.exe` 267 KB, and both engines print the same nine lines: `handles 1 2 3`, `sent 7 got 7
+sum 465` (75+65+82+65+84+45+49, the bytes of `KARAT-1`), `back 3 got 3 sum 228`, `tail 3 got 3`
+(ten asked for, three sent), `close 0 0 0`, `handles6 4 5 6`, `sent6 3 got 3 sum 205`, `closed6 0
+0 0`, `done`. `karat native examples/net-talk` is refused at exit 3 with ``the call
+`tcp_listen(..)` is not in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C``,
+and a handle that was never handed out is `error: runtime: `99` is not a listening socket`, exit 1,
+from both engines in the same words. What rung D still lacks is not a socket: it is the dialect
+(`&[u8]`, `?`, `b"…"`, `[..n]`) in the evaluated subset, and `examples/http-demo`'s last half.
+Fourteen gates, measured in this tree on 2026-12-26 after the eight builtins: `check examples vendor
+--deny-warnings` 0; `tests/run.ps1` 6/6; `bootstrap/diff.ps1` **82 files / 172,264 tokens / 0
+mismatches**; `bootstrap/shape.ps1` **82 files / 1,189 items / 1 skipped form / 0**;
+`bootstrap/census.ps1` **82 files / 770 functions / 16,392 statements / 0**; `tests/proofs.ps1
+-Fuzz 30` 12 crates / 114 comparisons / 0; `bootstrap/selfhost.ps1` the fixpoint at 158,912 B and
+4/4; `tests/native.ps1` 26/26 over 328,704 B; `tests/agree.ps1` 20 checks / 0 failures;
+`bootstrap/karatn.ps1` **190/190** (unchanged: this version moved no `.krt` byte under
+`bootstrap/`); `bootstrap/subset.ps1` 9/9 + 1/1 + 4 refused; `tests/bench.ps1` every kernel inside
+its ceiling (matmul 24 ms native / 30 ms baseline, calls 20/25 build and 24/33 native);
+`bootstrap/ladder.ps1` **7/7** — 421,699 B stage 0, 518,484 B of C, one `cc` to 536,040 B, a
+1,024,512 B image, the same image from the compiler it is, 340,480 B `karatc` as machine code, the
+same 518,484 B of C out of it; `bootstrap/gui.ps1` **21/21** — gui-demo and raytracer PNGs still
+byte-identical between `karat run` and the `c` backend, gui-app 2/2 from `karatc`, because a runtime
+that gained six unused `static` functions changed no pixel.

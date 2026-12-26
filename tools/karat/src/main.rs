@@ -720,6 +720,12 @@ fn cmd_build(paths: &[String], flags: &Flags) -> ExitCode {
         // linker reads its libraries left to right and only keeps symbols it has already missed.
         cc_cmd.arg("-lgdi32").arg("-luser32");
     }
+    if cfg!(windows) {
+        // The socket runtime is emitted with every crate, so its two imports are `ws2_32`'s
+        // (`12 § 8.81`). Named unconditionally rather than behind a "this crate uses sockets"
+        // test: the test would be a second opinion about what the emitted C contains.
+        cc_cmd.arg("-lws2_32");
+    }
     let out = cc_cmd.output();
     let cc_ms = t1.elapsed().as_secs_f64() * 1000.0;
     let out = match out {

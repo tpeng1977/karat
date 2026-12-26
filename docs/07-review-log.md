@@ -3204,3 +3204,84 @@ had measured and a gate that had been silently unable to finish.
   where it is captured, and the message now prints both halves — a check that says `FAIL` and
   shows only the half that passed costs another twelve-minute run to diagnose. `kept`.
 
+
+## Pass 126 — v1.02, a socket is a number
+
+- **R126-01 — the gap was the builtin table, not the wire.** Ten Win32 calls have been in the
+  import table since v0.94 and every networking number in this repository since then came through
+  `__ws` — which is a call to an import slot, available to a fixture written in `karatn`'s subset
+  and to nothing else. So "Karat can open a socket" was true of the images and false of the
+  language, and the honest name for the hole was the builtin table both reference engines share.
+  `kept`.
+- **R126-02 — four planned names became eight, and the four extra are the ones that make a test
+  possible.** `§ 8.75`'s own wording was `tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`. A
+  listener nobody can connect to cannot be exercised in one process — so `tcp_connect`, and its
+  `::1` twin — and a handle nobody can close is a handle table that only grows — so `tcp_close`.
+  A plan that named four was a plan written from the server's side of the conversation only. The
+  count is eight in `§ 8.81`, eight in `§ 8.8`'s refusal row, and eight in the fixture. `kept`.
+- **R126-03 — a handle is a number, and the table is what makes it unforgeable.** The language has
+  no pointer, no file descriptor, no lifetime — so a socket had to be an `i64`, and the only thing
+  that makes an `i64` a handle is a table that answers "not mine" for everything it did not hand
+  out. Handles are `1, 2, 3 …` and are never reused in either runtime, which is why both print
+  `handles 1 2 3` and why a closed one is `error: runtime: `99` is not a listening socket`, exit 1,
+  in the same words from both engines. The C table doubles rather than being sized: a count of open
+  sockets is exactly the kind of number `AGENTS.md` rule 10 forbids the product to decide. `kept`.
+- **R126-04 — `tcp_read` is one read, and the fixture says so by asking for more than arrives.**
+  The tempting contract is "fill the buffer", which is a `read_exact` and would make every caller's
+  loop disappear — and would make the builtin wrong for the one thing sockets are: a stream. The
+  answer is what one `recv` returned, `0` for a peer that closed, `-1` for an error, and the line
+  `tail 3 got 3` asks for ten bytes and reports three on purpose, so that a later "helpful" change
+  to the lowering that loops until `n` is met turns a printed number red. `kept`.
+- **R126-05 — `winsock2.h` before `windows.h`, because the wrong order is not a warning.** The
+  runtime already includes `windows.h` for the accelerator; `windows.h` pulls in `winsock.h` unless
+  `_WINSOCKAPI_` is already defined, and then `WSAStartup` is an undeclared identifier at the
+  definition instead of a diagnostic at the call. One line in the `#if defined(_WIN32)` block, and
+  `§ 8.81` states the rule with the reason rather than leaving it in the diff. `kept`.
+- **R126-06 — a hand build that links less than the shipped binary is auditing another program.**
+  `tests/proofs.ps1` rebuilds every accepted crate's C with `-ftrapv` as an opinion independent of
+  ours; the first run of this change said `net-talk : cc -ftrapv failed to build the emitted C`,
+  because the runtime is emitted with every crate now and reaches `ws2_32`, and the gate's `cc`
+  line did not name the library. The fix was in the gate — name `-lws2_32` when the build does —
+  and not in the crate, and the failure is recorded here because it is the audit catching an
+  omission in the audit. `kept`.
+- **R126-07 — `TIME_WAIT` has a direction, and a fixture can choose it.** The first draft closed
+  the listener first; the accepted socket then sat in `TIME_WAIT` on the listening port and the
+  second run of the same fixture was refused the port it had just released — a failure that looks
+  like a code fault and is a kernel state. The side that sends the first `FIN` is the side that
+  waits, so the fixture closes the client first, and the listener sets `SO_REUSEADDR` for the same
+  reason on the C side. Two facts, both written where a reader will meet them. `kept`.
+- **R126-08 — "the edit applied" was believed instead of checked, and the receipt is
+  `git diff --stat`.** The `net` field did not make it into `Interp` (a `.Replace` on a CRLF
+  pattern against an LF file, silently no-op), and `[IO.File]::WriteAllLines` had already rewritten
+  the whole file with CRLF, so the compile error arrived in a diff that claimed 3,392 changed lines
+  for a 144-line feature. Both were fixed by reading the seam — the field by line number, the line
+  endings by `-replace "`r`n","`n"` — and the rule is now: after touching a tracked text file,
+  `git diff --stat` is the receipt, and a diff that is larger than the change is a bug in the edit,
+  not in git. `kept`.
+- **R126-09 — a baseline paragraph is a claim, and this one was false.** `AGENTS.md` said
+  `karat check examples vendor bootstrap --deny-warnings` exits 0 over 20 crates. It exits 2, with
+  four `W-0501`/`W-0502` in `bootstrap/karatn` — the two `__ws` digit-scanning loops at lines 8858
+  and 8875 — and they are not this version's: stashing the three Rust files, rebuilding and running
+  the same command reproduces them exactly. They came in with `__ws` and the sentence was copied
+  forward. Recorded rather than fixed, because adding the two invariants moves stage 0's bytes, the
+  census's statement counts, the fixpoint size and every recorded number downstream of them: a
+  version of its own, not a footnote to this one. The gate's own command —
+  `check examples vendor --deny-warnings`, 18 crates, 0 warnings — is green. `kept`.
+- **R126-10 — `vendor/net` stopped saying `Ok(buf.len())`.** `read` answered the buffer's own
+  length, which is a read that always succeeds and reads nothing; `is_open` was `true`. Both now
+  call the builtins, and `-1` becomes `Err` at the call site instead of being returned as a count.
+  Two things are still told and not driven — the constant status head, and a `&[u8]`-slice `parse`
+  — and each is named in the crate's header and in `docs/09 § 10`, because a stub that admits it is
+  a stub is a different object from a stub that looks like an implementation. `kept`.
+- **R126-11 — the subset gate's second table came back from empty, and that is the table's point.**
+  `net-talk` is the first crate since v0.66 that `karat build` accepts and `karatc` refuses, so
+  `bootstrap/subset.ps1` gets a row in `$built` that asserts *output* equality between the binary
+  and `karat run` — not that a build produced a file — and a row in `$refused` that prints the
+  compiler's own sentence. A table that is kept in the script, rather than in a paragraph, is how
+  the boundary of the subset stays a row somebody chose. `kept`.
+- **R126-12 — a new diagnostic code was not worth what it would cost.** The socket faults started
+  as `E-0801`, which would have meant a registry entry in `docs/08`, a status in `main.rs`'s table,
+  a fixture under `tests/fixtures`, and a code that says less than the sentence does. They are
+  `error: runtime: …` with exit 1 instead, and the assertion that matters — the same bytes from
+  both engines — is what `tests/proofs.ps1` and the fixture already compare. A code is for a fault
+  a program is expected to *handle*; this is a program that asked a number to be a socket. `kept`.

@@ -14,6 +14,10 @@
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
+/* Before `windows.h`, always: `windows.h` pulls in the old `winsock.h` unless this header's
+   guard is already set, and then `WSAStartup` is an undeclared identifier. */
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #endif
 
 typedef const char* krt_str;
@@ -631,6 +635,178 @@ static int64_t krt_write_bytes(krt_str path, krt_bytes b, int64_t n) {
     if (fclose(f) != 0) return 0;
     return (int64_t)put;
 }
+
+/* ---- sockets (`docs/12 § 8.81`) --------------------------------------------------------
+   Eight functions, and the same handle table the interpreter keeps: a socket is an `int64_t`
+   the program cannot forge, an `accept` answers a new one, a `close` forgets one, and a handle
+   that was never handed out is a runtime error naming it rather than a bad file descriptor.
+   Loopback only, because a program that talks to itself is a test that runs on a machine with
+   no network; a routable address and a family argument are `__ws`'s business (`12 § 8.73`).
+   The table grows and handles are never reused, so no count of sockets is a count the product
+   decided (`AGENTS.md` rule 10). */
+#if defined(_WIN32)
+static uint64_t* krt_sock_tab = NULL;
+static int64_t krt_sock_cap = 0;
+static int64_t krt_sock_next = 1;
+static int krt_sock_up = 0;
+
+static int krt_sock_start(void) {
+    WSADATA w;
+    if (krt_sock_up) return 1;
+    if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return 0;
+    krt_sock_up = 1;
+    return 1;
+}
+
+static void krt_sock_no(int64_t h, const char* what) {
+    fflush(stdout);
+    fprintf(stderr, "error: runtime: `%lld` is not %s\n", (long long)h, what);
+    exit(1);
+}
+
+static int64_t krt_sock_put(uint64_t fd) {
+    int64_t h = krt_sock_next;
+    if (h >= krt_sock_cap) {
+        int64_t cap = krt_sock_cap ? krt_sock_cap * 2 : 8;
+        uint64_t* t = (uint64_t*)realloc(krt_sock_tab, (size_t)(cap + 1) * sizeof(uint64_t));
+        int64_t i;
+        if (!t) krt_fatal("sockets: out of memory for the handle table");
+        for (i = 0; i <= cap; i++) t[i] = 0;
+        krt_sock_tab = t;
+        krt_sock_cap = cap;
+    }
+    krt_sock_tab[h] = fd;
+    krt_sock_next = h + 1;
+    return h;
+}
+
+/* The `0` in the table is "no socket", and no SOCKET value is 0 on Windows, so one word can
+   hold both "which socket" and "closed". */
+static uint64_t krt_sock_of(int64_t h) {
+    if (h < 1 || h >= krt_sock_next) return 0;
+    return krt_sock_tab[h];
+}
+
+static struct sockaddr_storage krt_sock_addr(int64_t port, int64_t v6, int* len) {
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    if (v6) {
+        struct sockaddr_in6* a6 = (struct sockaddr_in6*)&ss;
+        a6->sin6_family = AF_INET6;
+        a6->sin6_port = htons((unsigned short)port);
+        a6->sin6_addr.s6_addr[0] = 0;
+        a6->sin6_addr.s6_addr[15] = 1;   /* ::1 */
+        *len = (int)sizeof(*a6);
+    } else {
+        struct sockaddr_in* a4 = (struct sockaddr_in*)&ss;
+        a4->sin_family = AF_INET;
+        a4->sin_port = htons((unsigned short)port);
+        a4->sin_addr.s_addr = htonl(0x7F000001u);   /* 127.0.0.1 */
+        *len = (int)sizeof(*a4);
+    }
+    return ss;
+}
+
+static void krt_sock_port_check(int64_t port) {
+    if (port < 0 || port > 65535) {
+        fflush(stdout);
+        fprintf(stderr, "error: runtime: port %lld is not in 0..=65535\n", (long long)port);
+        exit(1);
+    }
+}
+
+static int64_t krt_tcp_listen(int64_t port, int64_t v6) {
+    int len = 0;
+    struct sockaddr_storage ss;
+    SOCKET s;
+    int on = 1;
+    krt_sock_port_check(port);
+    if (!krt_sock_start()) return 0;
+    ss = krt_sock_addr(port, v6, &len);
+    s = socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return 0;
+    /* A test that runs twice in a row must not fail because the last run's connection is in
+       TIME_WAIT, so every listener is reusable. */
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&on, sizeof(on));
+    if (bind(s, (const struct sockaddr*)&ss, len) != 0 ||
+        listen(s, 16) != 0) {
+        closesocket(s);
+        return 0;
+    }
+    return krt_sock_put((uint64_t)s);
+}
+
+static int64_t krt_tcp_connect(int64_t port, int64_t v6) {
+    int len = 0;
+    struct sockaddr_storage ss;
+    SOCKET s;
+    krt_sock_port_check(port);
+    if (!krt_sock_start()) return 0;
+    ss = krt_sock_addr(port, v6, &len);
+    s = socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return 0;
+    if (connect(s, (const struct sockaddr*)&ss, len) != 0) {
+        closesocket(s);
+        return 0;
+    }
+    return krt_sock_put((uint64_t)s);
+}
+
+static int64_t krt_tcp_accept(int64_t h) {
+    SOCKET s = (SOCKET)krt_sock_of(h);
+    SOCKET c;
+    if (!s) krt_sock_no(h, "a listening socket");
+    c = accept(s, NULL, NULL);
+    if (c == INVALID_SOCKET) return 0;
+    return krt_sock_put((uint64_t)c);
+}
+
+/* One read, never more than `n` and never more than `len(buf)`: what one `recv` returned. The
+   count is the answer, 0 is the peer closing, -1 is an error — the same three answers the
+   interpreter gives, because a program that frames its own messages has to tell them apart. */
+static int64_t krt_tcp_read(int64_t h, krt_bytes b, int64_t n) {
+    SOCKET s = (SOCKET)krt_sock_of(h);
+    int64_t len, got;
+    if (!s) krt_sock_no(h, "a connected socket");
+    len = krt_bytes_len(b);
+    if (n < 0) n = 0;
+    if (n > len) n = len;
+    got = recv(s, (char*)b + 8, (int)n, 0);
+    if (got == 0) return 0;
+    if (got < 0) return -1;
+    return (int64_t)got;
+}
+
+/* Every byte of `s`, and how many went out. A partial send is a write that finished: that is
+   what the count is for. -1 when the send failed. */
+static int64_t krt_tcp_write(int64_t h, krt_str s) {
+    SOCKET k = (SOCKET)krt_sock_of(h);
+    int64_t n = (int64_t)strlen(s);
+    int64_t sent = 0;
+    if (!k) krt_sock_no(h, "a connected socket");
+    while (sent < n) {
+        int put = send(k, s + sent, (int)(n - sent), 0);
+        if (put <= 0) return -1;
+        sent += (int64_t)put;
+    }
+    return sent;
+}
+
+static int64_t krt_tcp_close(int64_t h) {
+    uint64_t s = krt_sock_of(h);
+    if (!s) return -1;
+    krt_sock_tab[h] = 0;
+    closesocket((SOCKET)s);
+    return 0;
+}
+#else
+static int64_t krt_tcp_listen(int64_t port, int64_t v6) { (void)port; (void)v6; krt_fatal("sockets: `_WIN32` only so far (docs/12 8.81)"); return 0; }
+static int64_t krt_tcp_connect(int64_t port, int64_t v6) { (void)port; (void)v6; krt_fatal("sockets: `_WIN32` only so far (docs/12 8.81)"); return 0; }
+static int64_t krt_tcp_accept(int64_t h) { (void)h; krt_fatal("sockets: `_WIN32` only so far (docs/12 8.81)"); return 0; }
+static int64_t krt_tcp_read(int64_t h, krt_bytes b, int64_t n) { (void)h; (void)b; (void)n; krt_fatal("sockets: `_WIN32` only so far (docs/12 8.81)"); return 0; }
+static int64_t krt_tcp_write(int64_t h, krt_str s) { (void)h; (void)s; krt_fatal("sockets: `_WIN32` only so far (docs/12 8.81)"); return 0; }
+static int64_t krt_tcp_close(int64_t h) { (void)h; krt_fatal("sockets: `_WIN32` only so far (docs/12 8.81)"); return 0; }
+#endif
 
 /* The checked form of `a[i]`: one branch, and a message that names the two numbers. */
 static int64_t krt_get_i64(krt_arr a, int64_t i) {

@@ -241,6 +241,25 @@ pub fn env_declare(env: &Env, name: &str, v: Value) {
     s.vars.push((name.to_string(), Rc::new(RefCell::new(v))));
 }
 
+// ---- sockets -------------------------------------------------------------------------
+//
+// A socket is an `i64`, because that is the only handle the language has, and the table below
+// is what makes the number unforgeable: a handle the table does not know is a runtime
+// error rather than a crash, and an `accept` answers a *new* handle instead of the listener's. Eight builtins,
+// all blocking and all loopback, because what they are for is a program that talks to itself —
+// deterministically, under both engines, on any machine (`docs/12 § 8.81`). A routable address
+// and a family argument are `__ws`'s job (`12 § 8.73`), where the ten Win32 calls already
+// exist.
+enum NetSlot {
+    Listener(std::net::TcpListener),
+    Stream(std::net::TcpStream),
+}
+
+struct NetTable {
+    next: i64,
+    slots: HashMap<i64, NetSlot>,
+}
+
 // ---- the interpreter ---------------------------------------------------------------
 
 pub struct Interp {
@@ -255,6 +274,8 @@ pub struct Interp {
     pub ui_opts: UiOpts,
     /// Arguments after -- on the command line; rgs() sees these.
     pub argv: Vec<String>,
+    /// Open sockets, by handle (`docs/12 § 8.81`).
+    net: NetTable,
 }
 
 impl Interp {
@@ -270,6 +291,7 @@ impl Interp {
             rng: 0x2545F4914F6CDD1D,
             argv: Vec::new(),
             ui_opts,
+            net: NetTable { next: 1, slots: HashMap::new() },
         };
         for f in &prog.fns {
             it.fns.insert(f.name.clone(), Rc::new(f.clone()));
@@ -663,8 +685,130 @@ impl Interp {
                 let v = self.rng.wrapping_mul(0x2545F4914F6CDD1D);
                 Ok(Value::Int((v >> 11) as i64))
             }
+            // ---- sockets (`docs/12 § 8.81`) ------------------------------------------
+            // `tcp_listen(port)` binds `127.0.0.1`, `tcp_listen6(port)` binds `::1`, and both
+            // answer a handle or 0. Loopback on purpose: a test that can be run twice on the
+            // same box, in any order, on a machine with no network at all.
+            "tcp_listen" | "tcp_listen6" => {
+                let port = a0.as_int()?;
+                if !(0..=65535).contains(&port) {
+                    return err(format!("port {port} is not in 0..=65535"));
+                }
+                let addr = if name == "tcp_listen6" {
+                    format!("[::1]:{port}")
+                } else {
+                    format!("127.0.0.1:{port}")
+                };
+                match std::net::TcpListener::bind(&addr) {
+                    Ok(l) => {
+                        let h = self.net_store(NetSlot::Listener(l));
+                        Ok(Value::Int(h))
+                    }
+                    Err(_) => Ok(Value::Int(0)),
+                }
+            }
+            // `tcp_connect(port)` / `tcp_connect6(port)`: the other end, so that one program can
+            // hold both halves of a conversation. The kernel completes the handshake into the
+            // listener's backlog, so this returns before the `accept` that will collect it.
+            "tcp_connect" | "tcp_connect6" => {
+                let port = a0.as_int()?;
+                if !(0..=65535).contains(&port) {
+                    return err(format!("port {port} is not in 0..=65535"));
+                }
+                let addr = if name == "tcp_connect6" {
+                    format!("[::1]:{port}")
+                } else {
+                    format!("127.0.0.1:{port}")
+                };
+                match std::net::TcpStream::connect(&addr) {
+                    Ok(s) => {
+                        let h = self.net_store(NetSlot::Stream(s));
+                        Ok(Value::Int(h))
+                    }
+                    Err(_) => Ok(Value::Int(0)),
+                }
+            }
+            // `tcp_accept(listener)`: block until one connection arrives, answer its handle.
+            "tcp_accept" => {
+                let h = a0.as_int()?;
+                let got = match self.net.slots.get(&h) {
+                    Some(NetSlot::Listener(l)) => Some(l.accept()),
+                    None => None,
+                    Some(NetSlot::Stream(_)) => None,
+                };
+                match got {
+                    None => err(format!("`{h}` is not a listening socket")),
+                    Some(Ok((s, _))) => {
+                        let h = self.net_store(NetSlot::Stream(s));
+                        Ok(Value::Int(h))
+                    }
+                    Some(Err(_)) => Ok(Value::Int(0)),
+                }
+            }
+            // `tcp_read(conn, buf, n)`: one read — what one `recv` returned, never more than `n`
+            // and never more than `len(buf)`. The answer is the count, 0 when the peer closed,
+            // -1 on error. One read is *not* a whole message: framing is the protocol's business,
+            // and a program that assumes otherwise is the bug `12 § 8.80` was written about.
+            "tcp_read" => {
+                let h = a0.as_int()?;
+                let buf = args.get(1).cloned().unwrap_or(Value::Unit);
+                let Value::Bytes(b) = &buf else {
+                    return err(format!("`tcp_read` needs bytes to fill, found {}", buf.type_name()));
+                };
+                let len = b.borrow().len() as i64;
+                let n = args.get(2).cloned().unwrap_or(Value::Int(len)).as_int()?.clamp(0, len);
+                let mut tmp = vec![0u8; n as usize];
+                let got = match self.net.slots.get_mut(&h) {
+                    Some(NetSlot::Stream(s)) => Some(std::io::Read::read(&mut *s, &mut tmp)),
+                    _ => None,
+                };
+                match got {
+                    None => err(format!("`{h}` is not a connected socket")),
+                    Some(Ok(k)) => {
+                        b.borrow_mut()[..k].copy_from_slice(&tmp[..k]);
+                        Ok(Value::Int(k as i64))
+                    }
+                    Some(Err(_)) => Ok(Value::Int(-1)),
+                }
+            }
+            // `tcp_write(conn, s)`: every byte of `s` or an error — a partial send is a write
+            // that finished, and the answer is the count, so a caller can check it against
+            // `len(s)`. -1 when the socket is not one or the send failed.
+            "tcp_write" => {
+                let h = a0.as_int()?;
+                let s = args.get(1).cloned().unwrap_or(Value::Unit);
+                let Value::Str(s) = &s else {
+                    return err(format!("`tcp_write` needs a string, found {}", s.type_name()));
+                };
+                let n = s.len() as i64;
+                let sent = match self.net.slots.get_mut(&h) {
+                    Some(NetSlot::Stream(t)) => Some(std::io::Write::write_all(&mut *t, s.as_bytes())),
+                    _ => None,
+                };
+                match sent {
+                    None => err(format!("`{h}` is not a connected socket")),
+                    Some(Ok(())) => Ok(Value::Int(n)),
+                    Some(Err(_)) => Ok(Value::Int(-1)),
+                }
+            }
+            // `tcp_close(h)`: drop the handle, either kind. 0 when it was one, -1 when it was not
+            // — the answer a `defer`-less language needs to close twice without caring.
+            "tcp_close" => {
+                let h = a0.as_int()?;
+                Ok(Value::Int(if self.net.slots.remove(&h).is_some() { 0 } else { -1 }))
+            }
             other => err(format!("unknown function `{other}`")),
         }
+    }
+
+    /// Hand a socket a number and remember which socket that number is. Handles are never
+    /// reused, so a handle that has been closed is a runtime error instead of reaching whatever
+    /// took its place — the smallest thing that can stand in for a lifetime (`12 § 8.81`).
+    fn net_store(&mut self, slot: NetSlot) -> i64 {
+        let h = self.net.next;
+        self.net.next += 1;
+        self.net.slots.insert(h, slot);
+        h
     }
 
     /// `Type::name(..)` for the native `ui` types. `Ok(None)` means "not mine".

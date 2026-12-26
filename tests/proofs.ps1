@@ -93,8 +93,12 @@ foreach ($crate in $crates) {
     $libs = @()
     $nativeArgs = @()
     $interpArgs = @()
+    # The socket runtime is emitted with every crate and reaches `ws2_32` (`12 § 8.81`), so a hand
+    # build names it exactly as `karat build` does — the audit has to link what the shipped binary
+    # links, or it is auditing a program nobody builds.
+    if ($env:OS -eq 'Windows_NT') { $libs += '-lws2_32' }
     if ((Get-Content $cpath -TotalCount 2) -match 'KRT_UI') {
-        $libs = @('-lgdi32', '-luser32')
+        $libs += @('-lgdi32', '-luser32')
         # A drawing crate must not open a window inside a gate, and `--frames` alone does not
         # make it offscreen: `--shot` does (`12 § 8.23`). gui-demo has no product but its pixels,
         # so both engines write three frames into the same directory and the stdout that names

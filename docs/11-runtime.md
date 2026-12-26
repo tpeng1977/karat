@@ -25,12 +25,12 @@ crate dir ─▶ Karat.toml ─▶ .krt files ─▶ lex ─▶ parse ─▶ Pro
 
 | File | Lines | What it owns |
 |---|---|---|
-| `src/lex.rs` | 262 | tokens: multi-char operators, `0x`/`0b`/`0o`, `_`, exponents, suffixes, escapes, nested `/* */` |
-| `src/parse.rs` | 1,179 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
-| `src/interp.rs` | 1,613 | values, environments, statements, calls, builtins, methods, `ui` bridge |
-| `src/ui.rs` | 675 | display list `Cmd`, Win32/GDI host, offscreen renderer |
-| `src/png.rs` | 92 | PNG encoder: CRC-32, Adler-32, stored deflate — no crate for it |
-| `src/cgen.rs` | 5,786 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
+| `src/lex.rs` | 253 | tokens: multi-char operators, `0x`/`0b`/`0o`, `_`, exponents, suffixes, escapes, nested `/* */` |
+| `src/parse.rs` | 1,142 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
+| `src/interp.rs` | 1,768 | values, environments, statements, calls, builtins, methods, `ui` bridge |
+| `src/ui.rs` | 634 | display list `Cmd`, Win32/GDI host, offscreen renderer |
+| `src/png.rs` | 84 | PNG encoder: CRC-32, Adler-32, stored deflate — no crate for it |
+| `src/cgen.rs` | 6,044 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
 | `src/native.rs` | 3,347 | the direct backend (`12 § 8.9`): AST to x86-64 to PE32+, with a runtime made of instructions — no C, no `cc`, no assembler, three `kernel32` calls |
 
 Measured on this checkout: `cargo build --release -j4` in ~7 s, `karat.exe` 1,155 KB, zero
@@ -118,6 +118,17 @@ first `n` bytes, `n` clamped to `len(b)`, `0` when the path cannot be written) a
 enough for binary data: a `str` is appended to and measured with `strlen` in the `c` runtime, so a
 file containing a NUL comes back shorter there). `karatn` writes its own images through
 `write_bytes`, which is why `bootstrap/karatn.ps1` can check the form that has no shell in it.
+
+**Sockets**, eight names that mean the same thing in both reference engines (`12 § 8.81`):
+`tcp_listen(port)` and `tcp_listen6(port)` answer a handle for `127.0.0.1:port` or `[::1]:port`, or
+`0`; `tcp_connect(port)` and `tcp_connect6(port)` answer the client's handle; `tcp_accept(listener)`
+answers the next connection's; `tcp_read(conn, buf, n)` answers what one `recv` returned — never
+more than `n`, never more than `len(buf)`, `0` when the peer closed, `-1` on error — and
+`tcp_write(conn, s)` sends every byte and answers the count, or `-1`; `tcp_close(h)` answers `0` when
+the handle was one and `-1` when it was not. A handle is an `i64` from a table that never reuses a
+number, so a number that was never handed out is `error: runtime: `99` is not a listening socket`
+rather than a file descriptor. Loopback only, on purpose: `karat native` refuses all eight by name
+(`12 § 8.8`), and a routable address, a timeout, a non-blocking socket and UDP are `__ws`'s.
 
 `exit(code)` stops the process with that status, flushing stdout and stderr first and passing the
 value through unchanged (the platform keeps eight bits). It is what a driver answers with:
