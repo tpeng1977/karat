@@ -122,6 +122,11 @@ $built = @(
     # results back through a shared heap, so `sched_new`/`sched_submit`/`sched_wait`/`sched_stop`
     # are measured in the `c` backend — the counts only line up if the queue and the joins are real.
     @{ name = 'sched'; args = @() }
+    # v1.16 adds the eighth: `no-os-print` is the crate that proves a bare image can print, and it is
+    # in this table rather than the refused one because a hosted `c` `main` returns nothing — the same
+    # source prints the same 43 bytes on stdout and the same 28 on stderr through the evaluator, this
+    # binary and `karatn --bare` (`12 § 8.93`).
+    @{ name = 'no-os-print'; args = @() }
 )
 
 

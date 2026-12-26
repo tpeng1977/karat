@@ -2620,30 +2620,39 @@ Fifteen gates, one binary, in chain order (all green; `diff`, `shape` and `censu
   named sentence (`no-os-entry` is the 30th, and both engines refuse it in their own words).
 - `bootstrap/subset.ps1` — 10/10 through `karatc`, 7/7 through `karat build`, 12 refused by name
   (`no-os-entry` is the twelfth: `a call to __store8: this unit declares no function of that name`).
+- `karat check examples vendor bootstrap` — 32 crates, 34 files, 0 errors, 4 warnings (the four
+  `W-0501`/`W-0502` in `bootstrap/karatn/src/main.krt`, unchanged since v1.13; `--deny-warnings`
+  still exits 2 on them).
 - `bootstrap/selfhost.ps1` — `stage1.c` 159,399 B, FNV-1a `D53FB452B7EE1D43`, `stage2.c` byte for
-  byte, 4/4 test programs, header 91,146 B / 2,387 lines (`karatc` and `cgen.rs` did not change).
-- `bootstrap/karatn.ps1` — 190/190 (stage 0 814,080 B, its own image 1,047,552 B, the `c` route
-  824,793 B, `gui-demo`'s frames identical, the bare image 6,656 B with exit status 4950, and the
-  C that compiler writes for `karatn` 531,009 B).
+  byte, 4/4 test programs, header 91,653 B / 2,393 lines (`cgen.rs` changed, so the header was
+  regenerated; `karatc` itself did not).
+- `bootstrap/karatn.ps1` — 191/191 (stage 0 822,784 B, its own image 1,058,816 B, the `c` route
+  833,035 B, `gui-demo`'s frames identical, the bare image 6,656 B with exit status 4950, a bare
+  print's image 7,168 B writing 43 bytes on stdout and 28 on stderr, and the C that compiler writes
+  for `karatn` 535,153 B).
 - `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
-- `tests/native.ps1` — 26/26 fixtures, 328,704 B of image.
-- `tests/proofs.ps1` — 19 crates, 121 comparisons at `-Fuzz 30`, 0 failures.
-- `bootstrap/no-os.ps1` — **three answers and a name**: the Rust backend's 4,608 B and
-  `karatn --bare`'s 9,728 B, both mapped at `140000000` (entries `1000` and `153E`) and both
-  reading the same 24 bytes out of the same 1 MiB window; `no-os-heap`'s 10,240 B image with three
-  sections and 256 B of its arena used; and `no-os-entry`, one source built twice, entries `14FE`
-  and `1623`, writing `MAIN` and `ALT!` — same `SizeOfImage`, same section count, two hashes, and
-  the two refusals (`--entry=nope`, `--entry=put`) exiting 65 with no file on disk.
-- `bootstrap/diff.ps1` — 92 files, 178,405 tokens, 0 mismatches.
-- `bootstrap/shape.ps1` — 92 files, 1,242 items, 1 declaration form outside the census, 0
+- `tests/native.ps1` — 26/26 fixtures.
+- `tests/proofs.ps1` — 20 crates, 152 comparisons at `-Fuzz 60`, 0 failures.
+- `bootstrap/no-os.ps1` — **four answers, and a console**: the Rust backend's 4,608 B and
+  `karatn --bare`'s 9,728 B, both mapped at `140000000` (entries `1000` and `15C5`) and both reading
+  the same 24 bytes out of the same 1 MiB window; `no-os-heap`'s 10,240 B image with three sections
+  and 256 B of its arena used, 16 bytes agreed three ways; `no-os-entry`, one source built twice,
+  entries `1570` and `16AA`, writing `MAIN` and `ALT!`; and `no-os-print`'s 7,168 B image with an
+  import directory of `0/0` whose two streams are the crate's `expected` and `expected-err` byte for
+  byte, beside the three refusals by name (`--entry=nope`, `--entry=put`, and a `number` printed
+  under `--bare` at exit 65) each leaving no file on disk.
+- `bootstrap/subset.ps1` — 10/10 by `karatc`, 8/8 by `karat build`, 12 refused by name.
+- `tests/agree.ps1` — 31 checks, three engines agreeing.
+- `bootstrap/diff.ps1` — 93 files, 179,551 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 93 files, 1,244 items, 1 declaration form outside the census, 0
   mismatches.
-- `bootstrap/census.ps1` — 92 files, 815 functions, 17,014 statements, 0 mismatches.
+- `bootstrap/census.ps1` — 93 files, 817 functions, 17,144 statements, 0 mismatches.
 - `bootstrap/gui.ps1` — 21/21.
-- `bootstrap/ladder.ps1` — 7/7 (422,838 → 531,009 → 543,576 → 1,047,552 → 341,504, no Rust after
-  stage 0).
+- `bootstrap/ladder.ps1` — 7/7, ending at 341,504 B for `karatc` with no Rust after stage 0.
 
-Examples are 23 crates, 16 of which also build and run natively, and three of them are
-freestanding: `no-os` (4,608 B from the Rust backend, 9,728 B from the compiler that was itself
-bootstrapped), `no-os-heap` (10,240 B, an arena of its own, the first bare crate that allocates),
-and `no-os-entry` (one source, two images, two entry points, and the first crate whose *build*
-chooses where the image begins).
+Examples are 24 crates, 16 of which also build and run natively, and four of them are freestanding:
+`no-os` (4,608 B from the Rust backend, 9,728 B from the compiler that was itself bootstrapped),
+`no-os-heap` (10,240 B, an arena of its own, the first bare crate that allocates), `no-os-entry`
+(one source, two images, two entry points, the first crate whose *build* chooses where the image
+begins), and `no-os-print` (7,168 B, no import table, a console: the first crate whose bare image
+says what it computed, in the same 43 and 28 bytes the evaluator and the `karat build` binary write).

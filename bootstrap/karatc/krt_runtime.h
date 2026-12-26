@@ -1438,6 +1438,12 @@ static void krt_binary_stdout(void) {
     static int done = 0;
     if (!done) {
         _setmode(_fileno(stdout), _O_BINARY);
+        /* And the error stream, for the same reason one line up: `eprintln!` on a text-mode stream
+           writes 0x0D before every 0x0A, while the direct backend's `WriteFile` and the evaluator
+           both write the bytes the program asked for. A program that prints its own diagnostic
+           therefore printed 28 bytes through two engines and 29 through this one, and `12 § 8.93`
+           compares both streams byte for byte (`12 § 8.11`). */
+        _setmode(_fileno(stderr), _O_BINARY);
         done = 1;
     }
 #endif

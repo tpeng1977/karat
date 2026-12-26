@@ -1268,17 +1268,28 @@ $bdead = (Get-Date).AddSeconds(30)
 while (-not $brun.HasExited -and (Get-Date) -lt $bdead) { Start-Sleep -Milliseconds 50 }
 if ($brun.HasExited) { $bcode = $brun.ExitCode } else { $brun.Kill() }
 Say ($bcode -eq 4950) ("a bare image runs and exits with main's value: status $bcode (1 + 2 + … + 99 = 4950)")
-#    A bare image that prints is refused by name, before an image is written: a call site into an
-#    import directory that is not there would be a crash and not a program.
+#    A bare image that prints builds, and writes the bytes. The console is `12 § 8.93`: the handle is
+#    the process's own `StandardOutput` out of the PEB and the write is the syscall `WriteFile` ends
+#    in, so the image still imports nothing — and what it writes has to be the program's bytes, which
+#    is why this check reads a file rather than a terminal.
 $barep = Join-Path $work 'barep.krt'
 [IO.File]::WriteAllText($barep, "fn main() {`n    println!(`"hi`");`n}`n", (New-Object Text.UTF8Encoding($false)))
 $berr = Join-Path $work 'barep.err'
-$bx = Start-Process $s2 -ArgumentList ('--bare "' + $barep + '" "' + (Join-Path $work 'barep.exe') + '"') -RedirectStandardOutput (Join-Path $work 'barep.out') -RedirectStandardError $berr -PassThru -NoNewWindow
+$barepExe = Join-Path $work 'barep.exe'
+$bx = Start-Process $s2 -ArgumentList ('--bare "' + $barep + '" "' + $barepExe + '"') -RedirectStandardOutput (Join-Path $work 'barep.out') -RedirectStandardError $berr -PassThru -NoNewWindow
 $bxdead = (Get-Date).AddSeconds(60)
 while (-not $bx.HasExited -and (Get-Date) -lt $bxdead) { Start-Sleep -Milliseconds 50 }
 if (-not $bx.HasExited) { $bx.Kill() }
-$bxmsg = (Get-Content $berr -Raw).Trim()
-Say ($bx.ExitCode -eq 65 -and $bxmsg.Contains('WriteFile')) ('a bare print is refused by name: exit ' + $bx.ExitCode + ', "' + $bxmsg + '"')
+$bxmsg = ((Get-Content $berr -Raw -ErrorAction SilentlyContinue) + '').Trim()
+Say ($bx.ExitCode -eq 0 -and (Test-Path $barepExe)) ('a bare print builds an image: exit ' + $bx.ExitCode + ', "' + $bxmsg + '"')
+if (Test-Path $barepExe) {
+    $bpr = Start-Process $barepExe -RedirectStandardOutput (Join-Path $work 'barep-run.out') -RedirectStandardError (Join-Path $work 'barep-run.err') -PassThru -NoNewWindow
+    $bprdead = (Get-Date).AddSeconds(30)
+    while (-not $bpr.HasExited -and (Get-Date) -lt $bprdead) { Start-Sleep -Milliseconds 50 }
+    if (-not $bpr.HasExited) { $bpr.Kill() }
+    $bpout = ((Get-Content (Join-Path $work 'barep-run.out') -Raw -ErrorAction SilentlyContinue) + '') -replace "`r`n", "`n"
+    Say ($bpr.HasExited -and $bpr.ExitCode -eq 0 -and $bpout -eq "hi`n") ('a bare image writes its own bytes: exit ' + $bpr.ExitCode + ', stdout "' + $bpout.Trim() + '"')
+}
 
 #    Rung D's conversation (`12 § 8.74`): two images, a server and a client, on loopback. The
 #    server starts first, the client connects to it, and fixed bytes cross the socket — `KARAT`

@@ -3907,3 +3907,64 @@ the caller gives. The comments below are the ones that changed something.
   1,047,552 B, the `c` route 824,793 B, `ladder` 531,009 and 543,576 in the middle), and every one
   of them is in `00 § Canonical numbers`, the gate summaries and this log. A count right in one
   file and stale in another is the failure this pass exists to catch. `fixed`.
+## Pass 140 — v1.16, the image that can say what it computed
+
+Review of the release that gives an image with no operating system a console. The comments below
+are the ones that changed something.
+
+- **R140-01 — the ninth argument of a nine-argument syscall is not where a stub would put it.**
+  `NtWriteFile` takes `FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length,
+  ByteOffset, Key`, and the compiler's stubs were all reached by `call`, so their stack parameters
+  start at `[rsp+0x28]`. An inlined `syscall` does not push a return address, so `[rsp+0x20]` is the
+  slot a callee's first stack parameter would occupy — the emitter left it empty for the return
+  address it never had and started the arguments at `[rsp+0x28]`, which is one slot *above*
+  `IoStatusBlock`. The first version put `IoStatusBlock` in `[rsp+0x20]`, one slot low: the kernel
+  read the buffer pointer as the status block, the length as zero, and the process exited 0 having
+  written nothing. There was no error, no message, no partial output — which is why the rule is
+  written into `12 § 8.93` in terms of which slot is empty, not in terms of "offset by 8". `fixed`.
+- **R140-02 — a cache that is skipped is a cache that is read uninitialised.** `emit_fn` still
+  guarded the stdout cache with `if S[S_BARE] == 0 { getstdout(...) }`, and `write_obj` reads
+  `[rbp-8]` unconditionally, so a bare image that printed a literal wrote to handle 0 and hung. The
+  guard came out rather than gaining an `else`: in a bare image `getstdout` has work to do now
+  (R140-03), and "the same prologue in both modes" is the reason the two-mode emitter stayed
+  readable. `fixed`.
+- **R140-03 — the handle was never the runtime's to give.** `GetStdHandle` is a lookup over the
+  PEB: `gs:[0x60]`, `[+0x20]`, `+0x20`/`+0x28`/`+0x30`. Reading it directly is not a trick, it is
+  the same data one call earlier, and it keeps the image at an import directory of `0/0`. `kept`.
+- **R140-04 — `r10` must carry `rcx` across the syscall.** `syscall` overwrites `rcx` with the return
+  address, so the first argument is gone by the time the kernel looks. Every argument register the
+  syscall convention moves (`rcx` → `r10`) is mirrored before `0F 05`, and the exit path already
+  did this; the write path now does too. `kept`.
+- **R140-05 — what is still refused is refused by name, with the reason in the same sentence.**
+  Printing a `number` exits 65 with no image written and the words "which writes one byte at a time
+  through `WriteFile`" — the byte writer and the digit conversion are the parts with an import
+  behind them. Emitting an image that would have hung would have been worse than a refusal, and a
+  refusal that says which routine is missing is worth more than one that says "unsupported". `kept`.
+- **R140-06 — the crate is `fn main()`, not `-> i64`, because the three engines have to be
+  comparable.** `examples/no-os-print` returns nothing: the `c` backend requires `main` to return
+  nothing or `Exit` (`12 § 8.23`), and the whole point of the crate is that one source is an
+  evaluator program, a `karat build` binary and a bare image at once. Writing it `-> i64` would have
+  made the third engine measurable and the second one a compile error. `kept`.
+- **R140-07 — the third engine found a divergence in the second, on the first comparison.**
+  `krt_binary_stdout()` set `stdout` to `_O_BINARY` and left `stderr` in text mode, so the same
+  `eprintln!` was 29 bytes in a built binary and 28 in the evaluator and in the image. The function
+  now sets both, `krt_runtime.h` was regenerated from it (91,146 → 91,653 B), and `selfhost` still
+  hashes `D53FB452B7EE1D43` because `karatc` itself did not change. A comparison that only looked at
+  stdout would have left this in place for another version. `fixed`.
+- **R140-08 — a gate that counted syscalls had to stop counting them.** Gate 3 patched `0F 05 C9
+  C3` by occurrence and expected one; a printing image has two (the write and the exit). Patching
+  the write would have made a working image into a faulting one, so the patch now keys on the
+  `B8 2C 00 00 00` that loads `NtTerminateProcess`, and the count assertion became an assertion
+  about which one was patched. `fixed`.
+- **R140-09 — the Rust backend's refusal leaked an internal sentence.** `karat native
+  examples/no-os-print --no-os` answered `direct backend: internal: unfixed label rt_write`, which
+  is a message about the emitter's bookkeeping shown to a person writing a program. `macro_call` now
+  refuses `print` under `--no-os` with its own sentence citing `12 § 8.88`, the same shape every
+  other by-name refusal in that backend uses. `fixed`.
+- **R140-10 — every count that moved moved in the same commit.** `check` 32 crates / 34 files, `agree`
+  31, `subset` 10/10 and 8/8 with 12 refusals, `karatn` 191/191 (stage 0 822,784 B, its image
+  1,058,816 B, the `c` route 833,035 B, the C it writes for itself 535,153 B), `proofs` 20 crates /
+  152 comparisons at `-Fuzz 60`, `diff`/`shape`/`census` 93 files / 179,551 tokens / 1,244 items /
+  817 functions / 17,144 statements, and `12 § 8.93` plus `00`'s second table, `09 § 2`, `CHANGELOG`
+  and the baseline below. The two checks in `karatn.ps1` that replaced v1.15's stale
+  "a bare print is refused by name" are the reason that gate reads 191 and not 190. `fixed`.

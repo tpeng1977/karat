@@ -1,3 +1,65 @@
+## v1.16 — a bare image prints
+
+Until this version an image with no operating system underneath could compute, allocate, and exit,
+and it could not tell anyone what it had computed. `println!` was refused by name, and the sentence
+that refused it was honest about why: three `WriteFile` sites in the emitter assumed a C runtime had
+already handed the process a stdout handle.
+
+The handle was never the runtime's to give. A Windows process is born with one:
+`gs:[0x60]` is the PEB, `[PEB+0x20]` is `RTL_USER_PROCESS_PARAMETERS`, and `+0x20`, `+0x28`, `+0x30`
+are `StandardInput`, `StandardOutput`, `StandardError` — the same three values `GetStdHandle` would
+return, already in memory before the entry point runs. So `getstdout` now *does* something in a bare
+image instead of being skipped, and the write is the syscall `WriteFile` ends in, `NtWriteFile`,
+number 8 on this machine (read out of `ntdll`'s export stub, `4C 8B D1 B8 08 00 00 00`, beside
+`NtTerminateProcess` 0x2C and `NtClose` 0xF, the numbers the compiler already used).
+
+The runtime routine is label 7, `LBL_WSTR`, `(rcx = string object, rdx = stream)`, and it is written
+in Karat like the rest of the bare runtime: the first word of the object is the length and the bytes
+follow at `object+8`. `bare_carries` grew that name, the `if bare { refuse }` block around
+`stmt_print` came out, and the three emit sites (`getstdout`, `write_obj` for a literal fragment,
+`write_errobj` for the error stream) each call it when `S[S_BARE]` is set. `{}` never had a problem
+because it already went through `std_handle`.
+
+Two defects made this version, and both are recorded because both were silent:
+
+- `NtWriteFile` takes nine arguments. An inlined `syscall` does not push a return address, so the
+  fifth argument, `IoStatusBlock`, belongs in `[rsp+0x28]` — one slot *above* the one a `call`
+  would give a stub's stack parameter. The first version put it in `[rsp+0x20]`, so the kernel read
+  the buffer pointer as the status block and the length as zero: no bytes, exit 0, no symptom at
+  all. A wrong offset wrote nothing and said nothing.
+- `emit_fn` still called `getstdout` behind `if S[S_BARE] == 0`, which left the cached handle slot
+  `[rbp-8]` uninitialised while `write_obj` read it. One `println!` of a literal then wrote zero
+  bytes and hung the process instead of exiting.
+
+`examples/no-os-print` is the crate that pins it down: two `println!` lines (one with a `{}` and a
+`&str`) and one `eprintln!`, `fn main()` with no return, so the same source is also a complete
+hosted program — `karat run` answers its 43-byte `expected` and 28-byte `expected-err`, the
+`karat build` binary answers the same two files, and `karatn --bare` writes a 7,168-byte image with
+an import directory of `0/0` whose entry point answers them too. Three engines, two streams,
+byte for byte:
+
+```
+print: 7,168 B, no import table, 43 byte(s) on stdout and 28 on stderr — the crate's own 'expected' files, byte for byte
+```
+
+A `number` printed stays refused, by name, at exit 65 with no image written: the byte-at-a-time
+writer and the digit conversion are the parts that still have an import behind them, and saying so
+is more useful than emitting an image that hangs.
+
+The `c` backend had one divergence waiting to be found by exactly this comparison: `karat build`
+runs the program with `krt_binary_stdout()`, which set `stdout` to binary mode and left `stderr` in
+text mode, so the same `eprintln!` came out 29 bytes in a built binary and 28 everywhere else. That
+function now sets both, `bootstrap/karatc/krt_runtime.h` was regenerated from it (91,146 → 91,653 B),
+and the Rust backend's `--no-os` refusal for `print` now has its own sentence instead of leaking
+`direct backend: internal: unfixed label rt_write`.
+
+Gate 15 grew a fifth answer and gate 13 a fourth row, gate 3's patch logic learned that a printing
+image carries two `0F 05` (the write and the exit) and now patches only the one behind
+`mov eax,0x2C`, gate 2's stale "a bare print is refused by name" check became two checks that build
+the image and read its bytes, and `subset.ps1` moved `no-os-print` from the refusal table to the
+built table. The fixpoint is 822,784 B and 1,058,816 B out of a 15,342-line source, and the gates
+read 191/191, 8/8, 152 comparisons over 20 crates at `-Fuzz 60`, 93 files / 179,551 tokens, and
+7/7 on the ladder.
 ## v1.15 — an image begins where the caller says
 
 `AddressOfEntryPoint` was the one address in a bare image that a build could not move: the driver

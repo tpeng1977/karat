@@ -28,6 +28,9 @@
 #      call and a bump pointer inside the arena after it, and the first object in it is the string
 #      the program built
 #   6. the same source under 'karat run' writes nothing to stdout and exits 0
+#   7. a crate that prints builds into an image with no import table, and puts the crate's own
+#      'expected' and 'expected-err' on the two streams, byte for byte — the same bytes 'karat run'
+#      writes; a number printed is still refused by name ('12 § 8.93')
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -54,12 +57,14 @@ $repo = Split-Path $PSScriptRoot -Parent
 $crate = Join-Path $repo 'examples\no-os'
 $heapCrate = Join-Path $repo 'examples\no-os-heap'
 $entryCrate = Join-Path $repo 'examples\no-os-entry'
+$printCrate = Join-Path $repo 'examples\no-os-print'
 $rustImage = Join-Path $crate 'target\exe\no-os.exe'
 $krtnImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-karatn.exe'
 $heapImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap.exe'
 $heapSmall = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-64k.exe'
 $entryImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry.exe'
 $entryAlt = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-alt.exe'
+$printImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.exe'
 $dumpFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-window.bin'
 
 # ---- the machine ---------------------------------------------------------------------
@@ -97,6 +102,21 @@ function Check([bool]$ok, [string]$what) {
         Write-Host ("FAIL {0}" -f $what) -ForegroundColor Red
         $script:failures += $what
     }
+}
+
+function Same([byte[]]$a, [byte[]]$b) {
+    if ($a.Length -ne $b.Length) { return $false }
+    for ($i = 0; $i -lt $a.Length; $i++) {
+        if ($a[$i] -ne $b[$i]) { return $false }
+    }
+    return $true
+}
+
+# Bytes as a file holds them: a console program's output is a claim about bytes, and the newline at
+# the end of a line is one of them, so nothing here trims what it read.
+function Read-Raw([string]$path) {
+    if (-not (Test-Path $path)) { return [byte[]]@() }
+    return [IO.File]::ReadAllBytes($path)
 }
 
 # ---- 0. build the compiler, then the images ------------------------------------------
@@ -187,17 +207,9 @@ $cHeap = & $Karat build $heapCrate 2>&1
 Check ($LASTEXITCODE -ne 0) "``karat build examples/no-os-heap`` is refused"
 Check (($cHeap | Out-String) -match '__store8') "the ``c`` backend names ``__store8``"
 
-# A print is the first thing a bare image cannot do, and the refusal has to name it: a call to a
-# routine `emit_runtime` never emitted would land on the image's first instruction (`12 § 8.90`).
-$printSrc = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.krt'
-$printImg = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.exe'
-[IO.File]::WriteAllText($printSrc, "fn main() -> i64 {`n    println!(`"a print`");`n    0`n}`n")
-Remove-Item $printImg -ErrorAction SilentlyContinue
-$printOut = & $Karatn --bare $printSrc $printImg 2>&1
-Check ($LASTEXITCODE -eq 65) "a bare image refuses ``println!`` (exit 65)"
-Check (($printOut | Out-String) -match 'a print needs') "the refusal names the print"
-Check (-not (Test-Path $printImg)) "the refused program wrote no image"
-Remove-Item $printSrc -ErrorAction SilentlyContinue
+# A print of a string is not a refusal any more: a bare image carries the write itself, out of the
+# PEB ('12 § 8.93'), so the same source that asks for nothing else builds. What is still refused is
+# a *number* printed, and that refusal is section 0e's, next to the crate that would exercise it.
 
 # ---- 0c. the arena is the caller's number ---------------------------------------------
 #
@@ -260,6 +272,47 @@ $takesArgs = & $Karatn --bare --entry=put (Join-Path $entryCrate 'src\main.krt')
 Check ($LASTEXITCODE -eq 65) "``--entry=put`` — a function of two parameters — exits 65"
 Check (($takesArgs | Out-String) -match 'takes parameters') "the refusal says an entry point is called with none"
 Check (-not (Test-Path $badArgs)) "and it wrote no image either"
+
+# ---- 0e. the console, with nothing imported ---------------------------------------------
+#
+# A bare image has no import table, so 'GetStdHandle' and 'WriteFile' are not there to call — and a
+# program that cannot say anything is a program nobody can run, which is why the console came
+# before 'free'. The handle is in the PEB, the write is the syscall the imported one ends in, and
+# the claim is that one crate writes the same bytes three ways: its 'expected' file, the evaluator,
+# and an image that imports nothing (`12 § 8.93`).
+
+Remove-Item $printImage -ErrorAction SilentlyContinue
+$pn = & $Karatn --bare (Join-Path $printCrate 'src\main.krt') $printImage 2>&1
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $printImage)) "``karatn --bare`` builds a crate that prints"
+
+# The Rust backend refuses this crate by name: in its image a print is an import too, and '--no-os'
+# means an image with no operating system at all. The 'c' backend build it, because its `main`
+# returns nothing — so the same source is a whole hosted program and a whole bare image, which is
+# what makes the bytes comparable (`12 § 8.93`).
+$pnNoOs = & $Karat native $printCrate --no-os 2>&1
+Check ($LASTEXITCODE -ne 0) "``karat native examples/no-os-print --no-os`` is refused"
+Check (($pnNoOs | Out-String) -match 'needs an operating system') "the refusal says a print needs an operating system, by name"
+$pnHosted = & $Karat build $printCrate 2>&1
+Check ($LASTEXITCODE -eq 0) "``karat build examples/no-os-print`` is accepted: a hosted program prints"
+
+# A number is the one thing a bare image still refuses to print: turning one into text allocates,
+# and the byte-at-a-time routine a hosted print ends in is an import. The refusal is by name, at the
+# site, and it writes no image.
+$numSrc = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-num.krt'
+$numImg = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-num.exe'
+Remove-Item $numImg -ErrorAction SilentlyContinue
+Set-Content -LiteralPath $numSrc -NoNewline -Encoding ascii -Value @'
+fn main() -> i64 {
+    let n = 41;
+    println!("value {}", n);
+    n
+}
+'@
+$num = & $Karatn --bare $numSrc $numImg 2>&1
+Check ($LASTEXITCODE -eq 65) "``karatn --bare`` refuses a number printed (exit 65)"
+Check (($num | Out-String) -match 'a number printed') "the refusal says which feature it is: the number, not the print"
+Check (-not (Test-Path $numImg)) "the refused print wrote no image"
+Remove-Item $numSrc -ErrorAction SilentlyContinue
 
 # ---- the loader ------------------------------------------------------------------------
 #
@@ -325,9 +378,14 @@ function Load-Run([string]$path, [bool]$patchSyscall, [byte[]]$want, [bool]$uses
     # ---- the one patched site ----
     $patched = 0
     if ($patchSyscall) {
-        # '0F 05' (syscall) followed by the epilogue's 'leave; ret' — one site, asserted to be one.
-        for ($i = 0; $i -le $bytes.Length - 4; $i++) {
-            if ($bytes[$i] -eq 0x0F -and $bytes[$i + 1] -eq 0x05 -and $bytes[$i + 2] -eq 0xC9 -and $bytes[$i + 3] -eq 0xC3) {
+        # The exit syscall is the one whose number is 'mov eax, 0x2C' — an image that prints carries
+        # a second '0F 05' for the write, and that one has to keep working — followed by the
+        # epilogue's 'leave; ret'. One site, asserted to be one.
+        for ($i = 5; $i -le $bytes.Length - 4; $i++) {
+            if ($bytes[$i] -eq 0x0F -and $bytes[$i + 1] -eq 0x05 -and
+                $bytes[$i + 2] -eq 0xC9 -and $bytes[$i + 3] -eq 0xC3 -and
+                $bytes[$i - 5] -eq 0xB8 -and $bytes[$i - 4] -eq 0x2C -and
+                $bytes[$i - 3] -eq 0x00 -and $bytes[$i - 2] -eq 0x00 -and $bytes[$i - 1] -eq 0x00) {
                 $bytes[$i] = 0x90
                 $bytes[$i + 1] = 0x90
                 $patched += 1
@@ -527,7 +585,55 @@ if (Test-Path $dumpFile) {
     Remove-Item $dumpFile -ErrorAction SilentlyContinue
 }
 
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt -ErrorAction SilentlyContinue
+# ---- 5. a console, and the same bytes on it ---------------------------------------------
+#
+# The print image imports nothing — the same check section 1 makes of the other two images — so the
+# bytes it puts on its two streams are the only thing it can say, and they have to be the crate's
+# 'expected' and 'expected-err' unmodified. The newline that ends a line is part of the claim, which
+# is why this section compares bytes rather than text.
+#
+# Running it is the honest measurement: a bare image is a whole process, so it is started as one,
+# both streams redirected to files, and the number it returns is the value of `main`.
+
+$pbytes = [IO.File]::ReadAllBytes($printImage)
+$ppe = [int](U32 $pbytes 0x3C)
+$popt = $ppe + 24
+Check ((U32 $pbytes ($popt + 120)) -eq 0) "'no-os-print.exe' has no import table: directory #1 is '(0, 0)'"
+Check ((U32 $pbytes ($popt + 124)) -eq 0) "and its import table has no size either"
+Check (-not ([Text.Encoding]::ASCII.GetString($pbytes) -match 'kernel32')) "'kernel32' is not named anywhere in 'no-os-print.exe'"
+
+$printExpected = Read-Raw (Join-Path $printCrate 'expected')
+$printErrExpected = Read-Raw (Join-Path $printCrate 'expected-err')
+
+$pout = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.out'
+$perr = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.err'
+Remove-Item $pout, $perr -ErrorAction SilentlyContinue
+$rp = Start-Process -FilePath $printImage -NoNewWindow -Wait -PassThru `
+    -RedirectStandardOutput $pout -RedirectStandardError $perr
+Check ($rp.ExitCode -eq 0) ("the image exits 0 — ``main`` returns nothing, as it does when hosted (got {0})" -f $rp.ExitCode)
+$gotOut = Read-Raw $pout
+$gotErr = Read-Raw $perr
+Check (Same $gotOut $printExpected) ("the image wrote the crate's 'expected', byte for byte ({0} of {1} byte(s))" -f $gotOut.Length, $printExpected.Length)
+Check (Same $gotErr $printErrExpected) ("and the error stream carries 'expected-err' ({0} of {1} byte(s))" -f $gotErr.Length, $printErrExpected.Length)
+if (-not (Same $gotOut $printExpected)) {
+    Write-Host ("  image stdout: {0}" -f (($gotOut | ForEach-Object { $_ }) -join ',')) -ForegroundColor Yellow
+    Write-Host ("  expected    : {0}" -f (($printExpected | ForEach-Object { $_ }) -join ',')) -ForegroundColor Yellow
+}
+Remove-Item $pout, $perr -ErrorAction SilentlyContinue
+
+# The evaluator is the same crate and the same claim: what 'karat run' writes is what the image
+# wrote, so a difference between the two engines would be a row here, not a surprise later.
+$outFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-run.out'
+$errFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-run.err'
+Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
+$pr = Start-Process -FilePath $Karat -ArgumentList @('run', $printCrate) -NoNewWindow -Wait -PassThru `
+    -WorkingDirectory $printCrate -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+Check ($pr.ExitCode -eq 0) ("'karat run examples/no-os-print' exits 0 (got {0})" -f $pr.ExitCode)
+Check (Same (Read-Raw $outFile) $printExpected) "'karat run' writes the same stdout, byte for byte"
+Check (Same (Read-Raw $errFile) $printErrExpected) "and the same stderr, byte for byte"
+Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
+
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -538,6 +644,8 @@ if ($failures.Count -eq 0) {
         $heap.bytes, $heap.arena, $heapExpected.Length) -ForegroundColor Green
     Write-Host ("entry: one source, two images, entries {0:X} and {1:X}, '{2}' and '{3}' written by the same crate" -f
         $entryMain.entry, $entryOther.entry, [Text.Encoding]::ASCII.GetString($entryExpected), [Text.Encoding]::ASCII.GetString($altExpected)) -ForegroundColor Green
+    Write-Host ("print: {0:N0} B, no import table, {1} byte(s) on stdout and {2} on stderr — the crate's own 'expected' files, byte for byte" -f
+        $pbytes.Length, $printExpected.Length, $printErrExpected.Length) -ForegroundColor Green
     exit 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

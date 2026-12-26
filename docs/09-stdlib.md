@@ -267,3 +267,10 @@ Since v1.15 that image also begins where its build says: `--entry=NAME` puts `Ad
 on a named function instead of on `main`, so one source writes two images that start in two
 places — `examples/no-os-entry` writes `MAIN` from one and `ALT!` from the other — while the
 evaluator, which has one entry point by definition, still answers `expected` (`12 § 8.92`).
+
+Since v1.16 that image can also say what happened: `println!` and `eprintln!` over a string or a
+`{}` are compiled code in a bare image, with the handle taken from the process's own
+`StandardOutput`/`StandardError` in the PEB and the write issued as the syscall `WriteFile` ends in —
+no import, no CRT, and the same bytes the evaluator writes, which is what `examples/no-os-print`
+measures on both streams (`12 § 8.93`). A `number` printed is still refused by name: the byte-at-a-
+time writer and the number-to-text conversion are the parts with an import behind them.

@@ -5359,11 +5359,11 @@ v1.13 gives a bare image the runtime it *can* have, and refuses the rest by name
 - **a whitelist, and the reason at the site that asks.** `call_l` refuses any runtime label outside
   `{LBL_BAT, LBL_ICHK, LBL_OOB}` when `S_BARE` is set, before it writes the `call`:
   `karatn: bare: this program needs <feature>, and a bare image has no import table (12 § 8.90)`
-  and exit 65. The feature is named where the language has a name for it — `a print (WriteFile)`,
-  `an allocator (VirtualAlloc)`, `zeros`, `bytes`, `read_file`, `read_stdin`, `arg`, `set_byte`,
-  `write_bytes`, `a number written as text` — and labels above `LBL_FIRST` are this program's own
-  functions, which are always present. Labels that would have been offset 0 are now impossible to
-  write.
+  and exit 65. The feature is named where the language has a name for it — `a print (WriteFile)`
+  (v1.16 takes the print off this list, `§ 8.93`), `an allocator (VirtualAlloc)`, `zeros`, `bytes`,
+  `read_file`, `read_stdin`, `arg`, `set_byte`, `write_bytes`, `a number written as text` — and
+  labels above `LBL_FIRST` are this program's own functions, which are always present. Labels that
+  would have been offset 0 are now impossible to write.
 - **one flag, two names.** `--no-os` is the same construct as `--bare`, under the name the Rust
   backend uses for it, so a crate's build line does not have to know which compiler builds it. The
   0a check in the gate asserts the two spellings write the same bytes.
@@ -5501,7 +5501,8 @@ function the loader lands in is as much a property of the build as the arena siz
 - **The flag.** `--entry=NAME` names the entry, defaulting to `main`. The default is not a special
   case in the code: `en` is the empty string, `is_main` falls back to the old test
   (`b - a == 4 && deq(src, a, "main")`), and the images are byte for byte what they were — which is
-  why the fixpoint in `§ 8.90` still reads 1,047,552 bytes on both sides.
+  why the fixpoint in `§ 8.90` read 1,047,552 bytes on both sides until `§ 8.93` gave
+  the image a console, and reads 1,058,816 since.
 - **The name travels to the parser.** `parse_fn`, `parse_fn_at` and `parse_impl` each take one more
   `en: str`, and the predicate is
   `sd == 0 && (if len(en) > 0 { same(src, a, b, en) } else { b - a == 4 && deq(src, a, "main") })`:
@@ -5542,6 +5543,76 @@ entry point; `alt` has no such second opinion, and its image is the only evidenc
 The Rust backend does not take the flag: `karat native examples/no-os-entry --no-os` builds the
 crate (2,048 B, entry `main`), because its `--no-os` path is a separate writer and nothing in this
 release needs a name moved there — the same named asymmetry as `§ 8.88`'s `zeros`.
+
+### 8.93 A bare image prints: the PEB, one syscall, and the same bytes as a hosted build
+
+`§ 8.90` said a bare image prints nothing, and giving that back was the first thing rung F had to do
+after the heap: a program whose output nobody can see cannot be debugged, and an operating system
+whose programs cannot write a line to the console is not one to build on. The console comes back
+with no import table — the image still says `(0, 0)` in directory #1 and never names `kernel32`.
+
+- **The handle is in the process.** `GetStdHandle` is an import, but what it hands back is a field
+  the loader filled in: `gs:[0x60]` is the PEB, `[PEB+0x20]` is `RTL_USER_PROCESS_PARAMETERS`, and
+  `+0x20`, `+0x28`, `+0x30` of it are `StandardInput`, `StandardOutput`, `StandardError`.
+  `std_handle` under `S_BARE` is three instructions — `65 48 8B 04 25 60 00 00 00`, `48 8B 40 20`,
+  `48 8B 40 28` for stdout. A program started with a redirected stream writes into that stream,
+  because that is the handle the loader left in the structure.
+- **The write is `NtWriteFile`.** The `ntdll` stub is `4C 8B D1 B8 <imm32> …` and the `imm32` on
+  this box is `8`, read out of the export stub the same way `0x2C` for `NtTerminateProcess` and
+  `0xF` for `NtClose` were (`§ 8.70`). The routine is label 7, `LBL_WSTR`, and its inputs are
+  `(rcx = string object, rdx = stream)`: it reads the object's first word as the length and writes
+  `object+8`, which is the layout a hosted print writes as well — one routine, both engines.
+- **Nine arguments, and the one slot that is easy to lose.** `NtWriteFile(FileHandle, Event,
+  ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, ByteOffset, Key)` is four registers and
+  five stack slots. A *stub* is reached by `call`, so its stack arguments begin at `[rsp+0x28]`; a
+  `syscall` written inline pushes nothing, so the inline form has to leave the same frame: slot
+  `[rsp+0x20]` is where the return address would have been, and `IoStatusBlock` goes at
+  `[rsp+0x28]`. Written one slot low, the kernel reads a buffer pointer where the status block
+  belongs and a length of zero where the buffer belongs — **no bytes on either stream and a clean
+  exit**, a failure with no symptom, which is what the first print image did until the five slots
+  moved up by eight.
+- **`r10` carries `rcx`,** because `syscall` overwrites `rcx` with the return address. The stub
+  does `mov r10, rcx` for exactly that reason, and the inline form has to do it too.
+- **Which prints.** A *string* is bytes that already exist — a literal is in `.rdata`, a `{}` piece
+  is one of the program's `str` values — so writing one needs no allocation and no conversion.
+  `println!`, `print!` and `eprintln!` with literals and `{}` are therefore in `bare_carries`, and
+  the three emission sites that used to call `WriteFile` call `LBL_WSTR` under `S_BARE`: `getstdout`
+  (the prologue's cached stdout handle, which a bare image now fills from the PEB rather than
+  skipping), `write_obj` (a literal chunk), and `write_errobj` (the same on the error stream, whose
+  handle comes from `+0x30`). The `{}` path already went through `std_handle`.
+- **Which do not.** A *number* printed is still refused by name: the byte-at-a-time writer is
+  `WriteFile` itself, and turning a number into text allocates. The refusal is the sentence `§ 8.90`
+  recorded, moved off the print and onto the number — *a number printed, which writes one byte at a
+  time through `WriteFile`* — and `read_file`, `read_stdin`, `arg`, `write_bytes`, `set_byte` stay
+  refused. The console is the only door out, and the image still imports nothing.
+- **The claim is bytes, and three engines write them.** `examples/no-os-print` prints two lines to
+  stdout and one to stderr, and its `main` returns nothing, so the same source is a whole hosted
+  program as well. Its `expected` (43 B) and `expected-err` (28 B) are what `karat run` writes, what
+  the binary `karat build` links writes, and what the 7,168-byte bare image writes; the gate
+  captures the image's two streams separately and compares each with the crate's file, byte for
+  byte, because the newline that ends a line is one of the bytes being claimed.
+- **The error stream is binary in every engine.** The `c` runtime wrote `0x0D` before every `0x0A`
+  on `stderr`, which the CRT does in text mode and which no other engine does: the same `eprintln!`
+  was 28 bytes through the evaluator and through the bare image, and 29 through a compiled binary.
+  `krt_binary_stdout` switches both streams to binary at the top of `main`, so the three-way
+  comparison above is a comparison and not a normalization (`§ 8.11`).
+- **Two syscalls, one patch.** An image that prints carries the write syscall *and* the exit one, so
+  the loader's "one patched site" is found by its number — `mov eax, 0x2C` followed by
+  `0F 05; C9; C3`. The write's `0F 05` is left alone, because a patched write is a program that
+  cannot print.
+
+**Measured.** `karatn --bare examples/no-os-print/src/main.krt out.exe` writes **7,168 B** of
+`PE32+` — base `0x140000000`, `SizeOfImage` `0x104000`, three sections, import directory `(0, 0)`,
+entry RVA `0x14F3`, subsystem 3 — and run as a process it writes 43 bytes on stdout, 28 on stderr
+and exits 0, which is the evaluator's answer and the `c` binary's answer. Gate 15's row reads
+`print: 7,168 B, no import table, 43 byte(s) on stdout and 28 on stderr — the crate's own
+'expected' files, byte for byte`; the same gate builds a two-line source that prints a `number`
+and asserts exit 65 and the words `a number printed`, with no image written.
+
+`karat native examples/no-os-print --no-os` is refused by name — `print` needs an operating system
+— because a print in that engine is an import and there is none; `karat build` accepts the crate,
+which is what makes the hosted comparison above possible. What is still missing from rung F is
+`free`/`realloc` and a way to read a file, not a way to say what happened.
 
 
 ## 9. Every core, and the device when there is one

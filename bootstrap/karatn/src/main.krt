@@ -1777,20 +1777,37 @@ fn prologue(S: [i64], C: [i64], frame: i64) {
 }
 
 fn getstdout(S: [i64], C: [i64]) {
-    tb(S, C, 185);                   // mov ecx, -11  (STD_OUTPUT_HANDLE)
-    tb(S, C, 245);
-    tb(S, C, 255);
-    tb(S, C, 255);
-    tb(S, C, 255);
-    call_iat(S, C, 0);
+    if S[S_BARE] == 1 {
+        std_handle(S, C, 11);        // the process's own StandardOutput, out of the PEB
+    } else {
+        tb(S, C, 185);               // mov ecx, -11  (STD_OUTPUT_HANDLE)
+        tb(S, C, 245);
+        tb(S, C, 255);
+        tb(S, C, 255);
+        tb(S, C, 255);
+        call_iat(S, C, 0);
+    }
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 69);
     tb(S, C, 248);                   // mov [rbp-8], rax — the stdout handle
 }
 
-/// `WriteFile(handle, obj + 8, len(obj), &written, 0)` for one string object.
+/// `WriteFile(handle, obj + 8, len(obj), &written, 0)` for one string object. In a bare image
+/// there is no `WriteFile` to call, so the same object and the same stream go to `LBL_WSTR`, whose
+/// write is the syscall that import ends in (`12 § 8.93`).
 fn write_obj(S: [i64], C: [i64], idx: i64, len: i64) {
+    if S[S_BARE] == 1 {
+        tb(S, C, 72);
+        tb(S, C, 141);
+        tb(S, C, 13);
+        let site = S[S_CODE];
+        t32(S, C, 0);
+        fx(S, FIX_OBJ, site, idx);   // lea rcx, [rip + obj] — the object
+        mov_load_r(S, C, R_DX, 8);   // mov rdx, [rbp-8] — the stream
+        call_l(S, C, LBL_WSTR);
+        return;
+    }
     tb(S, C, 72);
     tb(S, C, 139);
     tb(S, C, 77);
@@ -1830,6 +1847,18 @@ fn write_obj(S: [i64], C: [i64], idx: i64, len: i64) {
 /// the prologue's `[rbp-8]` holds stdout and a function's own diagnostics must not mix into an
 /// image that is being written to stdout one byte at a time.
 fn write_errobj(S: [i64], C: [i64], idx: i64, len: i64) {
+    if S[S_BARE] == 1 {
+        std_handle(S, C, 12);        // the process's own StandardError, out of the PEB
+        x_mov(S, C, R_DX, R_AX);     // rdx = the stream
+        tb(S, C, 72);
+        tb(S, C, 141);
+        tb(S, C, 13);
+        let bsite = S[S_CODE];
+        t32(S, C, 0);
+        fx(S, FIX_OBJ, bsite, idx);  // lea rcx, [rip + obj] — the object
+        call_l(S, C, LBL_WSTR);
+        return;
+    }
     tb(S, C, 185);
     tb(S, C, 244);
     tb(S, C, 255);
@@ -2219,6 +2248,106 @@ fn emit_kwstr(S: [i64], C: [i64]) {
     x_store_rsp(S, C, 32, 0);        // the fifth argument: NULL, no overlapped I/O
     call_iat(S, C, 1);               // WriteFile
     x_leave(S, C);
+}
+
+/// `{}` on a string object, in an image with no import table: the same signature as `LBL_WSTR`
+/// (`rcx` = the object, `rdx` = the stream), and the write is the syscall the import would have
+/// ended in. `NtWriteFile(handle, 0, 0, 0, &iosb, buffer, length, 0, 0)`: the handle is argument 1,
+/// the first four arguments are registers and the other five are the caller's stack at
+/// `[rsp+0x20]` upward, and the kernel wants `r10` to carry `rcx` (`12 § 8.93`). The number `8` is
+/// the one `ntdll!NtWriteFile` puts in `rax` on this box, measured the same way `0x2C` for
+/// `NtTerminateProcess` was (`§ 8.70`).
+///
+/// The stream is whatever `std_handle` answered — in a bare image that is the process's own
+/// `StandardOutput` out of the PEB, so a program that prints to the console prints to the console
+/// the loader gave it, and one whose host redirected the pipe prints into the pipe.
+fn emit_bwstr(S: [i64], C: [i64]) {
+    mark(S, LBL_WSTR);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 236);
+    tb(S, C, 96);                    // sub rsp, 0x60 — five stack arguments and a 16-byte status
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 77);
+    tb(S, C, 248);                   // mov [rbp-8], rcx — the object, below the frame pointer
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 85);
+    tb(S, C, 240);                   // mov [rbp-16], rdx — the stream
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 69);
+    tb(S, C, 248);                   // mov rax, [rbp-8]
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 80);
+    tb(S, C, 8);                     // lea rdx, [rax+8] — the bytes
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 0);                     // mov rax, [rax] — the length word
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 76);
+    tb(S, C, 36);
+    tb(S, C, 80);                    // lea rcx, [rsp+0x50] — the io status block
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 76);
+    tb(S, C, 36);
+    tb(S, C, 40);                    // mov [rsp+0x28], rcx — argument 5, past a return slot the
+                                     // syscall never pushes but the kernel's frame still counts
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 84);
+    tb(S, C, 36);
+    tb(S, C, 48);                    // mov [rsp+0x30], rdx — argument 6: the buffer
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 56);                    // mov [rsp+0x38], rax — argument 7: the length
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 64);
+    t32(S, C, 0);                    // mov qword [rsp+0x40], 0 — argument 8: no byte offset
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 72);
+    t32(S, C, 0);                    // mov qword [rsp+0x48], 0 — argument 9: no key
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // mov rcx, [rbp-16] — argument 1: the handle
+    tb(S, C, 49);
+    tb(S, C, 210);                   // xor edx, edx — argument 2: no event
+    tb(S, C, 69);
+    tb(S, C, 49);
+    tb(S, C, 192);                   // xor r8d, r8d — argument 3: no APC
+    tb(S, C, 69);
+    tb(S, C, 49);
+    tb(S, C, 201);                   // xor r9d, r9d — argument 4: no context
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 209);                   // mov r10, rcx
+    tb(S, C, 184);
+    t32(S, C, 8);                    // mov eax, 8 — NtWriteFile
+    tb(S, C, 15);
+    tb(S, C, 5);                     // syscall
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
 }
 
 fn epilogue(S: [i64], C: [i64]) {
@@ -11186,6 +11315,32 @@ fn stmt_assign(src: str, S: [i64], C: [i64]) -> bool {
 
 /// Leave a standard handle in `rax`: `GetStdHandle(-n)`. 11 is stdout, 12 is stderr.
 fn std_handle(S: [i64], C: [i64], n: i64) {
+    if S[S_BARE] == 1 {
+        // No `GetStdHandle` to call, and no import to call it through. The handle is already in
+        // this process: the PEB the kernel built for it carries a pointer to the process
+        // parameters, and `StandardOutput` / `StandardError` are two words past the input handle
+        // in that structure — `+0x20` is `StandardInput`, so `+0x28` and `+0x30` are the other two
+        // (`12 § 8.93`). Walking it costs three instructions and asks nothing of the loader.
+        tb(S, C, 101);
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 4);
+        tb(S, C, 37);
+        t32(S, C, 96);               // mov rax, gs:[0x60] — the PEB
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 64);
+        tb(S, C, 32);                // mov rax, [rax+0x20] — the process parameters
+        tb(S, C, 72);
+        tb(S, C, 139);
+        tb(S, C, 64);
+        if n == 12 {
+            tb(S, C, 48);            // mov rax, [rax+0x30] — StandardError
+        } else {
+            tb(S, C, 40);            // mov rax, [rax+0x28] — StandardOutput
+        }
+        return;
+    }
     tb(S, C, 185);
     tb(S, C, 256 - n);
     tb(S, C, 255);
@@ -11521,13 +11676,11 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
 }
 
 fn stmt_print(src: str, S: [i64], C: [i64], mode: i64, end: i64) -> bool {
-    // A bare image cannot print. `WriteFile` is an import, a bare image names no imports, and a
-    // compiler that quietly left the call site pointing at nothing would produce an image that
-    // crashes instead of one that says why (`12 § 8.70`).
-    if S[S_BARE] == 1 {
-        eprintln!("karatn: bare: a print needs `WriteFile`, and a bare image has no import table");
-        exit(65);
-    }
+    // A bare image prints, and prints strings only: the syscall `WriteFile` ends in needs no import
+    // and the handle is in the PEB (`12 § 8.93`), so `LBL_WSTR` is carried and this statement emits
+    // ordinary code. What a bare image still cannot print is a *number*: its printer writes each
+    // digit as one byte through `LBL_WBYTE`, which is refused by name at the piece that asks for
+    // it (`12 § 8.90`) — the same rule as everywhere else, one line at the site that needs it.
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
         return false;
@@ -12795,6 +12948,9 @@ fn bare_carries(lbl: i64) -> bool {
     if lbl == LBL_OOB {
         return true;
     }
+    if lbl == LBL_WSTR {
+        return true;
+    }
     false
 }
 
@@ -12802,8 +12958,8 @@ fn bare_carries(lbl: i64) -> bool {
 /// name in the language, what the image lacks. `12 § 8.8` makes each of these a row: a builtin the
 /// direct backend does not lower is refused by name, never silently answered wrong.
 fn bare_why(lbl: i64) -> str {
-    if lbl == LBL_KPUT || lbl == LBL_WSTR || lbl == LBL_WBYTE || lbl == LBL_KBOOL || lbl == LBL_KFIX {
-        return "a print (`WriteFile`)";
+    if lbl == LBL_KPUT || lbl == LBL_WBYTE || lbl == LBL_KBOOL || lbl == LBL_KFIX {
+        return "a number printed, which writes one byte at a time through `WriteFile`";
     }
     if lbl == LBL_RDFILE {
         return "`read_file` (`CreateFileA`)";
@@ -13136,11 +13292,10 @@ fn parse_fn_at(src: str, S: [i64], C: [i64], sd: i64, en: str) -> bool {
         i += 1;
     }
     // Only now may anything else be called: `GetStdHandle` returns in `rax` and takes `rcx`,
-    // which are two of the four argument registers. A bare image skips it, because the handle is
-    // an import and a bare image prints nothing (`12 § 8.70`).
-    if S[S_BARE] == 0 {
-        getstdout(S, C);
-    }
+    // which are two of the four argument registers. A bare image reads the same handle out of the
+    // PEB instead, so `[rbp-8]` holds a stream either way and a print statement never has to care
+    // which it got (`12 § 8.93`).
+    getstdout(S, C);
     if !compile_body(src, S, C) {
         return false;
     }
@@ -15142,6 +15297,7 @@ fn emit_runtime(S: [i64], C: [i64], bare: i64) {
         emit_kbat(S, C);
         emit_kichk(S, C);
         emit_boob(S, C);
+        emit_bwstr(S, C);
         return;
     }
     emit_kalloc(S, C);

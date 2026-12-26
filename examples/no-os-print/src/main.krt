@@ -1,0 +1,26 @@
+//! no-os-print: a bare image with a console (`12 § 8.93`).
+//!
+//! An image with no import table had no way to say anything out loud: `println!` was refused by
+//! name because the hosted spelling of it ends in `WriteFile`, which is an import. The syscall
+//! `WriteFile` itself ends in is not an import, though, and the handle it needs is already in the
+//! process — the loader built a PEB, the PEB points at the process parameters, and `StandardOutput`
+//! is one of them. So a bare image can print, in three instructions plus argument setup:
+//!
+//!   karatn --bare examples/no-os-print/src/main.krt out.exe     (and run it as a process)
+//!
+//! `main` returns nothing, so the crate is a whole program in the hosted engines as well: `karat run`
+//! prints these bytes, and so does the binary `karat build` links — which is what makes the print
+//! image's output comparable to something other than itself.
+//!
+//! What it still cannot do is print a *number*: the number printer writes each digit as one byte
+//! through a routine this image does not carry, and that refusal is by name at the site that asks
+//! for it. A string is the whole of what this crate needs, which is what `expected` measures.
+//!
+//! The two streams are two handles in the same structure, so `eprintln!` here is the process's
+//! real stderr and not a copy of stdout: the gate captures both separately and compares both.
+
+fn main() {
+    println!("no os, one console");
+    println!("two lines, and a {}", "string");
+    eprintln!("and one on the error stream");
+}

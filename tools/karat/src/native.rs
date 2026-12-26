@@ -1721,6 +1721,12 @@ impl<'a> Gen<'a> {
     // ---- printing ------------------------------------------------------------------
 
     fn macro_call(&mut self, name: &str, args: &[Expr]) -> Result<Ty, Refused> {
+        // A print is a console, and a console is an operating system: in an image built with
+        // `--no-os` there is no `WriteFile` to reach, so the refusal names the print and says why
+        // rather than leaving an unfixed `rt_write` behind (`docs/12 § 8.88`, `§ 8.93`).
+        if self.no_os {
+            return Err(Refused::no_os("print"));
+        }
         let short = name.rsplit("::").next().unwrap_or(name);
         let (newline, fd) = match short {
             "println" => (true, 1),
