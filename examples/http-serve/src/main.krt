@@ -1,0 +1,200 @@
+//! http-serve: the routes `http-demo` decides, actually served over loopback.
+//!
+//! `http-demo` is the protocol half — parse, route, serialise — checked against a corpus, and
+//! it stops at the socket because it has to stay compilable by every engine in this tree.
+//! This crate is the other half, and it exists because a socket became eight builtins
+//! (`docs/12 § 8.81`): a real listener on `127.0.0.1` and on `::1`, a real `accept`, a real
+//! read, a real write, and a status decided by looking at the bytes that arrived.
+//!
+//!     karat run   examples/http-serve
+//!     karat build examples/http-serve --run
+//!
+//! The program is both ends, for the reason `examples/net-talk` gives: a test that needs two
+//! processes needs an order, and an order is what fails on a busy machine. The client writes a
+//! request, the server reads it off the socket, decides a status, writes the answer back, and
+//! the client reads it — four requests, then the same four over IPv6.
+//!
+//! What is *not* here, and the crate says so instead of implying it: no threads, so one
+//! connection is served at a time; no timeouts; no `Content-Length` body read, so `/echo`
+//! answers 201 to a `POST` without storing anything; and one `tcp_read` per request, which is
+//! enough for four requests that fit in one buffer on loopback and is exactly the assumption
+//! `12 § 8.80` says a protocol must not make. `bootstrap/karatn/examples/keep-srv.krt` is the
+//! version that frames requests and bodies; it is written in the subset the direct engines
+//! accept, which is why it lives there and not here.
+
+/// The first index at or after `from` holding `ch`, or -1. A scan, not a `split`: the buffer
+/// came off a socket and its length is what `tcp_read` answered, not a NUL.
+fn find(b: bytes, from: i64, n: i64, ch: i64) -> i64
+{
+    let mut i = from;
+    while i < n
+        invariant { 0 <= i }
+        decreases { n - i }
+    {
+        if byte_at(b, i) == ch {
+            return i;
+        }
+        i += 1;
+    }
+    -1
+}
+
+/// Whether the bytes at `from` are exactly `pat`. The length of the field is checked by the
+/// caller, because a path that *starts* with `/e` is not `/echo`.
+fn eq_at(b: bytes, from: i64, pat: str) -> bool {
+    let mut i = 0;
+    while i < len(pat)
+        invariant { 0 <= i }
+        decreases { len(pat) - i }
+    {
+        if byte_at(b, from + i) != byte_at(pat, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The router, over bytes instead of `str`: a request line is `method SP path SP version`,
+/// and the path is compared where it sits. Anything that is not a request line is 400 before
+/// a path is looked at, which is the order `http-demo` argues for.
+fn route(b: bytes, n: i64) -> i64 {
+    if n < 16 {
+        return 400;
+    }
+    let sp = find(b, 0, n, 32);
+    if sp < 1 {
+        return 400;
+    }
+    let sp2 = find(b, sp + 1, n, 32);
+    if sp2 < sp + 1 {
+        return 400;
+    }
+    let plen = sp2 - sp - 1;
+    let post = eq_at(b, 0, "POST") && sp == 4;
+    if plen == 1 && eq_at(b, sp + 1, "/") {
+        return 200;
+    }
+    if plen == 7 && eq_at(b, sp + 1, "/health") {
+        return 200;
+    }
+    if plen == 5 && eq_at(b, sp + 1, "/echo") {
+        if post {
+            return 201;
+        }
+        return 405;
+    }
+    404
+}
+
+/// The entity for a status. A `Resp` would carry three fields; a status is enough, because
+/// this crate serves three fixed entity bodies and the header is the same for all of them.
+fn body_of(status: i64) -> str {
+    if status == 200 {
+        return "karat\n";
+    }
+    if status == 201 {
+        return "stored\n";
+    }
+    if status == 405 {
+        return "{\"error\":\"POST /echo\"}\n";
+    }
+    if status == 404 {
+        return "{\"error\":\"404 Not Found\"}\n";
+    }
+    "{\"error\":\"400 Bad Request\"}\n"
+}
+
+/// The bytes a write sends: status line, two headers, body.
+fn render(status: i64, keep: bool) -> str {
+    let body = body_of(status);
+    let conn = if keep { "keep-alive" } else { "close" };
+    "HTTP/1.1 " + status_line(status) + "\r\n"
+        + "Content-Type: text/plain\r\n"
+        + "Content-Length: " + len(body).to_string() + "\r\n"
+        + "Connection: " + conn + "\r\n\r\n"
+        + body
+}
+
+fn status_line(status: i64) -> str {
+    if status == 200 {
+        return "200 OK";
+    }
+    if status == 201 {
+        return "201 Created";
+    }
+    if status == 405 {
+        return "405 Method Not Allowed";
+    }
+    if status == 404 {
+        return "404 Not Found";
+    }
+    "400 Bad Request"
+}
+
+/// One request and its answer across two handles that are already connected: the client
+/// writes, the server reads, decides, writes back, and the client reads the answer. Every
+/// number printed is off the wire — a count `tcp_read` or `tcp_write` answered.
+fn round_trip(c: i64, s: i64, req: str, tag: str) -> i64 {
+    let sent = tcp_write(c, req);
+    let buf = bytes(1024);
+    let got = tcp_read(s, buf, 1024);
+    let status = route(buf, got);
+    let resp = render(status, true);
+    let wrote = tcp_write(s, resp);
+    let back = bytes(1024);
+    let rb = tcp_read(c, back, 1024);
+    let mut sum = 0;
+    let mut i = 0;
+    while i < rb
+        invariant { 0 <= i }
+        decreases { rb - i }
+    {
+        sum += byte_at(back, i);
+        i += 1;
+    }
+    println!("  {} {:>4} {:>4} {:>4} {:>4} {:>6}", tag, status, got, wrote, rb, sum);
+    if status == 200 || status == 201 {
+        return 1;
+    }
+    0
+}
+
+/// A listener, a client, an accept, and four requests — `six` picks the address family, which
+/// is the only thing that differs between the two halves of this program.
+fn session(port: i64, six: bool, tag: str) -> i64 {
+    let l = if six { tcp_listen6(port) } else { tcp_listen(port) };
+    if l == 0 {
+        println!("  {} listen 0", tag);
+        return 0;
+    }
+    let c = if six { tcp_connect6(port) } else { tcp_connect(port) };
+    if c == 0 {
+        println!("  {} connect 0", tag);
+        return 0;
+    }
+    let s = tcp_accept(l);
+    if s == 0 {
+        println!("  {} accept 0", tag);
+        return 0;
+    }
+    println!("  {} handles {} {} {}", tag, l, c, s);
+    let mut ok = 0;
+    ok += round_trip(c, s, "GET / HTTP/1.1\r\nHost: karat\r\n\r\n", "GET /");
+    ok += round_trip(c, s, "GET /health HTTP/1.1\r\nHost: karat\r\n\r\n", "GET /health");
+    ok += round_trip(c, s, "POST /echo HTTP/1.1\r\nHost: karat\r\nContent-Length: 5\r\n\r\nhello", "POST /echo");
+    ok += round_trip(c, s, "GET /missing HTTP/1.1\r\nHost: karat\r\n\r\n", "GET /missing");
+    println!("  {} close {} {} {}", tag, tcp_close(c), tcp_close(s), tcp_close(l));
+    ok
+}
+
+fn main() {
+    println!();
+    println!("  karat http-serve · four requests routed off a real socket, then four more over ::1");
+    println!("  fam tag       status read wrote back  sum");
+    let mut ok = 0;
+    ok += session(47814, false, "v4");
+    ok += session(47815, true, "v6");
+    println!("  answered 2xx: {} of 8; a route off bytes and a write off the same handle", ok);
+    println!();
+}

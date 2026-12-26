@@ -4691,6 +4691,56 @@ against the interpreter; `tests/agree.ps1` sees `net-talk` refused by both build
 (they are one compiler, so they refuse as one); and `karat native examples/net-talk` answers
 with the row above, exit 3.
 
+### 8.82 The serving half: a router over bytes, off a real socket
+
+`§ 8.81` gave the language eight socket builtins; this section is the first program that uses
+them for what they are for. `examples/http-serve` listens, accepts, reads a request line and
+headers off the handle, routes it, and writes the answer back — four requests over `127.0.0.1`
+and the same four over `::1`, with the client being the same program, which is how a socket
+test avoids needing an order.
+
+**Why it is a second crate and not `http-demo`.** `examples/http-demo` is the protocol half —
+parse, route, serialise, checked against a corpus that includes the malformed requests a real
+client sends — and it is a crate `karatc` and `karatn` both compile, which is a claim worth
+keeping: the trailing `\r\n\r\n` scan, the header count, the `Content-Length` decision and the
+status router are exercised by three engines instead of two. A `tcp_listen` call anywhere in
+that file would make both of those front ends refuse the whole crate, and the check would turn
+into a refusal. So the wire moved into its own crate, and `http-demo`'s header says where the
+served version lives instead of implying a socket it does not have.
+
+**The parse is over bytes, because a return value from `tcp_read` is bytes.** There is no
+`&[u8]` → `str` step in the evaluated subset (`docs/09 § 10`), so the router compares where the
+bytes sit: `find(b, from, n, ch)` is a scan for one byte with `n` from the read, `eq_at(b, from,
+pat)` compares a field against a literal length the caller checked, and the path is decided by
+`plen == 1 && eq_at(b, sp + 1, "/")`, `plen == 7 && eq_at(b, sp + 1, "/health")` and so on —
+the same ordering `http-demo` argues for, one level down. A request shorter than a request line
+is 400 before a path is looked at, and `POST /echo` answers 201 without reading a body: there is
+no `Content-Length`-driven body read here, and the crate's header says so.
+
+**The answer is a `str`, and it is written with `tcp_write`.** `render(status, keep)` builds the
+status line, `Content-Type`, `Content-Length` and the body with `+` on strings and
+`len(body).to_string()`, which is the same three lines `http-demo` prints as "the bytes a write
+would send"; here they go out on a handle and come back on another one. What the program prints
+is off the wire — the request bytes `tcp_write` answered, the request bytes `tcp_read` answered,
+the response bytes written, the response bytes read, and a byte sum over what arrived — so a
+wrong route shows up as a different status and a different length in the same line.
+
+**Measured, byte for byte, both engines.** `karat run examples/http-serve` and the binary
+`karat build` writes print the same 18 lines: `GET / 200 31 94 94 7502`, `GET /health 200 37 94
+94 7502`, `POST /echo 201 60 100 100 8172`, `GET /missing 404 38 122 122 9743`, handles `1 2 3`,
+`close 0 0 0`, then `4 5 6` and the same four rows over `::1`, then `answered 2xx: 6 of 8` — six
+because 200, 200 and 201 are three 2xx per family and `404` and the deliberate `405` are not.
+The binary is 269 KB and the crate proves 5 arithmetic operations in range with 17 checks kept.
+The counters that matter here are not arithmetic: `bootstrap/subset.ps1` now has a second row
+in the table of crates `karat build` accepts and `karatc` refuses, and `karat build http-serve`
+has to print what `karat run` prints, line for line — which is what makes the serving half a
+measurement instead of a demo.
+
+**What this is not.** One connection at a time, because there are no threads in the evaluated
+subset (rung E); no timeouts; one `tcp_read` per request, which is exactly the assumption
+`§ 8.80` says a protocol must not make — the version that frames requests *and* bodies is
+`keep-srv.krt`, written in the subset so that the engines with no C front end measure it too. A
+routable address, a non-blocking socket and UDP are still `__ws`'s (`§ 8.76`).
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -175,7 +175,13 @@ from its binary (`12 § 8.81`). `vendor/net`'s `Conn` bodies call `tcp_read` and
 `karat check` only, because `&mut [u8]`, `?` and `b"…"` are the specification's dialect — and its
 `respond` writes a constant head, because choosing a status from the path needs a `&[u8]` → `str`
 step the dialect does not have, which is why the compiled engine compares bytes instead
-(`12 § 8.75`).
+(`12 § 8.75`). Since v1.03 the protocol half is served as well as checked: `examples/http-serve`
+reads a request line and headers off a real handle, routes it by comparing the bytes where the
+path sits, and writes the answer back — four requests over `127.0.0.1`, the same four over
+`::1`, 18 lines identical from `karat run` and from the binary `karat build` writes, and a row
+in gate 13's second table (`12 § 8.82`). `examples/http-demo` stays the corpus-driven half on
+purpose, because `karatc` and `karatn` compile it and a `tcp_listen` in that file would cost
+three engines' worth of coverage to buy nothing the crate does not already prove.
 
 A thread is the same shape one rung up: `__th0(start, param)` is `CreateThread` and `__th1(h)` is
 `WaitForSingleObject`, both emitted rather than called through a library, with `__caddr(f)` as the

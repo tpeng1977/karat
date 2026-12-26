@@ -62,7 +62,8 @@ examples/index/        one array read and written three ways: proved, kept-with-
 examples/compute/      a fixed-point Mandelbrot over one core, every core and the device; runs *and* builds
 examples/raytracer/    spheres, a plane, shadows and mirror bounces — P3 on stdout or the same pixels in a window
 examples/physics/      the figure-eight three-body orbit under RK4: energy drift and closure, measured
-examples/http-demo/    HTTP/1.1 parse + route + serialise over a corpus; the socket is the named missing half
+examples/http-demo/    HTTP/1.1 parse + route + serialise over a corpus; no socket, on purpose — every engine compiles it
+examples/http-serve/   the same router behind a real listener: four requests over 127.0.0.1 and ::1, both engines identical
 vendor/                the vendored slice the examples import — two libraries, three declarations
 vendor/math/           Vec3, Ray, Rng, clamp/lerp/gamma: real code, lowered by both engines
 vendor/cli/            arguments, padded rows, rules, scientific notation: real code, `run` only (`[str]`)
@@ -2183,3 +2184,40 @@ its ceiling (matmul 24 ms native / 30 ms baseline, calls 20/25 build and 24/33 n
 same 518,484 B of C out of it; `bootstrap/gui.ps1` **21/21** — gui-demo and raytracer PNGs still
 byte-identical between `karat run` and the `c` backend, gui-app 2/2 from `karatc`, because a runtime
 that gained six unused `static` functions changed no pixel.
+## Baseline, re-measured 2026-12-26, after the serving half existed
+
+`examples/http-serve` is the crate v1.02's own closing paragraph predicted: the router from
+`http-demo`, behind a real `tcp_listen` on `127.0.0.1` and `tcp_listen6` on `::1`, with the client
+in the same program — four requests written, read off the handle, routed by comparing bytes where
+the path sits (`find` takes its bound from the read's count, `eq_at` compares a field whose length
+the caller checked), and answered with a status line and a `Content-Length`. `karat run` and the
+269 KB binary `karat build` writes print the same 18 lines, and every number in them is off the
+wire: `GET / 200 31 94 94 7502`, `GET /health 200 37 94 94 7502`, `POST /echo 201 60 100 100 8172`,
+`GET /missing 404 38 122 122 9743`, `close 0 0 0`, handles `1 2 3` then `4 5 6`, then the same four
+over `::1`, then `answered 2xx: 6 of 8` (`12 § 8.82`). `close` order matters as in
+`net-talk`: the client closes first, so `TIME_WAIT` lands on the ephemeral port, not on the
+listener's, and the crate can run twice.
+
+`examples/http-demo` was **not** given the socket, and the reason is a gate rather than a taste:
+`karatc` and `karatn` compile it, so its `\r\n\r\n` scan, header count, `Content-Length` decision and
+router are measured by three engines; a `tcp_*` name in that file would turn all three into one
+refusal sentence. Its closing lines now name `http-serve` and `keep-srv.krt` instead of implying a
+socket, and its 32-line table is unchanged.
+
+Gates after this version: `check examples vendor --deny-warnings` exit 0 over **19 crates / 19
+files** (the new crate adds one of each); `bootstrap/diff.ps1` **83 files / 173,202 tokens / 0**;
+`bootstrap/shape.ps1` **83 files / 1,198 items / 1 skipped form / 0**; `bootstrap/census.ps1`
+**83 files / 779 functions / 16,491 statements / 0**; `tests/agree.ps1` **21 checks / 0 failures**
+(10 crates inside `karatc`'s subset, **7 refused** — `http-serve` is the seventh, and both builds of
+`karatc` say `cannot type this let` at the family choice); `bootstrap/subset.ps1` **9/9 by `karatc`
++ 2/2 by `karat build` + 5 refused** (`http-serve` is the second `$built` row and the fifth refusal).
+`bootstrap/karatn.ps1` is unchanged at 190/190 in this version — it compiles `http-demo` and
+`net-talk` is not in its list — and so are `tests/native.ps1` (26/26), `tests/proofs.ps1`
+(12 crates / 114 comparisons), `bootstrap/selfhost.ps1` (fixpoint 158,912 B), `bootstrap/ladder.ps1`
+(7/7), `bootstrap/gui.ps1` (21/21) and `tests/bench.ps1`: no `.krt` byte under `bootstrap/` moved
+and no runtime text changed.
+
+What rung D still lacks is only the dialect now — `&[u8]`, `?`, `b"…"`, `[..n]` in the evaluated
+subset (rung B) — plus a routable address, a timeout, a non-blocking socket and UDP, which are
+`__ws`'s (`12 § 8.76`). Rung E's `thread::spawn` (the two `__th*` builtins take an address and one
+pointer, not a closure) and rung F are untouched by this version.

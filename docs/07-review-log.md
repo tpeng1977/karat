@@ -3285,3 +3285,49 @@ had measured and a gate that had been silently unable to finish.
   `error: runtime: …` with exit 1 instead, and the assertion that matters — the same bytes from
   both engines — is what `tests/proofs.ps1` and the fixture already compare. A code is for a fault
   a program is expected to *handle*; this is a program that asked a number to be a socket. `kept`.
+## Pass 127 — v1.03, the serving half
+
+- **R127-01 — moving the wire out of `http-demo` was a decision, not an accident.** The obvious
+  version of this change puts four `tcp_*` calls into `examples/http-demo` and deletes a paragraph
+  that says "the socket this crate stops at exists in the compiled engine". It is the wrong trade:
+  `karatc` and `karatn` both compile that crate today, so its parse, its header count, its
+  `Content-Length` decision and its router are measured by three engines; one unknown builtin turns
+  all three into one refusal. A second crate keeps both claims — `http-serve` for the wire,
+  `http-demo` for the protocol — and each says where the other lives. `kept`.
+- **R127-02 — the router compares bytes where they sit, and the length check is the caller's.**
+  `tcp_read` answers a count into `bytes`, and the subset has no `&[u8]` → `str`; so `find` takes
+  `n` from the read (never a `strlen`) and `eq_at` compares a literal at an offset, while the
+  `plen == 7 && eq_at(b, sp + 1, "/health")` shape is what keeps `/he` from matching `/health`.
+  The alternative — a `bytes` → `str` builtin — is a language change on rung B, and adding it to
+  unblock one example is the tail wagging the dog. `kept`, with the gap recorded in `12 § 8.82`.
+  `ADMIT` was not used and no contract moved.
+- **R127-03 — the second `tcp_read` per request is a framing assumption, and the crate says so.**
+  Four requests, four reads: each request arrives in one `recv` on loopback, so one read per
+  request is *true here* and is exactly what `12 § 8.80` says a protocol must not assume. The
+  crate's header names it, `12 § 8.82` names it, and the version that frames requests and bodies is
+  `keep-srv.krt`, in the subset, where all three engines can measure it. A demo that hides its
+  assumption is the thing this repository keeps refusing to ship. `kept`.
+- **R127-04 — `201` for `POST /echo` without reading a body is a route, not a lie.** The status is
+  what a `POST` to a storing path means; nothing is stored, and the entity is `stored\n`. Rewriting
+  it as 501 would be honest and would also throw away the one request in this program whose method
+  matters, which is the `POST` arm of the router under test. The body is not read because there is
+  no `Content-Length`-driven read here; `http-demo` is the crate that parses that header, and the
+  two crates together are the whole picture. `kept`.
+- **R127-05 — a `bytes` parameter type is fine; a `bytes` in an array is not used.** The helpers
+  take `b: bytes` and it works in both engines because a `bytes` value is a pointer with a count in
+  front of it and nothing here stores one in a container. Had the parser needed a table of buffers
+  this would have been a different version; it does not, and the crate stays inside what the two
+  engines already agree on. `kept`.
+- **R127-06 — two rows in gate 13's second table, and the reason each is there.** `net-talk` proves
+  the eight builtins agree across engines on the raw wire; `http-serve` proves they carry a
+  protocol. Both assert *output* equality between the binary and `karat run`, line for line, which
+  is the strongest statement a gate can make about two runtimes without a code diff. `karatc`'s
+  own sentence for `http-serve` is `cannot type this let`, at the family choice — a generic refusal
+  for a specific cause, and gate 13 prints the tool's words rather than ours. `kept`, and the
+  generic sentence is a candidate for a named refusal in a later version (a `tcp_*` name that
+  `karatc` could say out loud).
+- **R127-07 — `http-demo`'s closing lines changed, so its 32-line table had to be re-checked.**
+  A doc sentence inside a program is still a claim that a gate compares: `bootstrap/karatn.ps1`
+  compiles `http-demo` and compares its output against `karat run`, and `bootstrap/subset.ps1` does
+  the same for the C backend. Both are green after the edit, which is the only reason it is safe to
+  edit a printed paragraph. `kept`.

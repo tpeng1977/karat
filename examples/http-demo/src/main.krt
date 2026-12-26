@@ -244,10 +244,12 @@ fn main() {
     println!("  {}", rule("-", 78));
     println!("  {} bytes on the wire", len(wire));
     println!();
-    println!("  The socket this crate stops at exists in the compiled engine, not in this dialect:");
-    println!("  `bootstrap/karatn/examples/http-srv.krt` serves three of these answers in one");
-    println!("  accept loop over loopback (`docs/12 § 8.75`), and the parse above is the half that");
-    println!("  has no `__ws` to call — which is why it is checked here and not served here.");
+    println!("  This crate is the half that answers *without* a socket, on purpose: it stays");
+    println!("  checkable and compilable by every engine in the tree, including the subset one.");
+    println!("  The served version of these same routes is `examples/http-serve`, which reads a");
+    println!("  request off a real handle and writes the answer back (`docs/12 § 8.82`), and the");
+    println!("  version that frames requests and bodies is");
+    println!("  `bootstrap/karatn/examples/keep-srv.krt` (`docs/12 § 8.75`, `§ 8.80`).");
     println!();
 }
 

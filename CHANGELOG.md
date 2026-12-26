@@ -1,3 +1,42 @@
+## v1.03 — the serving half: a router over bytes, off a real socket
+
+v1.02 made a socket a number in the language. It left one thing undone, and it named it: `examples/
+http-demo` parses, routes and serialises and stops at the socket. The temptation was to put four
+`tcp_*` calls in that file and call rung D finished. That would have been a loss, not a gain: `karatc`
+and `karatn` both compile `http-demo`, so the `\r\n\r\n` scan, the header count, the `Content-Length`
+decision and the status router are measured by three engines there, and an unknown builtin in the
+file turns three engines' worth of coverage into one refusal sentence. So the wire got its own crate.
+
+`examples/http-serve` listens on `127.0.0.1`, connects to itself, accepts, reads a request off the
+handle, decides a status, writes the answer back and reads it on the client handle — four requests, then
+the same four over `::1`. Both engines print the same 18 lines, because every number in them is off
+the wire: `GET / 200 31 94 94 7502` is status, request bytes written, response bytes written, response
+bytes read and a byte sum over what arrived; `POST /echo 201 60 100 100 8172`; `GET /missing 404 38
+122 122 9743`; handles `1 2 3` then `4 5 6`; `answered 2xx: 6 of 8`.
+
+The router had to compare bytes where they sit, and that is the interesting part. `tcp_read` answers
+a count into a `bytes` buffer, and the evaluated subset has no `&[u8]` → `str` step (`docs/09 § 10`),
+so `find(b, from, n, ch)` scans for one byte within `n` — the read's own count, not a NUL — and
+`eq_at(b, from, pat)` compares a field against a literal, with the caller checking the field's length first
+so a path that starts with `/e` is not `/echo`. A request shorter than a request line is 400 before a
+path is looked at, which is the ordering `http-demo` argues for; `POST /echo` answers 201 without
+reading a body, and the crate header says so instead of implying a store.
+
+Measured: `karat run` and the binary `karat build` writes agree byte for byte on all 18 lines, the
+binary is 269 KB, the crate proves 5 arithmetic operations in range and keeps 17 checks, and
+`bootstrap/subset.ps1` learned a second row in the table of crates the `c` backend builds and `karatc`
+does not — `karat build http-serve` must print what `karat run` prints, line for line, which is what
+turns a demo into a measurement. `tests/agree.ps1` sees `http-serve` refused by both builds of
+`karatc` in the same sentence (`cannot type this let`, at the `tcp_listen6`/`tcp_listen` choice),
+and the refused table in gate 13 records it the same way. `examples/http-demo`'s closing lines now
+name where the served version lives, and its own half is unchanged — it still prints the same 32-line
+table, from the interpreter and from its binary.
+
+Still open on rung D, and now it is only the dialect: `&[u8]`, `?`, `b"…"`, `[..n]` in the evaluated
+subset, which is rung B's business and which is what would let `vendor/net`'s `Conn::respond` choose
+a status from a path instead of writing a constant head; and a routable address, a timeout, a
+non-blocking socket and UDP, which are `__ws`'s already (`12 § 8.76`). Rung E's `thread::spawn`
+(the two `__th*` builtins take an address and one pointer, not a closure) and rung F are untouched.
 ## v1.02 — a socket is a number: eight builtins, and one program holding both ends
 
 Rung D closes, and it closes in the language rather than in the images. Everything measured about

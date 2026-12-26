@@ -89,8 +89,12 @@ $cases = @(
 # (`12 § 8.73`, `§ 8.81`). What the row measures is the part that matters and that nothing else
 # measures: the binary `karat build` writes must print what `karat run` prints, through real
 # sockets, on the same box.
+# v1.03 adds a second: `http-serve` puts the router from `http-demo` behind a real listener, and
+# the row is what makes that a measurement rather than a demo — four requests and their statuses
+# have to come out of the binary as they came out of the evaluator.
 $built = @(
     @{ name = 'net-talk'; args = @() }
+    @{ name = 'http-serve'; args = @() }
 )
 
 # Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
@@ -101,6 +105,7 @@ $refused = @(
     @{ name = 'net-service' }
     @{ name = 'gpu-kernel' }
     @{ name = 'net-talk' }
+    @{ name = 'http-serve' }
 )
 
 $passed = 0
