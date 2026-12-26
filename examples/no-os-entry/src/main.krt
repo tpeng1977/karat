@@ -1,0 +1,47 @@
+//! no-os-entry: the caller says which function the image starts at (`12 § 8.92`).
+//!
+//! Every image this compiler writes has had one entry point, and it was `main` because that is the
+//! name the driver looked for. An image that is going to be the *first* thing a machine runs has
+//! no such luxury: a kernel, a boot shim or a program whose `main` is a test harness all want to
+//! say which function the loader jumps to, and `--entry=NAME` is that sentence:
+//!
+//!   karatn --bare examples/no-os-entry/src/main.krt out.exe                  (starts at `main`)
+//!   karatn --bare --entry=alt examples/no-os-entry/src/main.krt out2.exe     (starts at `alt`)
+//!
+//! Two functions, four bytes each, in the window the harness maps at `DEV`. Whichever one the
+//! image starts at decides what the window says, so the difference is visible in memory rather
+//! than inferred from a status code:
+//!
+//!   main → 'M' 'A' 'I' 'N'
+//!   alt  → 'A' 'L' 'T' '!'
+//!
+//! `expected` holds `MAIN`, because an evaluator runs `main` — the interpreter has one entry and
+//! it is the one the language names (`11 § 1`). The other name is a property of the *image*, and
+//! gate 15 builds both and reads both.
+//!
+//! What this crate does not do is allocate: the arena is there (a bare image always declares one,
+//! `12 § 8.91`) and nothing asks it for a byte, which is the second thing the gate checks.
+
+const DEV: i64 = 0x0000200000000000;
+
+/// One byte to one address: an image with no imports writes what it has to say into the window it
+/// was given, because it has no stream to write it to (`12 § 8.88`).
+fn put(off: i64, c: i64) {
+    __store8(DEV + off, c);
+}
+
+fn main() {
+    put(0, 77);          // 'M'
+    put(1, 65);          // 'A'
+    put(2, 73);          // 'I'
+    put(3, 78);          // 'N'
+}
+
+/// The other entry: same shape, different answer, and no way for a compiler to reach it except
+/// through the flag — nothing in this crate calls `alt`.
+fn alt() {
+    put(0, 65);          // 'A'
+    put(1, 76);          // 'L'
+    put(2, 84);          // 'T'
+    put(3, 33);          // '!'
+}

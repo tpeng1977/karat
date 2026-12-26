@@ -1,5 +1,5 @@
 ﻿# The freestanding gate: two compilers, one crate, one 24-byte answer — and, one crate further,
-# an image that allocates with nothing imported.
+# an image that allocates with nothing imported, and one whose entry point the caller names.
 #
 # 'examples/no-os' asks the machine for nothing: no import table, no CRT, no allocator, no printer,
 # and an entry point that ends by returning to whoever called it. Two compilers in this repository
@@ -53,10 +53,13 @@ if (-not (Test-Path $Karat)) {
 $repo = Split-Path $PSScriptRoot -Parent
 $crate = Join-Path $repo 'examples\no-os'
 $heapCrate = Join-Path $repo 'examples\no-os-heap'
+$entryCrate = Join-Path $repo 'examples\no-os-entry'
 $rustImage = Join-Path $crate 'target\exe\no-os.exe'
 $krtnImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-karatn.exe'
 $heapImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap.exe'
 $heapSmall = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-64k.exe'
+$entryImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry.exe'
+$entryAlt = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-alt.exe'
 $dumpFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-window.bin'
 
 # ---- the machine ---------------------------------------------------------------------
@@ -138,6 +141,11 @@ function Read-Expected([string]$path) {
 
 $expected = Read-Expected (Join-Path $crate 'expected')
 $heapExpected = Read-Expected (Join-Path $heapCrate 'expected')
+$entryExpected = Read-Expected (Join-Path $entryCrate 'expected')
+# The other entry's answer is not in a file, because 'expected' is what the *evaluator* runs and an
+# evaluator has one entry point: the name the language gives it ('11 § 1'). The second four bytes are
+# a property of the image, and they are written here.
+$altExpected = [Text.Encoding]::ASCII.GetBytes('ALT!')
 
 # ---- 0a. the same flag under both names ------------------------------------------------
 #
@@ -217,6 +225,41 @@ if (Test-Path $heapSmall) {
     Check ((Get-FileHash $heapSmall).Hash -ne (Get-FileHash $heapImage).Hash) "the arena size changes the image"
     Remove-Item $heapSmall -ErrorAction SilentlyContinue
 }
+
+# ---- 0d. the entry point is the caller's name -------------------------------------------
+#
+# An image begins where its header says, and before this version that place was always 'main' —
+# the one name the driver looked for. '--entry=NAME' moves it, so the same source writes two
+# images that start at two different functions, and the two failures a name can be are refusals
+# by name rather than images that misbehave at run time (`12 § 8.92`).
+
+Remove-Item $entryImage, $entryAlt -ErrorAction SilentlyContinue
+$en = & $Karatn --bare (Join-Path $entryCrate 'src\main.krt') $entryImage 2>&1
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $entryImage)) "``karatn --bare`` builds the entry crate, which starts at ``main``"
+$enAlt = & $Karatn --bare --entry=alt (Join-Path $entryCrate 'src\main.krt') $entryAlt 2>&1
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $entryAlt)) "``--entry=alt`` builds the same crate, starting at ``alt``"
+if ((Test-Path $entryImage) -and (Test-Path $entryAlt)) {
+    $h1 = [IO.File]::ReadAllBytes($entryImage)
+    $h2 = [IO.File]::ReadAllBytes($entryAlt)
+    $e1 = U32 $h1 ([int](U32 $h1 0x3C) + 4 + 20 + 16)
+    $e2 = U32 $h2 ([int](U32 $h2 0x3C) + 4 + 20 + 16)
+    Check ($e1 -ne $e2) ("the two images begin at different addresses ({0:X} and {1:X})" -f $e1, $e2)
+    Check ((Get-FileHash $entryImage).Hash -ne (Get-FileHash $entryAlt).Hash) "and they are different files, not one image written twice"
+}
+
+# A name the source does not have: a refusal, and no image — the same shape as `--entry`'s other
+# mistake, which is a function that wants arguments the loader has none of.
+$badName = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-bad.exe'
+$badArgs = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-args.exe'
+Remove-Item $badName, $badArgs -ErrorAction SilentlyContinue
+$missing = & $Karatn --bare --entry=nope (Join-Path $entryCrate 'src\main.krt') $badName 2>&1
+Check ($LASTEXITCODE -eq 65) "``--entry=nope`` exits 65"
+Check (($missing | Out-String) -match "names no fn") "the refusal names the name: it is not a function of this crate"
+Check (-not (Test-Path $badName)) "the refused name wrote no image"
+$takesArgs = & $Karatn --bare --entry=put (Join-Path $entryCrate 'src\main.krt') $badArgs 2>&1
+Check ($LASTEXITCODE -eq 65) "``--entry=put`` — a function of two parameters — exits 65"
+Check (($takesArgs | Out-String) -match 'takes parameters') "the refusal says an entry point is called with none"
+Check (-not (Test-Path $badArgs)) "and it wrote no image either"
 
 # ---- the loader ------------------------------------------------------------------------
 #
@@ -448,7 +491,43 @@ Check ($heap.hasBss) "the heap image carries a '.bss' — the arena a program wi
 Check ($heap.sections -eq 3) "the heap image has three sections: '.text', '.rdata', '.bss'"
 Check (($heap.arena - $heapExpected.Length) -ge 16) "the heap image's arena was used for more than the window it wrote"
 
-Remove-Item $krtnImage, $heapImage -ErrorAction SilentlyContinue
+# ---- 4. two images, two entry points, two answers ---------------------------------------
+#
+# The same source, built twice with one word different, and the window says which function ran:
+# 'MAIN' from the image that starts at `main`, 'ALT!' from the one that starts at `alt`. Neither
+# name is reachable from the other — nothing in the crate calls `alt` — so the bytes in the window
+# are the only evidence, and they are the evidence a loader would have.
+
+$entryMain = Load-Run $entryImage $true $entryExpected $false
+$entryOther = Load-Run $entryAlt $true $altExpected $false
+Check ($entryMain.entry -ne $entryOther.entry) ("the two images start at different entries ({0:X} and {1:X})" -f $entryMain.entry, $entryOther.entry)
+Check ($entryMain.sections -eq $entryOther.sections) "both images have the same shape: the flag moves the entry, not the layout"
+
+# The evaluator is one image with one entry, and its answer is `expected` — the crate's own `main`.
+Remove-Item $dumpFile -ErrorAction SilentlyContinue
+$outFile = [IO.Path]::GetTempFileName()
+$errFile = [IO.Path]::GetTempFileName()
+$env:KARAT_MACHINE_DUMP = $dumpFile
+try {
+    $p = Start-Process -FilePath $Karat -ArgumentList @('run', $entryCrate) -NoNewWindow -Wait -PassThru `
+        -WorkingDirectory $entryCrate -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    Check ($p.ExitCode -eq 0) ("'karat run examples/no-os-entry' exits 0 (got {0})" -f $p.ExitCode)
+    Check ((Get-Item $outFile).Length -eq 0) "'karat run examples/no-os-entry' prints nothing"
+} finally {
+    Remove-Item Env:\KARAT_MACHINE_DUMP -ErrorAction SilentlyContinue
+    Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
+}
+if (Test-Path $dumpFile) {
+    $dump = [IO.File]::ReadAllBytes($dumpFile)
+    $same = $true
+    for ($i = 0; $i -lt $entryExpected.Length; $i++) {
+        if ($dump[$i] -ne $entryExpected[$i]) { $same = $false; break }
+    }
+    Check $same ("the evaluator's window says '{0}', which is what 'expected' says" -f [Text.Encoding]::ASCII.GetString($dump, 0, $entryExpected.Length))
+    Remove-Item $dumpFile -ErrorAction SilentlyContinue
+}
+
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -457,6 +536,8 @@ if ($failures.Count -eq 0) {
     Write-Host ("the compiler written in Karat writes the same 24 bytes as the Rust backend; {0} exit syscall turned into NOPs" -f ($rust.patched + $krtn.patched)) -ForegroundColor Green
     Write-Host ("heap: {0:N0} B, three sections, arena {1:N0} B used of the 1 MiB given, {2} byte(s) agreed three ways" -f
         $heap.bytes, $heap.arena, $heapExpected.Length) -ForegroundColor Green
+    Write-Host ("entry: one source, two images, entries {0:X} and {1:X}, '{2}' and '{3}' written by the same crate" -f
+        $entryMain.entry, $entryOther.entry, [Text.Encoding]::ASCII.GetString($entryExpected), [Text.Encoding]::ASCII.GetString($altExpected)) -ForegroundColor Green
     exit 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

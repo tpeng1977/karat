@@ -4127,10 +4127,10 @@ the image instead of falling into the next function.
 `--bare` it is 5,632 B, its import directory is RVA 0 / size 0, no `KERNEL32.dll`, `user32.dll`,
 `gdi32.dll` or `ucrtbase.dll` appears in the file, and running it exits with 4950. Gate 10 asserts
 the bytes, the status and the refusal (`175/175`). That is rung F's first measured step — zero
-imports, and a status as the answer. The rest of rung F's exit criterion is not here: a heap the
-program supplies itself (a bare image has no `VirtualAlloc`, so this fixture keeps its answer in
-locals), a caller-named entry (`main` is the entry today), and an image format our own loader
-defines (`docs/03`).
+imports, and a status as the answer. Of what rung F's exit criterion still wanted, two have landed
+since: a heap the program supplies itself (`§ 8.91`) and an entry the caller names (`§ 8.92`, where
+`main` stopped being the only name the header can hold). What is not here is an image format our
+own loader defines (`docs/03`) and the dialect `examples/hello-os` is written in (`03 § 3`).
 
 ### 8.71 The fifth DLL — `ws2_32` in the table, and nothing calling it yet
 
@@ -5485,9 +5485,64 @@ still agree on the same 24 bytes: what changed is what the second one *can* do, 
 for a program that allocates nothing.
 
 **What is still missing on rung F.** Free and `realloc` (a bump allocator has neither, and neither
-is promised), a console, an exit status as a program, and a caller-named entry — the last three
-named in `§ 8.70`. The arena is one region of one image, and its size is the build's decision; that
-is rung F's heap, not the last word on memory.
+is promised), a console, an image format this repository defines rather than one it borrows, and
+the dialect `examples/hello-os` is written in. The arena is one region of one image, and its size
+is the build's decision; that is rung F's heap, not the last word on memory. The entry point, the
+other thing this section leaves to the build, is `§ 8.92`.
+
+### 8.92 An image begins where the caller says: `--entry=NAME`
+
+An image's `AddressOfEntryPoint` was the one address the driver could not be told about: it read
+`4096 + S[S_MAIN]`, and `S[S_MAIN]` was the offset of the function named `main` and nothing else.
+For a hosted image that is a decision someone else made — the C runtime calls `main` too. For a
+bare image it is a decision the *build* should make: the image is the whole process, so which
+function the loader lands in is as much a property of the build as the arena size in `§ 8.91`.
+
+- **The flag.** `--entry=NAME` names the entry, defaulting to `main`. The default is not a special
+  case in the code: `en` is the empty string, `is_main` falls back to the old test
+  (`b - a == 4 && deq(src, a, "main")`), and the images are byte for byte what they were — which is
+  why the fixpoint in `§ 8.90` still reads 1,047,552 bytes on both sides.
+- **The name travels to the parser.** `parse_fn`, `parse_fn_at` and `parse_impl` each take one more
+  `en: str`, and the predicate is
+  `sd == 0 && (if len(en) > 0 { same(src, a, b, en) } else { b - a == 4 && deq(src, a, "main") })`:
+  `sd == 0` is what keeps a method from being an entry — a method is reachable only through a
+  receiver, and the loader has none.
+- **Two refusals, by name, exit 65.** A name the source does not have is
+  `karatn: --entry='nope' names no fn in the source it was given`; a function that takes parameters
+  is `karatn: --entry='put' takes parameters, and an image's entry point is called with none
+  (12 § 8.92)`, flagged through `S[S_EBAD]` (slot 32) at the site that discovers it. Neither writes
+  an image, and the gate asserts the absence of the file rather than the absence of a message.
+- **A function that is not the entry is a function.** When the entry moves, `main` stays in the
+  image as ordinary code: it gets `leave; ret` from the epilogue path instead of the terminating
+  syscall, and `S[S_INMAIN]` is cleared for its body so a `return` inside it returns to its caller.
+  The one site that ends the process is the function the header names.
+- **The trap this section cost.** `substr` is `(src, start, end)`, not `(src, start, count)`. The
+  first version of this flag was `en = substr(arg(a), 8, len(arg(a)) - 8)`, which for
+  `--entry=alt` is `substr("--entry=alt", 8, 3)` — an end before its start — and the answer was the
+  empty string, silently: `--entry=alt` built the same image as no flag, and `--entry=nope` built
+  one instead of refusing. A helper whose contract is assumed rather than read fails by returning
+  nothing, and "nothing" is exactly the value that means "the default".
+
+**Measured.** `examples/no-os-entry` is four bytes and two functions: `main` writes `M A I N` to
+`0x200000000000` through `__store8`, `alt` writes `A L T !` to the same place, and nothing calls
+`alt`. Built twice, the gate reads two entry points out of two optional headers and calls each
+image in the same 1 MiB window:
+
+```
+entry: one source, two images, entries 14FE and 1623, 'MAIN' and 'ALT!' written by the same crate
+```
+
+The two images have the same `SizeOfImage` and the same three sections — the flag moves the entry,
+not the layout — and they are two different files, which the gate asserts by hash as well as by
+entry, because one image written twice would satisfy an entry comparison against itself if the
+offset were misread. `karat run examples/no-os-entry` writes `MAIN` into the evaluator's window
+(`KARAT_MACHINE_DUMP`, `11`), so the `main` image is also checked against the engine that has one
+entry point; `alt` has no such second opinion, and its image is the only evidence there is.
+
+The Rust backend does not take the flag: `karat native examples/no-os-entry --no-os` builds the
+crate (2,048 B, entry `main`), because its `--no-os` path is a separate writer and nothing in this
+release needs a name moved there — the same named asymmetry as `§ 8.88`'s `zeros`.
+
 
 ## 9. Every core, and the device when there is one
 

@@ -1,3 +1,58 @@
+## v1.15 — an image begins where the caller says
+
+`AddressOfEntryPoint` was the one address in a bare image that a build could not move: the driver
+read `4096 + S[S_MAIN]`, and `S[S_MAIN]` was the offset of the function named `main`. For an image
+with a C runtime underneath that is someone else's decision. For an image that *is* the process it
+is the build's decision — the same kind of decision `--arena=BYTES` made about memory in v1.14 —
+and v1.15 is that one flag.
+
+`--entry=NAME` names the entry, defaulting to `main`. The default is not a special case in the
+code: `en` is the empty string, `is_main` falls back to `b - a == 4 && deq(src, a, "main")`, and
+every image this compiler writes without the flag is byte for byte what it was — which is why the
+fixpoint still lands on 1,047,552 bytes with `main` at `14FE`. The name travels to the parser as
+one more parameter on `parse_fn`, `parse_fn_at` and `parse_impl`, and the predicate keeps `sd == 0`
+in front of the comparison: a method is reachable through a receiver and the loader has none, so a
+method is never an entry.
+
+A function that is not the entry stays a function. When the entry moves, `main` gets `leave; ret`
+from the epilogue path instead of the terminating syscall, and `S[S_INMAIN]` is cleared for its body
+so a `return` inside it returns to its caller. The one site that ends the process is the function
+the header names.
+
+The two ways a name can be wrong are refusals at exit 65, and neither writes an image:
+`karatn: --entry='nope' names no fn in the source it was given`, and — through `S[S_EBAD]`, set at
+the site that discovers it — `karatn: --entry='put' takes parameters, and an image's entry point is
+called with none (12 § 8.92)`.
+
+The trap this version cost is recorded rather than tidied away: `substr` is `(src, start, end)`,
+not `(src, start, count)`. The first version of the flag read
+`en = substr(arg(a), 8, len(arg(a)) - 8)`, which for `--entry=alt` is an end before its start, and
+the answer was the empty string — silently. `--entry=alt` then built the same image as no flag at
+all, and `--entry=nope` built one instead of refusing. A helper whose contract is assumed rather
+than read fails by returning nothing, and "nothing" is exactly the value that means "the default".
+
+`examples/no-os-entry` is four bytes and two functions: `main` writes `M A I N` to `0x200000000000`
+through `__store8`, `alt` writes `A L T !` to the same place, nothing calls `alt`. Built twice, gate
+15 reads two entry points out of two optional headers and calls each image in the same 1 MiB window:
+
+```
+entry: one source, two images, entries 14FE and 1623, 'MAIN' and 'ALT!' written by the same crate
+```
+
+The two images have the same `SizeOfImage` and the same three sections — the flag moves the entry,
+not the layout — and the gate asserts they are two different files by hash as well as by entry,
+because one image written twice would satisfy an entry comparison against itself if the offset were
+misread. `karat run examples/no-os-entry` writes `MAIN` into the evaluator's window, so the `main`
+image has a second opinion; `alt` has none, and says so.
+
+Measured: fifteen gates green — `check` 31 crates / 33 files / 0 errors / 4 warnings (the same four,
+not silenced), `run` 6/6, `native` 26/26 over 328,704 B, `proofs` 19 crates / 121 comparisons,
+`agree` 30 checks (9 inside the subset, 17 refused), `subset` 10/10 + 7/7 + 12 refused, `selfhost`
+unchanged at 159,399 B / `D53FB452B7EE1D43` (neither `karatc` nor `cgen.rs` moved), `diff` 92 files /
+178,405 tokens, `shape` 92 / 1,242, `census` 92 / 815 fn / 17,014 stmt, `gui` 21/21, `karatn` 190/190
+(stage 0 814,080 B, its own image 1,047,552 B, the `c` route 824,793 B, the bare image 6,656 B at
+status 4950), `ladder` 7/7 (422,838 → 531,009 → 543,576 → 1,047,552 → 341,504), `no-os` one crate
+further: two images, a heap with 256 B of arena used, and two entries.
 ## v1.14 — a bare image brings its own heap
 
 v1.13 proved a bootstrapped compiler could write an image with no import table. What such an

@@ -3851,3 +3851,59 @@ that changed something; each names the claim and its verdict.
   16,985 statements. All five are updated in `00 § Canonical numbers`, the gate's own summary lines
   and this log together — a count that is right in one file and stale in another is the failure
   mode this pass exists to catch. `fixed`.
+## Pass 139 — v1.15, an image begins where the caller says
+
+Review of the release that moves `AddressOfEntryPoint` from a name the driver looked for to a name
+the caller gives. The comments below are the ones that changed something.
+
+- **R139-01 — `substr` is `(start, end)`, and the release was spent learning it.** The flag was
+  written as `en = substr(arg(a), 8, len(arg(a)) - 8)` — start plus a count — and the helper takes
+  two *positions*. `substr("--entry=alt", 8, 3)` therefore asked for an end before its start and
+  answered the empty string, which is the value the code reads as "no flag": `--entry=alt` wrote the
+  image `main` writes, and `--entry=nope` wrote an image instead of refusing. Two probes narrowed
+  it — `entry_of("--entry=alt")` was `true` while `substr` was empty — and the fix is one argument:
+  `substr(arg(a), 8, len(arg(a)))`. The episode is written into `12 § 8.92` rather than deleted,
+  because "a helper whose contract is assumed fails by returning nothing" is the failure mode this
+  tree keeps meeting, and "nothing" is the one answer that also means "the default". `fixed`.
+- **R139-02 — the default is a fallback, not a branch.** `en` empty is the old predicate
+  (`b - a == 4 && deq(src, a, "main")`), so an image built without the flag is byte for byte what
+  v1.14 wrote: the fixpoint is still 1,047,552 bytes with `main` at `14FE`, and `selfhost` still
+  hashes `D53FB452B7EE1D43`, because neither `karatc` nor `cgen.rs` moved. A version that made the
+  flag change the default would have had to explain a diff in every image in the tree; it has none.
+  `kept`.
+- **R139-03 — a method is never an entry, and the predicate says which half is why.** `sd == 0`
+  sits in front of the name comparison: a method's address is reachable only through a receiver,
+  and the loader calls with no arguments and no receiver. Writing the test as `same(...)` alone
+  would have let `--entry=put` resolve to `Canvas::put`-like names in crates that have one, and the
+  refusal for parameters (`S[S_EBAD]`) would then have been reachable only by accident. The order
+  is the rule, not an optimization. `kept`.
+- **R139-04 — a function that is not the entry has to be a function.** `main` under
+  `--entry=alt` must not terminate the process when some other function called it, and it must not
+  treat `return` as the end of the image: it gets `leave; ret` from the epilogue path, and
+  `S[S_INMAIN]` is cleared for its body. This is the one place where the flag touches emission
+  rather than naming, and the gate proves it indirectly — the `alt` image writes `ALT!` and returns,
+  which is only possible if the site the header names is the one that ends the process. `kept`.
+- **R139-05 — the second image has no second opinion, and the gate says so.** The `main` image is
+  checked against `karat run` through `KARAT_MACHINE_DUMP`; `alt` cannot be, because an evaluator
+  has one entry point (`11 § 1`). Rather than invent a fourth engine, the gate asserts what is
+  observable: two entries out of two optional headers, two different hashes, the same
+  `SizeOfImage`, the same section count, and the four bytes each image writes. The alternative —
+  running the `alt` image under the evaluator by patching its header — would have measured the
+  patcher. `fixed`.
+- **R139-06 — two refusals, and the gate asks for the absence of the file.** `--entry=nope` and
+  `--entry=put` both exit 65 with a sentence that names the name, and both are checked *and* the
+  image path is checked to be absent, because a writer that refuses after opening the file leaves a
+  zero-length artefact that a "did it fail" test on the message alone would miss. This is the same
+  shape `12 § 8.89` uses for `karatc`'s refusal, kept deliberately parallel. `kept`.
+- **R139-07 — the Rust backend does not take the flag, and that is a row rather than a gap.** Its
+  `--no-os` writer still lands at `main`, and `karat native examples/no-os-entry --no-os` builds
+  2,048 B of image with `main` as the entry. Nothing in this release needs that moved; the
+  asymmetry is named in `12 § 8.92` and in the gate's comment, so a reader who wonders why two
+  engines disagree about a flag finds the sentence where the flag is described. `kept`.
+- **R139-08 — a new crate moves five counts and one refusal number, in the same commit.**
+  `examples/no-os-entry` makes `check` 31 crates / 33 files, `agree` 30 checks, `subset` 12
+  refusals, and `diff`/`shape`/`census` 92 files / 178,405 tokens / 1,242 items / 815 functions /
+  17,014 statements; `karatn`'s own numbers move with its source (stage 0 814,080 B, image
+  1,047,552 B, the `c` route 824,793 B, `ladder` 531,009 and 543,576 in the middle), and every one
+  of them is in `00 § Canonical numbers`, the gate summaries and this log. A count right in one
+  file and stale in another is the failure this pass exists to catch. `fixed`.

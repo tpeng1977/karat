@@ -2597,3 +2597,53 @@ answer otherwise lives and dies inside a process (`12 § 8.91`). Everything else
 and two of them are freestanding: `no-os` (4,608 B from the Rust backend, 9,728 B from the compiler
 that was itself bootstrapped) and `no-os-heap` (10,240 B, an arena of its own, and the first bare
 crate that allocates).
+## Baseline, re-measured 2026-12-26, after an image's entry point became the caller's name
+
+v1.15 moves one word a build could not previously move: `AddressOfEntryPoint`. `--entry=NAME`
+names the function the loader lands in, `en` empty keeps the old predicate and byte-identical
+images, and a name that is no function or one that takes parameters is refused by name at exit 65
+with no image written (`12 § 8.92`). `examples/no-os-entry` is the crate that measures it, and the
+one thing this release spent an afternoon on is written down rather than tidied away: `substr` is
+`(start, end)`, not `(start, count)`, and an assumed contract failed by returning the empty string
+— which is also what "no flag" means.
+
+`tools/karat` did not move at all this time (17,239 lines, 11 files). Everything that changed is
+Karat: `bootstrap/karatn/src/main.krt` is 15,186 lines, 334 fn, 165 goals (+49 lines, +2 fn, +1
+goal on the flag), `bootstrap/karatc/src/main.krt` is unchanged at 4,565 lines, 137 fn, 79 goals.
+
+Fifteen gates, one binary, in chain order (all green; `diff`, `shape` and `census` build the same
+`bootstrap/lexer` binary and run one after another rather than in parallel):
+
+- `karat check` — 31 crates, 33 files, 0 errors, 4 warnings (all `W-0501`/`W-0502` in
+  `bootstrap/karatn`; unchanged and not silenced, so `--deny-warnings` still exits 2 on them).
+- `tests/agree.ps1` — 30 checks, 0 failures: 9 crates inside `karatc`'s subset, 17 refused with a
+  named sentence (`no-os-entry` is the 30th, and both engines refuse it in their own words).
+- `bootstrap/subset.ps1` — 10/10 through `karatc`, 7/7 through `karat build`, 12 refused by name
+  (`no-os-entry` is the twelfth: `a call to __store8: this unit declares no function of that name`).
+- `bootstrap/selfhost.ps1` — `stage1.c` 159,399 B, FNV-1a `D53FB452B7EE1D43`, `stage2.c` byte for
+  byte, 4/4 test programs, header 91,146 B / 2,387 lines (`karatc` and `cgen.rs` did not change).
+- `bootstrap/karatn.ps1` — 190/190 (stage 0 814,080 B, its own image 1,047,552 B, the `c` route
+  824,793 B, `gui-demo`'s frames identical, the bare image 6,656 B with exit status 4950, and the
+  C that compiler writes for `karatn` 531,009 B).
+- `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
+- `tests/native.ps1` — 26/26 fixtures, 328,704 B of image.
+- `tests/proofs.ps1` — 19 crates, 121 comparisons at `-Fuzz 30`, 0 failures.
+- `bootstrap/no-os.ps1` — **three answers and a name**: the Rust backend's 4,608 B and
+  `karatn --bare`'s 9,728 B, both mapped at `140000000` (entries `1000` and `153E`) and both
+  reading the same 24 bytes out of the same 1 MiB window; `no-os-heap`'s 10,240 B image with three
+  sections and 256 B of its arena used; and `no-os-entry`, one source built twice, entries `14FE`
+  and `1623`, writing `MAIN` and `ALT!` — same `SizeOfImage`, same section count, two hashes, and
+  the two refusals (`--entry=nope`, `--entry=put`) exiting 65 with no file on disk.
+- `bootstrap/diff.ps1` — 92 files, 178,405 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 92 files, 1,242 items, 1 declaration form outside the census, 0
+  mismatches.
+- `bootstrap/census.ps1` — 92 files, 815 functions, 17,014 statements, 0 mismatches.
+- `bootstrap/gui.ps1` — 21/21.
+- `bootstrap/ladder.ps1` — 7/7 (422,838 → 531,009 → 543,576 → 1,047,552 → 341,504, no Rust after
+  stage 0).
+
+Examples are 23 crates, 16 of which also build and run natively, and three of them are
+freestanding: `no-os` (4,608 B from the Rust backend, 9,728 B from the compiler that was itself
+bootstrapped), `no-os-heap` (10,240 B, an arena of its own, the first bare crate that allocates),
+and `no-os-entry` (one source, two images, two entry points, and the first crate whose *build*
+chooses where the image begins).

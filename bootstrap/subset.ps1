@@ -143,6 +143,10 @@ $refused = @(
     # v1.14 adds one: `no-os-heap` writes its answers with `__store8`, which `karatc` does not
     # declare (`12 § 8.13`) — the crate is a freestanding one and has a gate of its own (`no-os.ps1`).
     @{ name = 'no-os-heap' }
+    # v1.15 adds the third of its kind for the same reason, and for one of its own: `no-os-entry`
+    # exists to be built twice with two entry points, which is a thing only the image writer does
+    # (`12 § 8.92`).
+    @{ name = 'no-os-entry' }
 )
 
 

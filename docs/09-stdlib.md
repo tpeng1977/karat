@@ -262,3 +262,8 @@ by the Karat-written compiler, each served by a sixteen-instruction bump allocat
 behind it (`12 § 8.91`). `examples/no-os-heap` is the crate that measures it — its answer can only
 come out right if the same bytes are never handed out twice — and `karat native` still refuses it
 by name, because the Rust backend's `--no-os` runtime has no `zeros`.
+
+Since v1.15 that image also begins where its build says: `--entry=NAME` puts `AddressOfEntryPoint`
+on a named function instead of on `main`, so one source writes two images that start in two
+places — `examples/no-os-entry` writes `MAIN` from one and `ALT!` from the other — while the
+evaluator, which has one entry point by definition, still answers `expected` (`12 § 8.92`).
