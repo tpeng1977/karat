@@ -1,4 +1,5 @@
-﻿# The freestanding gate: two compilers, one crate, one 24-byte answer.
+﻿# The freestanding gate: two compilers, one crate, one 24-byte answer — and, one crate further,
+# an image that allocates with nothing imported.
 #
 # 'examples/no-os' asks the machine for nothing: no import table, no CRT, no allocator, no printer,
 # and an entry point that ends by returning to whoever called it. Two compilers in this repository
@@ -7,19 +8,32 @@
 # this gate is the only place that says they mean the same thing by it: the same 24 bytes, written
 # into the same 1 MiB window, read back by the same loader, which is this script.
 #
+# 'examples/no-os-heap' goes one step past that, and only one compiler can build it: a bare image
+# with a heap. 'karatn --bare' gives it a third section — '.bss', no bytes on disk, '--arena=N'
+# bytes in the address space — and a bump allocator that imports nothing, so 'zeros', 'bytes',
+# '"a" + "b"', 'substr' and '.push' are ordinary code in a program with no operating system. The
+# Rust backend refuses that crate by name ('zeros' needs an operating system), and this gate
+# asserts the refusal too: a difference between two engines is a row here, not a surprise later
+# ('12 § 8.91').
+#
 # The claim is narrow and every part of it is measured:
 #
-#   1. both images import nothing (directory #1 is '(0, 0)', and the bytes 'kernel32' are absent)
+#   1. both 'no-os' images import nothing (directory #1 is '(0, 0)', and 'kernel32' is absent)
 #   2. each entry point is inside '.text'
 #   3. each program runs with no CRT and no 'kernel32' — it returns to this script
-#   4. what each wrote into the window equals 'examples/no-os/expected', byte for byte
-#   5. the same source under 'karat run' writes nothing to stdout and exits 0
+#   4. what each wrote into the window equals its crate's 'expected', byte for byte — and for the
+#      heap crate the evaluator's own window is dumped and compared too, so the agreement is three
+#      ways: the written expectation, the interpreter, the image
+#   5. the heap image's '.bss' is a section with no file bytes, its first word is zero before the
+#      call and a bump pointer inside the arena after it, and the first object in it is the string
+#      the program built
+#   6. the same source under 'karat run' writes nothing to stdout and exits 0
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
 # operating system to ask. Here the entry point is a *call*, not a process, so the two bytes of
 # that syscall become two 'NOP's before the image is mapped and the count of patched sites is
-# asserted to be exactly one. Nothing else in the image is touched (`12 § 8.90`).
+# asserted to be exactly one. Nothing else in the image is touched ('12 § 8.90').
 #
 #   pwsh bootstrap/no-os.ps1
 #
@@ -38,9 +52,12 @@ if (-not (Test-Path $Karat)) {
 
 $repo = Split-Path $PSScriptRoot -Parent
 $crate = Join-Path $repo 'examples\no-os'
+$heapCrate = Join-Path $repo 'examples\no-os-heap'
 $rustImage = Join-Path $crate 'target\exe\no-os.exe'
 $krtnImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-karatn.exe'
-$expectedPath = Join-Path $crate 'expected'
+$heapImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap.exe'
+$heapSmall = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-64k.exe'
+$dumpFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-window.bin'
 
 # ---- the machine ---------------------------------------------------------------------
 #
@@ -79,7 +96,7 @@ function Check([bool]$ok, [string]$what) {
     }
 }
 
-# ---- 0. build both images -------------------------------------------------------------
+# ---- 0. build the compiler, then the images ------------------------------------------
 
 # The Karat-written compiler is a crate of this repository, so the gate builds it: a gate that
 # trusted a stale binary would be measuring the wrong compiler.
@@ -105,9 +122,22 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $krtnImage)) {
     exit 2
 }
 
-$expected = ([IO.File]::ReadAllText($expectedPath)) -replace "`r`n", "`n"
-$expected = $expected.TrimEnd([char]10, [char]13)
-$expectedBytes = [Text.Encoding]::ASCII.GetBytes($expected)
+Remove-Item $heapImage -ErrorAction SilentlyContinue
+$knHeap = & $Karatn --bare (Join-Path $heapCrate 'src\main.krt') $heapImage 2>&1
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $heapImage)) {
+    Write-Host ("FAIL build: 'karatn --bare examples/no-os-heap/src/main.krt' exited {0}" -f $LASTEXITCODE) -ForegroundColor Red
+    Write-Host ($knHeap | Out-String) -ForegroundColor Yellow
+    exit 2
+}
+
+function Read-Expected([string]$path) {
+    $t = ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n"
+    $t = $t.TrimEnd([char]10, [char]13)
+    return [Text.Encoding]::ASCII.GetBytes($t)
+}
+
+$expected = Read-Expected (Join-Path $crate 'expected')
+$heapExpected = Read-Expected (Join-Path $heapCrate 'expected')
 
 # ---- 0a. the same flag under both names ------------------------------------------------
 #
@@ -140,6 +170,15 @@ $knos = & $Karatn (Join-Path $crate 'src\main.krt') (Join-Path ([IO.Path]::GetTe
 Check ($LASTEXITCODE -eq 65) "``karatn`` without --bare refuses examples/no-os (exit 65)"
 Check (($knos | Out-String) -match 'operating system') "``karatn`` says an operating system is the reason, in the direct backend's words"
 
+# The heap crate is refused by the Rust backend in one sentence that names the allocator, and by
+# `karat build` on the two machine intrinsics it also uses. Two engines, two names, one crate.
+$rustHeap = & $Karat native $heapCrate --no-os 2>&1
+Check ($LASTEXITCODE -ne 0) "``karat native examples/no-os-heap --no-os`` is refused"
+Check (($rustHeap | Out-String) -match 'zeros') "the direct backend names ``zeros``: a bare image of its own carries no allocator"
+$cHeap = & $Karat build $heapCrate 2>&1
+Check ($LASTEXITCODE -ne 0) "``karat build examples/no-os-heap`` is refused"
+Check (($cHeap | Out-String) -match '__store8') "the ``c`` backend names ``__store8``"
+
 # A print is the first thing a bare image cannot do, and the refusal has to name it: a call to a
 # routine `emit_runtime` never emitted would land on the image's first instruction (`12 § 8.90`).
 $printSrc = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.krt'
@@ -152,6 +191,33 @@ Check (($printOut | Out-String) -match 'a print needs') "the refusal names the p
 Check (-not (Test-Path $printImg)) "the refused program wrote no image"
 Remove-Item $printSrc -ErrorAction SilentlyContinue
 
+# ---- 0c. the arena is the caller's number ---------------------------------------------
+#
+# `--arena=N` is not a constant in the toolchain: a bare image's memory is the loader's gift, so
+# the size is a build-time decision the caller makes. Two sizes, two images, and the section
+# carries the number (`12 § 8.91`, `AGENTS.md` rule 10).
+
+Remove-Item $heapSmall -ErrorAction SilentlyContinue
+$small = & $Karatn --bare --arena=65536 (Join-Path $heapCrate 'src\main.krt') $heapSmall 2>&1
+Check ($LASTEXITCODE -eq 0) "``karatn --bare --arena=65536`` builds the heap crate"
+if (Test-Path $heapSmall) {
+    $sb = [IO.File]::ReadAllBytes($heapSmall)
+    $spe = [int](U32 $sb 0x3C)
+    $sopt = $spe + 4 + 20
+    $ssecs = [int](U16 $sb ($spe + 6))
+    $stab = $sopt + [int](U16 $sb ($spe + 20))
+    $sbss = $null
+    for ($i = 0; $i -lt $ssecs; $i++) {
+        $at = $stab + 40 * $i
+        if (([Text.Encoding]::ASCII.GetString($sb, $at, 8)).TrimEnd([char]0) -eq '.bss') {
+            $sbss = [pscustomobject]@{ vsize = [uint64](U32 $sb ($at + 8)); rawn = [uint64](U32 $sb ($at + 16)) }
+        }
+    }
+    Check ($null -ne $sbss -and $sbss.vsize -eq 65536 -and $sbss.rawn -eq 0) "``--arena=65536`` writes a 64 KiB '.bss' with no bytes in the file"
+    Check ((Get-FileHash $heapSmall).Hash -ne (Get-FileHash $heapImage).Hash) "the arena size changes the image"
+    Remove-Item $heapSmall -ErrorAction SilentlyContinue
+}
+
 # ---- the loader ------------------------------------------------------------------------
 #
 # Maps one image at its preferred base, maps the 1 MiB window the crate writes into, calls the
@@ -159,7 +225,7 @@ Remove-Item $printSrc -ErrorAction SilentlyContinue
 # the same zeroed pages and the same free address the first one did. The window must be re-mapped
 # for each run because 'MEM_RELEASE' takes the whole reservation with it.
 
-function Load-Run([string]$path, [bool]$patchSyscall) {
+function Load-Run([string]$path, [bool]$patchSyscall, [byte[]]$want, [bool]$usesHeap) {
     $bytes = [IO.File]::ReadAllBytes($path)
     $name = Split-Path $path -Leaf
 
@@ -178,6 +244,7 @@ function Load-Run([string]$path, [bool]$patchSyscall) {
     $entryRva = [uint64](U32 $bytes ($opt + 16))
     $imageBase = (U64 $bytes ($opt + 24))
     $sizeOfImage = [uint64](U32 $bytes ($opt + 56))
+    $uninit = [uint64](U32 $bytes ($opt + 12))
     $importRva = [uint64](U32 $bytes ($opt + 120))
     $importSize = [uint64](U32 $bytes ($opt + 124))
     Check ($importRva -eq 0 -and $importSize -eq 0) "$name has an import directory of '(0, 0)' — it imports nothing"
@@ -205,6 +272,7 @@ function Load-Run([string]$path, [bool]$patchSyscall) {
             vsize = [uint64](U32 $bytes ($at + 8))
             raw   = [uint64](U32 $bytes ($at + 20))
             rawn  = [uint64](U32 $bytes ($at + 16))
+            flags = [uint64](U32 $bytes ($at + 36))
         }
     }
     $text = $secs | Where-Object { $_.name -eq '.text' }
@@ -245,42 +313,85 @@ function Load-Run([string]$path, [bool]$patchSyscall) {
     foreach ($b in $before) { if ($b -ne 0) { $zeroed = $false; break } }
     Check $zeroed "$name's window starts as zeroed pages, so what is read back is what the program wrote"
 
+    # ---- the arena, before the call: a section the file does not carry and the loader zeroed ----
+    $bss = $secs | Where-Object { $_.name -eq '.bss' }
+    $bssVa = [uint64]0
+    if ($null -ne $bss) {
+        $bssVa = $imageBase + $bss.va
+        # '0x40000000' is read, '0x80000000' is write, '0x00000080' is uninitialised data — the
+        # three bits that make a section a heap rather than a page of the file.
+        Check (($bss.flags -band 0x40000000) -ne 0 -and ($bss.flags -band 0x80000000) -ne 0) "$name's '.bss' is readable and writable"
+        Check (($bss.flags -band 0x00000080) -ne 0) "$name's '.bss' is uninitialised data, so the loader zeroes it"
+        Check ($uninit -eq $bss.vsize) "$name counts its '.bss' in SizeOfUninitializedData"
+        $head = New-Object byte[] 16
+        [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]$bssVa), $head, 0, 16)
+        $allZero = $true
+        foreach ($b in $head) { if ($b -ne 0) { $allZero = $false; break } }
+        Check $allZero "$name's arena is zeroed before the call — the bump pointer starts at nothing"
+    } else {
+        Check ($uninit -eq 0) "$name carries no '.bss', and says so (SizeOfUninitializedData is 0)"
+    }
+
     # ---- call ----
     $entryAt = [IntPtr]([int64]($imageBase + $entryRva))
     $entry = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($entryAt, [Action])
     $entry.Invoke()
 
     # ---- read back ----
-    $after = New-Object byte[] $expectedBytes.Length
-    [Runtime.InteropServices.Marshal]::Copy($window, $after, 0, $expectedBytes.Length)
+    $after = New-Object byte[] $want.Length
+    [Runtime.InteropServices.Marshal]::Copy($window, $after, 0, $want.Length)
     $same = $true
-    for ($i = 0; $i -lt $expectedBytes.Length; $i++) {
-        if ($after[$i] -ne $expectedBytes[$i]) { $same = $false; break }
+    for ($i = 0; $i -lt $want.Length; $i++) {
+        if ($after[$i] -ne $want[$i]) { $same = $false; break }
     }
     $got = [Text.Encoding]::ASCII.GetString($after)
-    Check $same ("$name wrote '{0}', which is what 'expected' says — {1} byte(s)" -f $got, $expectedBytes.Length)
+    Check $same ("$name wrote '{0}', which is what 'expected' says — {1} byte(s)" -f $got, $want.Length)
 
-    # One byte past the message must still be zero: the program writes 24 bytes and stops, and a
-    # window that kept growing would mean a loop that did not.
+    # One byte past the message must still be zero: the program writes its fixed span and stops, and
+    # a window that kept growing would mean a loop that did not.
     $tail = New-Object byte[] 1
-    [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($dev + $expectedBytes.Length)), $tail, 0, 1)
+    [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($dev + $want.Length)), $tail, 0, 1)
     Check ($tail[0] -eq 0) "$name left the byte after the message at zero"
+
+    # ---- the arena, after the call: the bump pointer, and the first object in it ----
+    $used = [uint64]0
+    if ($null -ne $bss) {
+        $np = New-Object byte[] 8
+        [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]$bssVa), $np, 0, 8)
+        $next = [BitConverter]::ToUInt64($np, 0)
+        $end = $bssVa + $bss.vsize
+        if ($usesHeap) {
+            Check (($next -gt ($bssVa + 16)) -and ($next -le $end)) ("$name's bump pointer is inside the arena it was given (offset {0})" -f ($next - $bssVa))
+            Check ((($next - $bssVa) % 16) -eq 0) "$name's bump pointer is sixteen-byte aligned"
+            $used = $next - $bssVa
+            $first = New-Object byte[] 32
+            [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($bssVa + 16)), $first, 0, 32)
+            $count = [BitConverter]::ToUInt64($first, 0)
+            $word = [Text.Encoding]::ASCII.GetString($first, 8, 6)
+            Check ($count -eq 6 -and $word -eq 'katrat') ("$name's first object is the six-byte string the program built ('{0}')" -f $word)
+        } else {
+            # A program that allocates nothing leaves the arena alone: the section is declared by
+            # the image, and the bump pointer stays at zero until something asks (`12 § 8.91`).
+            Check ($next -eq 0) "$name's arena was never touched — a program that allocates nothing takes no byte of it"
+        }
+    }
 
     # ---- give the address space back ----
     [void][NoOs.Native]::VirtualFree($window, [UIntPtr]0, $MEM_RELEASE)
     [void][NoOs.Native]::VirtualFree($at, [UIntPtr]0, $MEM_RELEASE)
 
-    return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $imageBase; entry = $entryRva; patched = $patched }
+    return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $imageBase; entry = $entryRva; patched = $patched; sections = $sections; hasBss = ($null -ne $bss); arena = $used }
 }
 
 # ---- 1. the Rust backend's image, then the Karat-written compiler's ---------------------
 
-$rust = Load-Run $rustImage $false
-$krtn = Load-Run $krtnImage $true
+$rust = Load-Run $rustImage $false $expected $false
+$krtn = Load-Run $krtnImage $true $expected $false
 
 # The two images are different sizes because the two compilers carry different runtime — the
 # claim is about the bytes the same source writes, not about the bytes the compilers emit.
 Check ($rust.bytes -ne $krtn.bytes) "the two images are different builds of the same source"
+Check ($krtn.hasBss -and -not $rust.hasBss) "only the Karat-written compiler declares an arena for a crate that allocates nothing"
 
 # ---- 2. the same source, run by the evaluator ----------------------------------------
 
@@ -298,13 +409,54 @@ try {
     Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
 }
 
-Remove-Item $krtnImage -ErrorAction SilentlyContinue
+# ---- 3. the heap image: three ways, one 16-byte answer -------------------------------
+#
+# The evaluator's window has to be a file before it can be compared, which is what
+# 'KARAT_MACHINE_DUMP' is for: the window is a 'Vec' and dies with the process, so without that
+# variable the interpreter's answer would be the one nobody checked (`12 § 8.91`).
+
+Remove-Item $dumpFile -ErrorAction SilentlyContinue
+$outFile = [IO.Path]::GetTempFileName()
+$errFile = [IO.Path]::GetTempFileName()
+$env:KARAT_MACHINE_DUMP = $dumpFile
+try {
+    $p = Start-Process -FilePath $Karat -ArgumentList @('run', $heapCrate) -NoNewWindow -Wait -PassThru `
+        -WorkingDirectory $heapCrate -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $out = (Get-Content $outFile -Raw -ErrorAction SilentlyContinue)
+    $err = (Get-Content $errFile -Raw -ErrorAction SilentlyContinue)
+    Check ($p.ExitCode -eq 0) ("'karat run examples/no-os-heap' exits 0 (got {0})" -f $p.ExitCode)
+    Check ([string]::IsNullOrWhiteSpace($out)) "'karat run examples/no-os-heap' prints nothing"
+    Check ([string]::IsNullOrWhiteSpace($err)) "'karat run examples/no-os-heap' reports no diagnostic"
+} finally {
+    Remove-Item Env:\KARAT_MACHINE_DUMP -ErrorAction SilentlyContinue
+    Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
+}
+Check (Test-Path $dumpFile) "'karat run' wrote the window 'KARAT_MACHINE_DUMP' asked for"
+if (Test-Path $dumpFile) {
+    $dump = [IO.File]::ReadAllBytes($dumpFile)
+    Check ($dump.Length -eq 1048576) "the dumped window is the evaluator's 1 MiB machine"
+    $same = $true
+    for ($i = 0; $i -lt $heapExpected.Length; $i++) {
+        if ($dump[$i] -ne $heapExpected[$i]) { $same = $false; break }
+    }
+    Check $same ("the evaluator wrote '{0}', which is what 'expected' says" -f [Text.Encoding]::ASCII.GetString($dump, 0, $heapExpected.Length))
+    Remove-Item $dumpFile -ErrorAction SilentlyContinue
+}
+
+$heap = Load-Run $heapImage $true $heapExpected $true
+Check ($heap.hasBss) "the heap image carries a '.bss' — the arena a program with no kernel allocates from"
+Check ($heap.sections -eq 3) "the heap image has three sections: '.text', '.rdata', '.bss'"
+Check (($heap.arena - $heapExpected.Length) -ge 16) "the heap image's arena was used for more than the window it wrote"
+
+Remove-Item $krtnImage, $heapImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
     Write-Host ("no-os: 2 image(s), {0:N0} B and {1:N0} B, both mapped at {2:X}, entries {3:X} and {4:X} into '.text', {5} byte(s) agreed" -f
-        $rust.bytes, $krtn.bytes, $rust.base, $rust.entry, $krtn.entry, $expectedBytes.Length) -ForegroundColor Green
+        $rust.bytes, $krtn.bytes, $rust.base, $rust.entry, $krtn.entry, $expected.Length) -ForegroundColor Green
     Write-Host ("the compiler written in Karat writes the same 24 bytes as the Rust backend; {0} exit syscall turned into NOPs" -f ($rust.patched + $krtn.patched)) -ForegroundColor Green
+    Write-Host ("heap: {0:N0} B, three sections, arena {1:N0} B used of the 1 MiB given, {2} byte(s) agreed three ways" -f
+        $heap.bytes, $heap.arena, $heapExpected.Length) -ForegroundColor Green
     exit 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

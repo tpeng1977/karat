@@ -140,6 +140,9 @@ $refused = @(
     @{ name = 'tls' }
     @{ name = 'shared-heap' }
     @{ name = 'sched' }
+    # v1.14 adds one: `no-os-heap` writes its answers with `__store8`, which `karatc` does not
+    # declare (`12 § 8.13`) — the crate is a freestanding one and has a gate of its own (`no-os.ps1`).
+    @{ name = 'no-os-heap' }
 )
 
 

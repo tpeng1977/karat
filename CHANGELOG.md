@@ -1,3 +1,67 @@
+## v1.14 — a bare image brings its own heap
+
+v1.13 proved a bootstrapped compiler could write an image with no import table. What such an
+image could *do* was still the shortest list in the project: `byte_at`, the index check, and a
+`ud2`. v1.14 answers the first of the four things `12 § 8.90` left on rung F — a heap — and the
+answer is a section rather than an import, because `VirtualAlloc` is exactly the thing a
+freestanding image cannot ask for.
+
+`build()` now appends a third section under `S_BARE`: `.bss`, `VirtualSize` = the arena,
+`SizeOfRawData` 0, `PointerToRawData` 0, characteristics `0xC0000080` (read, write, uninitialised
+data), `NumberOfSections` 2 → 3, `SizeOfUninitializedData` counting it, `SizeOfImage` grown by it.
+The loader that maps a `PE32+` already knows how to hand a section zeroed pages, so the arena is a
+region of the image and nothing has to be negotiated. `--arena=BYTES` sets the capacity (1 MiB by
+default, rounded to a page and never below one), which is `AGENTS.md` rule 10 applied to memory:
+how much heap a bare program has is the build's decision, not a constant in the product.
+
+The allocator is `emit_balloc`, sixteen instructions, and it marks no label because 1..230 label ids
+are spent: it picks with `cmovz` and skips its two-byte `ud2` with `jbe +2`. `arena[0]` is the bump
+pointer, the loader's zeroing is the "unused" mark, the first object starts at `+16`, blocks are
+sixteen-byte aligned, and exhaustion is `ud2` — the one sentence a freestanding image can still say.
+No lock (a bare image has no threads), no magic, no trailer, no free. `FIX_BSS` (a ninth fixup kind)
+writes `0x140000000 + bss_va + arg` at `build` time; the bug it cost is recorded rather than tidied
+away: `build`'s fixup loop tested `kind >= FIX_CALL`, and `FIX_BSS` is one past it, so a 1,048,576-byte
+arena was read as a label id — `error[E-0700]: index 1163328 is out of bounds for length 147456`,
+exit 70. The condition is `kind <= FIX_JNZ` now.
+
+What the arena buys is the runtime `bare_why` used to refuse: `zeros`, `bytes`, `+` on two `str`s,
+`substr`, `==` on two strings and `push` are carried beside the three labels v1.13 had, and every
+rejection left standing is one with an import behind it — `WriteFile`, `CreateFileA`, `ReadFile`,
+`GetCommandLineA`, `set_byte`, `write_bytes`, `read_stdin`, `arg`, `a number written as text`.
+
+`examples/no-os-heap` is the crate that makes that a measurement. It builds `"kat" + "rat"`, takes
+`zeros(8)` and fills it with `(i + 1) * 3` (sum 108), takes `zeros(2)` and pushes 11, calls
+`substr(4, 1)`, compares `s == "katrat"`, then **reads `s` back after the array writes** and prints
+that as the ok mark — an allocator that hands out the same bytes twice fails the last read. All 16
+bytes are printable (`48 + v % 40`), so the answer is readable in a log, and three ways agree on
+it: `karat run` (the evaluator's 1 MiB window written to `KARAT_MACHINE_DUMP`, a ten-line change in
+`interp.rs`), the image's memory after the call, and `expected`.
+
+```
+no-os: 2 image(s), 4,608 B and 9,728 B, both mapped at 140000000, entries 1000 and 153E into '.text', 24 byte(s) agreed
+heap: 10,240 B, three sections, arena 256 B used of the 1 MiB given, 16 byte(s) agreed three ways
+```
+
+Gate 15 reads the facts rather than trusting them: `.bss` present, read/write/uninitialised bits
+set, `SizeOfUninitializedData` equal to its `VirtualSize`, its first 16 bytes zero before the call,
+`arena[0]` afterwards `0x140005100` (256 past a page-aligned base, sixteen-byte aligned), and the
+first object `count 6` over the bytes `katrat`. `no-os`, which allocates nothing, is asserted the
+other way: it carries a `.bss` — the section is declared by the image, not by the program — and its
+bump pointer is still 0 after the call. And the same gate maps each image twice at the same base,
+which is why one `VirtualFree` sits between them and why that is written down in the script.
+
+The Rust backend does not follow, and says so by name: `karat native examples/no-os-heap --no-os`
+exits 3 with ``direct backend: `zeros` needs an operating system, and `--no-os` builds an image with
+none (docs/12 § 8.88)``. Its `--no-os` runtime is a different table, and one line in a gate is the
+honest way to record a difference nobody needed moved.
+
+Measured: fifteen gates green — `check` 30 crates / 32 files / 0 errors / 4 warnings (the same four,
+not silenced), `run` 6/6, `native` 26/26 over 328,704 B, `proofs` 19 crates / 121 comparisons,
+`agree` 29 checks (9 inside the subset, 16 refused), `subset` 10/10 + 7/7 + 11 refused, `selfhost`
+unchanged at 159,399 B / `D53FB452B7EE1D43` (neither `karatc` nor `cgen.rs` moved), `diff` 91 files /
+178,027 tokens, `shape` 91 / 1,235, `census` 91 / 810 fn / 16,985 stmt, `gui` 21/21, `karatn` 190/190
+(stage 0 812,032 B, its own image 1,043,968 B, the `c` route 822,180 B, the bare image 6,656 B at
+status 4950), `ladder` 7/7 (422,838 → 529,326 → 542,029 → 1,043,968 → 341,504).
 ## v1.13 — an image with no operating system, written by a compiler that was itself bootstrapped
 
 v1.12 closed the parse side of one defect: a name with nothing behind it. This version closes the

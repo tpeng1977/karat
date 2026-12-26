@@ -415,7 +415,17 @@ impl Interp {
             return Err("no `fn main()` in this crate".to_string());
         };
         self.call_decl(&main, Vec::new(), None).map_err(|c| self.describe(c))?;
+        self.dump_machine();
         Ok(())
+    }
+
+    /// `KARAT_MACHINE_DUMP=<path>`: the 1 MiB window a `--no-os` program writes into, as it stands
+    /// when the run ends (`docs/12 § 8.91`). The evaluator's window is a `Vec` that dies with the
+    /// process, and a gate that compares an image's bytes with a written expectation has no other
+    /// way to ask this engine what it wrote — so the three-way agreement is one variable away.
+    fn dump_machine(&self) {
+        let Some(path) = std::env::var_os("KARAT_MACHINE_DUMP") else { return };
+        let _ = std::fs::write(path, &self.machine);
     }
 
     /// The shared heap a handle names (`docs/12 § 8.86`). A handle is an index that is never

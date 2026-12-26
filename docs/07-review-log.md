@@ -3792,3 +3792,62 @@ had measured and a gate that had been silently unable to finish.
   an `invariant`/`decreases` measure), so the flag exits 2 on them. Rule 1 forbids the short route:
   the loops stay as they are, the count is written down here and in `00 § Canonical numbers`, and
   the tree is reported as "0 errors, 4 warnings" exactly as v1.12 reported it. `kept`.
+
+## Pass 138 — v1.14, a heap that is a section
+
+Review of the release that gives a bare image its own arena. The comments below are the ones
+that changed something; each names the claim and its verdict.
+
+- **R138-01 — the gate's section bits were the wrong three bits, and the failure was loud.**
+  `bootstrap/no-os.ps1` first asserted "readable and writable" as `flags -band 0x80000000` **and**
+  `flags -band 0x00000004`. In a `PE32+` section header read is `0x40000000`, write is
+  `0x80000000`, and `0x00000004` is not a section bit at all; `0xC0000080` has no bit 2, so the
+  second half never held. Two images failed a check the images satisfied, and the honest reading is
+  that the test was wrong, not the code: the mask is `0x40000000` / `0x80000000` / `0x00000080`
+  (uninitialised data) now, and each of the three names what it means in a comment. `fixed`.
+- **R138-02 — the arena belongs to the image, not to the program.** The gate also asserted that
+  `no-os` — a crate that allocates nothing — carries *no* `.bss`, which v1.14 makes false on
+  purpose: the section is declared by `build()` whenever `S_BARE` is set, because a program that
+  might allocate cannot be given its arena at the first `zeros`. The assertion that is true and
+  worth having is the pair: the section is there, and the bump pointer is exactly `0` after the
+  call — an arena nobody asks for is an arena nobody touches. The block-usage, alignment and
+  first-object assertions moved under a third argument (`$usesHeap`) so the two shapes are
+  distinguished by the call and not by hoping. `fixed`.
+- **R138-03 — a fixup kind is a range, and the range has two ends.** `build`'s fixup loop read
+  `if kind >= FIX_CALL { target = 4096 + S[S_LBL + arg]; }`. `FIX_BSS` is 9, one past `FIX_JNZ`
+  (8), so an arena size of 1,048,576 was used as a label id: `error[E-0700]: index 1163328 is out
+  of bounds for length 147456`, exit 70, and the image never written. The condition is
+  `kind >= FIX_CALL && kind <= FIX_JNZ`. This one is not a documentation defect — it is the reason
+  the release took the time it took, and it is written into `12 § 8.91` so the next kind added to
+  that enum is added with its upper bound. `fixed`.
+- **R138-04 — the allocator was built without labels, because there are none left.** The obvious
+  shape — mark a block, branch on exhaustion, emit `ud2` in the slow path — needs two label ids,
+  and 1..230 are spent with `LBL_FIRST = 230` being where user functions begin; moving it would
+   collide with the internal ids rather than with the user's. So `emit_balloc` picks with `cmovz`
+  and jumps its own two bytes with `jbe +2` (`76 02`), and the sixteen instruction bytes are
+  printed in `12 § 8.91` so the claim "it marks nothing" is checkable with `objdump` instead of
+  taken on trust. The alternative was refused for a reason, not for a shortage of time. `kept`.
+- **R138-05 — the capacity is the build's, and the gate builds two of them.** `ARENA_BSS` defaulting
+  to 1 MiB would have been a constant in a product, which rule 10 forbids; `--arena=BYTES` is the
+  override, `S[S_ARENA] = align(max(arena, 4096), 4096)`, and the gate builds the same source at
+  1 MiB and at 64 KiB and asserts two different `SizeOfImage`s and two different hashes. Without
+  that second build, "the caller decides" would be a sentence rather than a measurement. `fixed`.
+- **R138-06 — the Rust backend refuses the new crate by name, and that is one line.**
+  `karat native examples/no-os-heap --no-os` exits 3: ``direct backend: `zeros` needs an operating
+  system, and `--no-os` builds an image with none (docs/12 § 8.88)``. `tests/agree.ps1` records it
+  as the 29th check — both engines refuse, each in its own words — and `bootstrap/subset.ps1`
+  records it as the eleventh refusal with `karatc`'s sentence, `a call to __store8: this unit
+  declares no function of that name`. Two named differences, one line each, no fourth table. `kept`.
+- **R138-07 — the third opinion needed a surface, and it is a knob rather than a builtin.**
+  A 16-byte answer agreed by the evaluator and by the mapped image is not three ways unless
+  something can read the evaluator's window. `interp.rs` gained ten lines: `run()` calls
+  `dump_machine()`, which writes `self.machine` to the path named by `KARAT_MACHINE_DUMP` when that variable is set,
+  and does nothing when it is not. It is not a language name, it adds no diagnostic code, and
+  `karat check` is unaffected — a test surface, named as one in `12 § 8.91`, rather than a
+  builtin the language would then have to specify and refuse elsewhere. `fixed`.
+- **R138-08 — a new crate moves five counts and one refusal number, in the same commit.**
+  `examples/no-os-heap` makes `check` 30 crates / 32 files, `agree` 29 checks, `subset` 11
+  refusals, and `diff`/`shape`/`census` 91 files / 178,027 tokens / 1,235 items / 810 functions /
+  16,985 statements. All five are updated in `00 § Canonical numbers`, the gate's own summary lines
+  and this log together — a count that is right in one file and stale in another is the failure
+  mode this pass exists to catch. `fixed`.

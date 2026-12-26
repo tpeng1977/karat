@@ -254,3 +254,11 @@ backend spells `--no-os`) emits it too, 8,704 B against the Rust backend's 4,608
 both at the same base and reads the same 24 bytes out of the same window (`12 § 8.90`). `karatc` can
 read the crate but not emit it, and since v1.12 it says so by name — `a call to __store8: this unit
 declares no function of that name` (`12 § 8.89`).
+
+Since v1.14 that image may also allocate, because it brings the memory with it: a bare image
+declares a `.bss` section as its arena (`--arena=BYTES`, 1 MiB unless the build says otherwise),
+and `zeros`, `bytes`, `+` on two `str`s, `substr`, `==` on two strings and `push` are all carried
+by the Karat-written compiler, each served by a sixteen-instruction bump allocator with no import
+behind it (`12 § 8.91`). `examples/no-os-heap` is the crate that measures it — its answer can only
+come out right if the same bytes are never handed out twice — and `karat native` still refuses it
+by name, because the Rust backend's `--no-os` runtime has no `zeros`.

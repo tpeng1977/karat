@@ -1,0 +1,116 @@
+//! no-os-heap: an image that imports nothing and allocates anyway (`12 § 8.91`).
+//!
+//! The Rust backend's `--no-os` image carries no allocator: a program that wants memory asks
+//! `VirtualAlloc`, and a bare image has no import table for it. This crate is the other side of
+//! that sentence — `bootstrap/karatn --bare` gives the image a `.bss` of its own and a bump
+//! allocator that imports nothing, so `zeros`, `bytes`, `"a" + "b"`, `substr` and `.push` are
+//! ordinary code in a program with no operating system at all.
+//!
+//!   karatn --bare examples/no-os-heap/src/main.krt out.exe
+//!   karat run examples/no-os-heap            (the same source, in the evaluator)
+//!
+//! Nothing here prints: an image with no imports has no stream. Every fact the program establishes
+//! is written into the 16-byte window the harness maps at `DEV`, as `48 + (v % 40)` — a printable
+//! character, so `expected` is a line of text and the comparison is visible to a reader.
+//!
+//! What the window ends up holding, byte for byte:
+//!
+//!   0  '3'  xs[0], the first element of a zeroed array filled from the heap
+//!   1  'H'  xs[7], the last element
+//!   2  'L'  the sum of all eight, 108
+//!   3  '6'  len("kat" + "rat"), a string built at run time
+//!   4  'T'  byte_at(s, 5), which is 't'
+//!   5  '1'  s == "katrat"
+//!   6  '3'  len(substr(s, 1, 4))
+//!   7  'A'  byte_at(substr(s, 1, 4), 0), which is 'a'
+//!   8  ';'  ys[2], after two words and a `push`
+//!   9  'K'  byte_at(s, 0), which is 'k'
+//!  10  '<'  xs[3], twelve
+//!  11  'R'  byte_at(s, 3), which is 'r'
+//!  12  'E'  xs[6], twenty-one
+//!  13  '>'  sum / 2, fifty-four
+//!  14  '1'  the read-back agreed: `s` is still six bytes and still spells what it spelled
+//!  15  '9'  len(s) + len(sub) — nine, the two objects counted
+//!
+//! The read-back is the point: the array is filled *after* the string was built, and the last
+//! three writes ask the string again. An allocator that handed out the same bytes twice would
+//! rewrite `s`, and bytes 14 and 11 would say so instead of '1' and 'R'.
+
+const DEV: i64 = 0x0000200000000000;
+
+/// One fact to one address, as a printable character: `48 + (v % 40)` lands in `'0'..='W'`.
+fn put(off: i64, v: i64) {
+    __store8(DEV + off, 48 + v % 40);
+}
+
+fn main() {
+    // A string built from two literals: the image's own heap, because a bare image has no
+    // `VirtualAlloc` to ask.
+    let s = "kat" + "rat";
+
+    // A zeroed array of eight, filled in a loop: `zeros` allocates, so this is the heap too.
+    let xs = zeros(8);
+    let i = 0;
+    while i < 8
+        invariant { 0 <= i }
+        invariant { i <= 8 }
+        decreases { 8 - i }
+    {
+        xs[i] = (i + 1) * 3;
+        i = i + 1;
+    }
+    let sum = 0;
+    let k = 0;
+    while k < 8
+        invariant { 0 <= k }
+        invariant { k <= 8 }
+        invariant { 0 <= sum }
+        decreases { 8 - k }
+    {
+        sum = sum + xs[k];
+        k = k + 1;
+    }
+
+    // Two words, then a third: `push` grows the buffer, and the new buffer is the heap's.
+    let ys = zeros(2);
+    ys[0] = 5;
+    ys[1] = 7;
+    ys.push(11);
+
+    // A slice is a new object, not a view into the old one.
+    let sub = substr(s, 1, 4);
+
+    let eq = 0;
+    if s == "katrat" {
+        eq = 1;
+    }
+
+    put(0, xs[0]);
+    put(1, xs[7]);
+    put(2, sum);
+    put(3, len(s));
+    put(4, byte_at(s, 5));
+    put(5, eq);
+    put(6, len(sub));
+    put(7, byte_at(sub, 0));
+    put(8, ys[2]);
+    put(9, byte_at(s, 0));
+    put(10, xs[3]);
+    put(11, byte_at(s, 3));
+    put(12, xs[6]);
+    put(13, sum / 2);
+
+    // The string again, after everything above wrote into the same arena.
+    let ok = 1;
+    if len(s) != 6 {
+        ok = 0;
+    }
+    if byte_at(s, 5) != 116 {
+        ok = 0;
+    }
+    if byte_at(s, 3) != 114 {
+        ok = 0;
+    }
+    put(14, ok);
+    put(15, len(s) + len(sub));
+}

@@ -2526,3 +2526,74 @@ the gate that maps them).
 is 14,963 lines, 330 fn, 162 goals (measured, `karat check bootstrap`). Examples are 21 crates, 16
 of which also build and run natively, and the freestanding image is now written by **both** backends: the
 Rust one (4,608 B) and the compiler that was itself bootstrapped (8,704 B).
+## Baseline, re-measured 2026-12-26, after a bare image brought its own heap
+
+v1.14 answers the first of the four things `12 § 8.90` left on rung F, and it was the one that
+needed a decision rather than a routine: a freestanding image cannot import `VirtualAlloc`, so the
+memory had to be something the image *is*. It is a third section — `.bss`, `VirtualSize` = the
+arena, `SizeOfRawData` 0, characteristics `0xC0000080` — which the loader that maps the image
+already knows how to give zeroed pages, `SizeOfUninitializedData` counting it and `SizeOfImage`
+growing by it. `--arena=BYTES` sets the capacity (1 MiB by default, page-rounded, `AGENTS.md`
+rule 10), so how much heap a bare program has is the build's decision and not a constant in a
+product. The allocator is sixteen instructions inside `emit_balloc` with no label of its own — 1..230
+label ids are spent, so it branches with `cmovz` and skips its `ud2` with `jbe +2` — carving
+sixteen-byte blocks out of `arena[0]`, which the loader zeroes, so "never used" is zero and
+`ud2` is exhaustion. Nothing is freed, nothing is locked, and nothing is magic: a bare image has
+no threads and one region, and a bump pointer is the smallest thing that is still a heap (`12 § 8.91`).
+
+What that buys is the runtime `bare_why` used to refuse outright: `zeros`, `bytes`, `+` on two
+`str`s, `substr`, `==` on two strings and `push` are now carried beside `byte_at`, the index check
+and the `ud2` fault, and the refusals that remain are the ones with a real import behind them —
+`WriteFile`, `CreateFileA`, `ReadFile`, `GetCommandLineA`, `set_byte`, `write_bytes`,
+`read_stdin`, `arg`, `a number written as text`. `FIX_BSS` (kind 9) fills the arena's address at
+`build` time, and the bug that made this section take an hour is written down where it belongs:
+`build`'s fixup loop tested `kind >= FIX_CALL`, and 9 is one past `FIX_CALL`, so a 1,048,576-byte
+arena was read as a label id (`error[E-0700]: index 1163328 is out of bounds`, exit 70).
+
+`examples/no-os-heap` is the crate that measures it rather than illustrating it: a string built
+from two, then `zeros(8)` filled and summed, then `zeros(2)` with a `push`, then `substr`, then
+`==`, then **`s` read back after the array writes** — if the allocator hands out the same bytes
+twice, the last read is wrong. Its 16 printable bytes are compared three ways: the evaluator's
+window (`KARAT_MACHINE_DUMP`), the image's memory after the call, and `expected`. The Rust backend
+refuses the crate by name — `direct backend: zeros needs an operating system, and --no-os builds
+an image with none (docs/12 § 8.88)` — and that one line is the point: the two `--no-os` runtimes
+are different tables, and nothing in this release needed the other one moved.
+
+Fifteen gates, one binary, in chain order (all green; `diff`, `shape` and `census` build the same
+`bootstrap/lexer` binary and run one after another rather than in parallel):
+
+- `karat check` — 30 crates, 32 files, 0 errors, 4 warnings (all `W-0501`/`W-0502` in
+  `bootstrap/karatn`; unchanged and not silenced, so `--deny-warnings` still exits 2 on them).
+- `tests/agree.ps1` — 29 checks, 0 failures: 9 crates inside `karatc`'s subset, 16 refused with a
+  named sentence (`no-os-heap` is the 29th, and both engines refuse it in their own words).
+- `bootstrap/subset.ps1` — 10/10 through `karatc`, 7/7 through `karat build`, 11 refused by name
+  (`no-os-heap` is the eleventh: `a call to __store8: this unit declares no function of that name`).
+- `bootstrap/selfhost.ps1` — `stage1.c` 159,399 B, FNV-1a `D53FB452B7EE1D43`, `stage2.c` byte for
+  byte, 4/4 test programs, header 91,146 B / 2,387 lines (`karatc` and `cgen.rs` did not change).
+- `bootstrap/karatn.ps1` — 190/190 (stage 0 812,032 B, its own image 1,043,968 B, the `c` route
+  822,180 B, `gui-demo`'s eight frames identical, the bare image 6,656 B with exit status 4950).
+- `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
+- `tests/native.ps1` — 26/26 fixtures, 328,704 B of image.
+- `tests/proofs.ps1` — 19 crates, 121 comparisons at `-Fuzz 30`, 0 failures.
+- `bootstrap/no-os.ps1` — **three answers**: the Rust backend's 4,608 B and `karatn --bare`'s
+  9,728 B, both mapped at `140000000` (entries `1000` and `153E`) and both reading the same 24
+  bytes out of the same 1 MiB window; plus `no-os-heap`'s 10,240 B image with three sections,
+  256 B of its arena used, and the same 16 bytes from the evaluator, from the image and from
+  `expected`. `no-os`, which allocates nothing, carries a `.bss` and leaves its bump pointer at 0.
+- `bootstrap/diff.ps1` — 91 files, 178,027 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 91 files, 1,235 items, 1 declaration form outside the census, 0
+  mismatches.
+- `bootstrap/census.ps1` — 91 files, 810 functions, 16,985 statements, 0 mismatches.
+- `bootstrap/gui.ps1` — 21/21.
+- `bootstrap/ladder.ps1` — 7/7 (422,838 → 529,326 → 542,029 → 1,043,968 → 341,504, no Rust after
+  stage 0).
+
+`tools/karat` is 17,239 lines in 11 files (`cgen.rs` 6,708, `interp.rs` 2,295, `native.rs` 3,467).
+Ten of those lines are the whole Rust-side change: `Interp::run` writes its 1 MiB machine window to
+the path in `KARAT_MACHINE_DUMP` when that variable is set, because the third opinion on a 16-byte
+answer otherwise lives and dies inside a process (`12 § 8.91`). Everything else that moved is Karat:
+`bootstrap/karatc/src/main.krt` is 4,565 lines, 137 fn, 79 goals; `bootstrap/karatn/src/main.krt` is
+15,137 lines, 332 fn, 164 goals. Examples are 22 crates, 16 of which also build and run natively,
+and two of them are freestanding: `no-os` (4,608 B from the Rust backend, 9,728 B from the compiler
+that was itself bootstrapped) and `no-os-heap` (10,240 B, an arena of its own, and the first bare
+crate that allocates).

@@ -44,6 +44,7 @@ const S_DEPTH = 11;    // expression temporaries in flight
 const S_MAIN = 12;     // where the entry's code begins
 const S_INMAIN = 18;   // 1 while the body being compiled is `main`: its `return` exits the process
 const S_BARE = 29;     // 1 when `--bare` was named: no import table, and `main`'s value is the status
+const S_ARENA = 30;    // bytes of `.bss` a bare image carries (`--arena=N`), zero in every other image
 
 // Each region is sized for a compiler compiling a compiler, not for the fixtures: 8,192
 // symbols, 21,000 fixups, 1,024 functions. A region that overflows would silently overwrite
@@ -75,6 +76,7 @@ const FIX_JNZ = 5;     // argument: label id
 const FIX_ABS = 6;     // argument: byte offset into `.rdata` — the value written is an address
 const FIX_GCON = 7;    // argument: struct-constant index - the address of its word in the global block
 const FIX_ABSL = 8;    // argument: label id — an `imm64` holding the address of code
+const FIX_BSS = 9;     // argument: byte offset into `.bss` — an `imm64` holding that address
 
 const S_NLBL = 13;     // labels handed out so far (user code starts at 100)
 const S_NFN = 14;      // functions defined so far
@@ -136,6 +138,13 @@ const ARENA_HEAD = 0;            // the header's offset inside `.rdata`
 const ARENA_SIZE = 268435456;     // 64 MiB
 const ARENA_MAGIC = 1262969931;  // "KRTK", the word that says the arena is already there
 const CC_A = 135;                // `ja` — above, unsigned
+
+// A bare image's arena is a section of its own: `.bss`, raw size zero, virtual size what
+// `--arena=N` says, which the loader maps and zeroes. Its first word is the bump pointer, and
+// zero is "never used" because the loader zeroes the page — so the image needs no global, no
+// magic word, and no lock, and every byte it can allocate is a byte it was given (`12 § 8.91`).
+const BSS_HEAD = 16;             // where the first object may start, past the bump pointer
+const ARENA_BSS = 1048576;       // the default: 1 MiB, and the caller may name more
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
 // routines are emitted before any user code exists and each name is marked exactly once.
@@ -2238,6 +2247,75 @@ fn epilogue(S: [i64], C: [i64]) {
 /// address in the instruction, the magic word says whether the arena is already there, and a bump
 /// past the limit falls back to asking the kernel for exactly what was wanted. Before this, every
 /// new string was its own `VirtualAlloc`: a page per character of `s[i]` in a loop.
+/// The allocator a bare image carries, where the routine below asks `VirtualAlloc`. `rdx` bytes
+/// come out of the image's own `.bss`, sixteen at a time, and a request the arena cannot hold is
+/// `ud2` — the same fault an index off the end becomes, because a bare image has nobody to ask.
+///
+/// Three things are deliberately absent: the lock (a bare image has no threads to contend with),
+/// the magic word (the loader zeroes the arena, so zero is a fact rather than a guess), and the
+/// tail word (a bare program owns its addresses, the same stance `__store8` states). What is
+/// present is one `cmovz` and two `mov`s of an address, so a program with no operating system can
+/// still build a string, a zeroed array and a byte buffer (`12 § 8.91`).
+fn emit_balloc(S: [i64], C: [i64]) {
+    mark(S, LBL_ALLOC);
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 194);
+    tb(S, C, 15);                    // add rdx, 15 — the size, and the sixteen-byte carve
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 226);
+    tb(S, C, 240);                   // and rdx, -16
+    tb(S, C, 72);
+    tb(S, C, 161);                   // mov rax, [imm64] — the bump pointer
+    let s1 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, s1, 0);
+    tb(S, C, 72);
+    tb(S, C, 185);                   // mov rcx, imm64 — where the first object may start
+    let s2 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, s2, BSS_HEAD);
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax
+    tb(S, C, 72);
+    tb(S, C, 15);
+    tb(S, C, 68);
+    tb(S, C, 193);                   // cmovz rax, rcx — nothing there yet: start at the head
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax — the block to hand back
+    tb(S, C, 72);
+    tb(S, C, 1);
+    tb(S, C, 208);                   // add rax, rdx — the next bump pointer
+    tb(S, C, 72);
+    tb(S, C, 163);                   // mov [imm64], rax
+    let s3 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, s3, 0);
+    tb(S, C, 73);
+    tb(S, C, 184);                   // mov r8, imm64 — the end of the arena
+    let s4 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, s4, S[S_ARENA]);
+    tb(S, C, 76);
+    tb(S, C, 57);
+    tb(S, C, 192);                   // cmp rax, r8
+    tb(S, C, 118);
+    tb(S, C, 2);                     // jbe +2 — over the fault, on the bytes this routine knows
+    tb(S, C, 15);
+    tb(S, C, 11);                    // ud2: the arena is spent and there is nobody to ask
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx — the block
+    tb(S, C, 195);                   // ret
+}
+
 fn emit_kalloc(S: [i64], C: [i64]) {
     mark(S, LBL_ALLOC);
     tb(S, C, 85);
@@ -12428,7 +12506,13 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     let rdata_va = 4096 + align(code_len, 4096);
     let len = rdata_len(src, S);
     let rdata_raw = align(len, 512);
-    let image_size = align(rdata_va + len, 4096);
+    let bare = S[S_BARE];
+    // A bare image carries a third section after `.rdata`: `.bss`, with no bytes in the file and
+    // `S[S_ARENA]` bytes in the address space — where its allocator's memory lives. An image with
+    // an operating system has `S[S_ARENA] == 0`, so this line is the identity for it and every
+    // byte of the two-section image is what it was (`12 § 8.91`).
+    let bss_va = align(rdata_va + len, 4096);
+    let image_size = align(bss_va + S[S_ARENA], 4096);
     let ilt = obj_off(src, S, S[S_NSTR]);
     let iat = ilt + ilt_bytes(S);
     let hn = iat + ilt_bytes(S);
@@ -12441,6 +12525,9 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h8(M, 65, 69);
     h32(M, 68, 34404);               // machine: x86-64
     h16(M, 70, 2);                   // two sections
+    if bare == 1 {
+        h16(M, 70, 3);               // ... and a third for the arena a bare image owns
+    }
     h32(M, 76, 0);                   // timestamp: reproducible
     h16(M, 84, 240);                 // size of the optional header
     h16(M, 86, 34);                  // executable | large address aware | relocations stripped
@@ -12495,6 +12582,22 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     h32(M, 388, 1024 + text_raw);
     h32(M, 404, 3221225536);         // readable, writable: the IAT lives here
 
+    if bare == 1 {
+        // The arena: a section with nothing in the file and `arena` bytes in the address space.
+        // The loader maps it and zeroes every byte of it, which is what makes the allocator's first
+        // word — zero — mean "never used", and what makes `zeros` mean zero rather than inherit it.
+        h8(M, 408, 46);
+        h8(M, 409, 98);
+        h8(M, 410, 115);
+        h8(M, 411, 115);             // ".bss"
+        h32(M, 416, S[S_ARENA]);     // virtual size, and no bytes on disk
+        h32(M, 420, bss_va);
+        h32(M, 424, 0);
+        h32(M, 428, 0);
+        h32(M, 444, 3221225600);     // readable, writable, uninitialised data
+        h32(M, 100, S[S_ARENA]);     // SizeOfUninitializedData: what a loader's .bss is counted in
+    }
+
     let mut i = 0;
     while i < code_len invariant { i >= 0 } decreases { code_len - i } {
         set_byte(M, 1024 + i, C[i]);
@@ -12519,7 +12622,6 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     // descriptor names its own run of ILT slots, the same run inside the IAT, and its own name.
     // A bare image has no descriptors, no slots and no DLL names: the three loops below are the
     // whole contents of `.rdata`'s import half, and without them there is nothing to write.
-    let bare = S[S_BARE];
     let mut d = 0;
     while d < NDLL && bare == 0 invariant { d >= 0 } decreases { NDLL - d } {
         let doff = base + d * 20;
@@ -12566,7 +12668,7 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
         if kind == FIX_OBJ {
             target = rdata_va + obj_off(src, S, arg);
         }
-        if kind >= FIX_CALL {
+        if kind >= FIX_CALL && kind <= FIX_JNZ {
             target = 4096 + S[S_LBL + arg];
         }
         if kind == FIX_GCON {
@@ -12583,6 +12685,10 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
             // An absolute address, not a displacement: the site holds an `imm64` that nothing else
             // patches, and the image knows where it will be loaded.
             h64(M, 1024 + site, 5368709120 + rdata_va + arg);
+        } else if kind == FIX_BSS {
+            // The same, one section further on: the arena's own bytes, which the loader mapped at
+            // an address the file never mentions (`12 § 8.91`).
+            h64(M, 1024 + site, 5368709120 + bss_va + arg);
         } else {
             // The displacement counts from the end of the instruction: it is the distance left to
             // walk, not an address, and the code begins at 4096.
@@ -12630,14 +12736,36 @@ fn fail_os(src: str, a: i64, b: i64) {
     exit(65);
 }
 
-/// What a bare image carries: `byte_at` and the two routines an index check needs. Every label
-/// here is marked by `emit_runtime` under `S_BARE`, and a label outside this set has no bytes at
-/// all, so a call to it would land on the image's first instruction (`12 § 8.90`).
+/// What a bare image carries: its own allocator, the four things built on it, `byte_at` and the
+/// two routines an index check needs. Every label here is marked by `emit_runtime` under
+/// `S_BARE`, and a label outside this set has no bytes at all, so a call to it would land on the
+/// image's first instruction (`12 § 8.90`, `§ 8.91`).
 fn bare_carries(lbl: i64) -> bool {
     // `LBL_FIRST` is where user code begins: a function of this program, or a label inside one.
     // Those are marked by this program's own emission, not by `emit_runtime`, so they are always
     // present.
     if lbl >= LBL_FIRST {
+        return true;
+    }
+    if lbl == LBL_ALLOC {
+        return true;
+    }
+    if lbl == LBL_ZEROS {
+        return true;
+    }
+    if lbl == LBL_BYTES {
+        return true;
+    }
+    if lbl == LBL_CAT {
+        return true;
+    }
+    if lbl == LBL_SUBSTR {
+        return true;
+    }
+    if lbl == LBL_SEQ {
+        return true;
+    }
+    if lbl == LBL_PUSH {
         return true;
     }
     if lbl == LBL_BAT {
@@ -12658,15 +12786,6 @@ fn bare_carries(lbl: i64) -> bool {
 fn bare_why(lbl: i64) -> str {
     if lbl == LBL_KPUT || lbl == LBL_WSTR || lbl == LBL_WBYTE || lbl == LBL_KBOOL || lbl == LBL_KFIX {
         return "a print (`WriteFile`)";
-    }
-    if lbl == LBL_ALLOC || lbl == LBL_CAT {
-        return "an allocator (`VirtualAlloc`), so a string it builds at run time would have nowhere to live";
-    }
-    if lbl == LBL_ZEROS {
-        return "`zeros`, which allocates";
-    }
-    if lbl == LBL_BYTES {
-        return "`bytes`, which allocates";
     }
     if lbl == LBL_RDFILE {
         return "`read_file` (`CreateFileA`)";
@@ -14712,6 +14831,38 @@ fn argn() -> i64 {
     k
 }
 
+/// `--arena=N`: the bytes of `.bss` a bare image carries, or -1 for any other argument. Digits
+/// only, and a number the caller may raise — a bare image's memory is the loader's gift, so its
+/// size is the caller's decision at build time and not a constant in the toolchain (`12 § 8.91`).
+fn arena_of(s: str) -> i64 {
+    if len(s) < 8 {
+        return -1;
+    }
+    let pre = "--arena=";
+    let mut i = 0;
+    while i < 8 invariant { 0 <= i } decreases { 8 - i } {
+        if byte_at(s, i) != byte_at(pre, i) {
+            return -1;
+        }
+        i += 1;
+    }
+    let n = len(s);
+    let mut v = 0;
+    let mut j = 8;
+    while j < n invariant { 8 <= j } decreases { n - j } {
+        let c = byte_at(s, j);
+        if c < 48 {
+            return -1;
+        }
+        if 57 < c {
+            return -1;
+        }
+        v = v * 10 + (c - 48);
+        j += 1;
+    }
+    v
+}
+
 fn main() {
     // A **unit**, not a file: `karatn a.krt b.krt … root.krt out.exe` reads every file and compiles
     // them as one translation unit, dependencies first (the order `karatc` takes, `12 § 8.19`).
@@ -14728,8 +14879,10 @@ fn main() {
     // nothing (`12 § 8.70`). `--no-os` is the same flag under the name the Rust backend uses for
     // the same construct, so one crate's build line does not have to know which compiler builds
     // it (`12 § 8.90`). Every other argument keeps its meaning, whichever side of the flag it was
-    // written on.
+    // written on. `--arena=N` is not a flag about the image but about its size: how many bytes of
+    // `.bss` the loader maps for a program that has no way to ask the kernel for any (`§ 8.91`).
     let mut bare = 0;
+    let mut arena = ARENA_BSS;
     let mut npos = 0;
     let mut a = 0;
     while a < k invariant { a >= 0 } decreases { k - a } {
@@ -14737,6 +14890,8 @@ fn main() {
             bare = 1;
         } else if arg(a) == "--no-os" {
             bare = 1;
+        } else if arena_of(arg(a)) >= 0 {
+            arena = arena_of(arg(a));
         } else {
             npos += 1;
         }
@@ -14748,7 +14903,7 @@ fn main() {
         // The output is the last positional argument: step back over any flags after it.
         let mut j = k - 1;
         while j >= 0 invariant { j >= -1 } decreases { j + 1 } {
-            if arg(j) != "--bare" && arg(j) != "--no-os" {
+            if arg(j) != "--bare" && arg(j) != "--no-os" && arena_of(arg(j)) < 0 {
                 out = arg(j);
                 break;
             }
@@ -14766,7 +14921,7 @@ fn main() {
             invariant { i >= 0 && i <= k && taken <= nin }
             decreases { k - i }
         {
-            if arg(i) != "--bare" && arg(i) != "--no-os" {
+            if arg(i) != "--bare" && arg(i) != "--no-os" && arena_of(arg(i)) < 0 {
                 let piece = read_file(arg(i));
                 if len(piece) == 0 {
                     eprintln!("karatn: cannot read `{}`", arg(i));
@@ -14782,12 +14937,22 @@ fn main() {
     } else {
         src = read_stdin();
         if len(src) == 0 {
-            eprintln!("usage: karatn [--bare] src.krt … out.exe   (or: karatn src.krt > out.exe)");
+            eprintln!("usage: karatn [--bare | --no-os] [--arena=BYTES] src.krt … out.exe   (or: karatn src.krt > out.exe)");
             return;
         }
     }
+    // The arena is a page count: rounded up to a page, and zero in any image that has an operating
+    // system, because `build` reads it as "the third section's size" and an image that imports
+    // `VirtualAlloc` has no third section (`12 § 8.91`).
+    if bare == 0 {
+        arena = 0;
+    } else if arena < 4096 {
+        arena = ARENA_BSS;
+    }
+    arena = align(arena, 4096);
     let S = zeros(S_CAP + 64);
     S[S_BARE] = bare;
+    S[S_ARENA] = arena;
     // One megabyte of code and four of image: the compiler compiling itself is 470 KB of x86-64
     // today, and the two buffers are the only sizes in this file that a larger source can outgrow.
     // A run past the end traps with `E-0700`, which is how v0.54 found this: its own source had
@@ -14912,10 +15077,19 @@ fn main() {
 /// each call site (`12 § 8.70`).
 fn emit_runtime(S: [i64], C: [i64], bare: i64) {
     if bare == 1 {
-        // The routines an image without an import table can still carry: `byte_at` (total, so it
-        // answers 0 instead of trapping), the index check, and the fault an index off the end
-        // becomes. Everything else needs a kernel entry point or an allocator, and `call_l`
-        // refuses those by name at the site that asks for them (`12 § 8.90`).
+        // The routines an image without an import table can still carry: the allocator (from
+        // `.bss`, not from the kernel), the four things built on it — a zeroed array, a buffer of
+        // bytes, a string that is two strings added, a string sliced — the elements a growable
+        // array needs, `byte_at` (total, so it answers 0 instead of trapping), the index check,
+        // and the fault an index off the end becomes. Everything else ends in an import, and
+        // `call_l` refuses those by name at the site that asks for them (`12 § 8.90`, `§ 8.91`).
+        emit_balloc(S, C);
+        emit_kzeros(S, C);
+        emit_kbytes(S, C);
+        emit_kcat(S, C);
+        emit_ksubstr(S, C);
+        emit_kseq(S, C);
+        emit_kpush(S, C);
         emit_kbat(S, C);
         emit_kichk(S, C);
         emit_boob(S, C);

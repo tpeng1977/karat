@@ -5355,7 +5355,7 @@ v1.13 gives a bare image the runtime it *can* have, and refuses the rest by name
 - **three labels, not none.** `emit_runtime` under `S_BARE` emits `LBL_BAT` (total: 0 outside the
   buffer, `01 § 19`), `LBL_ICHK` (`0 <= index < length`), and `LBL_OOB` — which is two bytes of
   `ud2`, because a fault is the one sentence a freestanding image can still say, exactly as the
-  Rust backend's trap is `ud2` under `--no-os` (`12 § 8.9`).
+  Rust backend's trap is `ud2` under `--no-os` (`12 § 8.9`). (v1.14 widens the set — `§ 8.91`.)
 - **a whitelist, and the reason at the site that asks.** `call_l` refuses any runtime label outside
   `{LBL_BAT, LBL_ICHK, LBL_OOB}` when `S_BARE` is set, before it writes the `call`:
   `karatn: bare: this program needs <feature>, and a bare image has no import table (12 § 8.90)`
@@ -5393,7 +5393,101 @@ written in" (`12 § 8.11`) means one rung further up: the last gate's chain no l
 through the Rust binary to reach a machine image. What it still does not have is a heap of its own
 (`__store8` addresses memory the harness mapped; `VirtualAlloc` is the imported thing it refuses),
 a console, an exit status *as a program* (the epilogue is the only status), and a caller-named
-entry — the four things `§ 8.70` already listed as rung F's remainder.
+entry — the four things `§ 8.70` already listed as rung F's remainder. v1.14 answers the first of
+those four, and `§ 8.91` is what that costs.
+
+### 8.91 A bare image brings its own heap: a third section and a bump pointer
+
+The heap a freestanding image cannot import is the heap it can *contain*. A bare image already has
+a loader — one that maps a `PE32+` — and that loader already knows how to give a section zeroed
+pages, so the arena is declared as a section rather than requested from anyone:
+
+- **A third section, `.bss`.** `build()` appends it under `S_BARE`: `VirtualSize` = the arena
+  capacity, `VirtualAddress` = `align(rdata_va + rdata_len, 4096)`, `SizeOfRawData` = 0,
+  `PointerToRawData` = 0, `Characteristics` = `0xC0000080` (read, write, uninitialised data), and
+  `NumberOfSections` 2 → 3. The optional header's `SizeOfUninitializedData` (offset 100) counts it,
+  and `SizeOfImage` is `align(bss_va + arena, 4096)`. When the crate is not built bare the arena is
+  0, every one of those lines is an identity, and the two-section image is byte for byte what it
+  was — which is the only reason this one code path serves both.
+- **The capacity is the caller's, not the product's.** `--arena=BYTES` overrides it (default
+  1 MiB, rounded up to a page and never below one, `AGENTS.md` rule 10). The gate builds the same
+  crate twice at 1 MiB and at 64 KiB and reads two different `SizeOfImage`s and two different
+  hashes out of one source, so "how much heap" is a property of the build and not of the compiler.
+- **`FIX_BSS`, a ninth fixup kind.** The allocator's addresses are not known until `build()`, so it
+  is emitted as `imm64` placeholders and filled like `FIX_ABS` — with `0x140000000 + bss_va + arg`
+  instead of `+ rdata_va`. The bug that cost this section an hour is worth writing down: `build`'s
+  fixup loop had `if kind >= FIX_CALL { … S[S_LBL + arg] … }`, and `FIX_BSS` is 9, one past
+  `FIX_CALL`, so an arena of 1,048,576 was read as a label id —
+  `error[E-0700]: index 1163328 is out of bounds for length 147456`, exit 70. The condition is
+  `kind <= FIX_JNZ` now. A fixup kind is a range, and the range has two ends.
+- **The allocator is instruction bytes, not a routine with labels.** 1..230 label ids are spent, so
+  `emit_balloc` marks nothing: it branches with `cmovz` and skips a two-byte `ud2` with `jbe +2`.
+  `rdx` in, 16-byte carve out:
+
+  ```
+  48 83 C2 0F   and rdx, 15          ; the remainder of last object, if any
+  48 83 E2 F0   and rdx, -16         ; … rounded into the carve
+  48 A1 imm64   mov  rax, [arena]    ; the bump pointer, zero on a fresh image
+  48 B9 imm64   mov  rcx, 16
+  48 85 C0      test rax, rax
+  48 0F 44 C1   cmovz rax, rcx       ; unused arena starts its first object at +16
+  48 89 C1      mov  rcx, rax
+  48 01 D0      add  rax, rdx        ; next free
+  48 A3 imm64   mov  [arena], rax    ; … and that is the whole heap state
+  49 B8 imm64   mov  r8, arena_end
+  4C 39 C0      cmp  rax, r8
+  76 02         jbe  +2
+  0F 0B         ud2                  ; exhausted: the one sentence left is a fault
+  48 89 C8      mov  rax, rcx        ; the block
+  C3            ret
+  ```
+
+  The first sixteen bytes of the arena are the allocator's own header space: `arena[0..8]` is the
+  bump pointer and the first object begins at `+16`. There is no lock (a bare image has no
+  threads), no magic word, no trailer, and no free — a bump allocator over an arena the loader
+  zeroes is the smallest thing that is still a heap, and `__store8`'s position that "the program
+  owns its own addresses" (`§ 8.70`) is the same position here: the arena is a region of the
+  image, so nothing has to be asked for.
+- **The runtime it brings.** Under `S_BARE`, `emit_runtime` now emits `LBL_ALLOC` and, with it,
+  everything that only ever called it: `zeros`, `bytes`, concat (`+` on two `str`s), `substr`,
+  `==` on two strings, and `push` — beside the three labels v1.13 carried (`byte_at`, the index
+  check, the `ud2` fault). `bare_why` loses those four rejection lines; the ones that remain are
+  the ones with a real import behind them: `WriteFile`, `CreateFileA`, `ReadFile`,
+  `GetCommandLineA`, `set_byte`, `write_bytes`, `read_stdin`, `arg`, `a number written as text`.
+- **The Rust backend does not follow, and says so.** `karat native examples/no-os-heap --no-os`
+  exits 3 with `direct backend: zeros needs an operating system, and --no-os builds an image with
+  none (docs/12 § 8.88)` — a named asymmetry, one line in the gate, because its `--no-os` runtime
+  is a different table and nothing in this release needs it moved.
+
+**Measured.** `examples/no-os-heap` is a 16-byte answer that only a working heap can produce: it
+builds a string (`"kat" + "rat"`), then takes `zeros(8)` and fills it with `(i + 1) * 3` and sums
+to 108, then `zeros(2)` and pushes 11, then `substr(4, 1)`, then compares `s == "katrat"`, and then
+**reads `s` back after the array writes** and prints that as the ok mark — if the allocator handed
+out the same bytes twice the reread fails. All 16 bytes are `48 + (v % 40)`, so the answer is
+readable in a log. Three ways agree on it: `karat run` with `KARAT_MACHINE_DUMP` (the evaluator's
+1 MiB window written to disk, `11`), the image's own memory after the call, and the `expected`
+file:
+
+```
+heap: 10,240 B, three sections, arena 256 B used of the 1 MiB given, 16 byte(s) agreed three ways
+```
+
+The same gate reads the section facts rather than trusting them: `.bss` is present, its
+characteristics have the read, write and uninitialised bits, `SizeOfUninitializedData` equals its
+`VirtualSize`, its first 16 bytes are zero *before* the call, `arena[0]` after the call is
+`0x140005100` (256 past a 4-page-aligned base, sixteen-byte aligned), and the first object is
+`count 6` over the bytes `katrat`. `no-os`, which allocates nothing, is asserted in the other
+direction: it carries a `.bss` (the section is declared by the image, not by the program) and its
+bump pointer is still 0 after the call — an arena nobody asks for is an arena nobody touches.
+
+The two `no-os` images in the same gate grew from 4,608 and 8,704 bytes to 4,608 and 9,728, and
+still agree on the same 24 bytes: what changed is what the second one *can* do, not what it writes
+for a program that allocates nothing.
+
+**What is still missing on rung F.** Free and `realloc` (a bump allocator has neither, and neither
+is promised), a console, an exit status as a program, and a caller-named entry — the last three
+named in `§ 8.70`. The arena is one region of one image, and its size is the build's decision; that
+is rung F's heap, not the last word on memory.
 
 ## 9. Every core, and the device when there is one
 
