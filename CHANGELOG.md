@@ -1,3 +1,28 @@
+## v1.06 — one layer of nesting, now in the runtime as well
+
+`12 § 8.83` stated a rule — a `par_run` reached inside a `par_run` chunk runs in place — and the
+evaluator enforces it with `IN_WORKER`. The `c` runtime did not: `krt_par_run` had no such flag, so
+the same program spawned pools inside pools and only happened to answer the same numbers. A rule in
+the prose that no compiled program honours is not a rule this repository keeps, so the runtime now
+carries `krt_in_worker`: thread-local, saved by `krt_par_body`, set for the length of its loop and
+restored afterwards, and a `krt_par_run` that finds it set runs the whole range as one job on the
+caller's own thread. `__thread` where the compiler has it, `__declspec(thread)` only for MSVC —
+mingw's gcc ignores the latter with a warning of its own, which `bootstrap/selfhost.ps1` printed
+before this version and does not print now.
+
+Measured (`%TEMP%` probes, outside the tree): 24 chunks that each ask for 12 print `sum 1439999928`
+in **182 ms**, against **616 ms** for a serial twin that reaches the same sum on one thread;
+`Get-Process` samples **19 threads** where the serial twin already shows 7 — 7 + the outer layer's
+12, and none of the inner 144 a pool that spawned pools would have added. `%TEMP%\kt-nest` — two
+program threads each calling `par_run` inside `work` — prints `nested 99999 199999` / `flat 99999
+199999` from `karat run` and from the binary, so the layer a program adds above the pool still sees
+every core.
+
+Gates: `subset` 10/10 + 3/3 + 6 refused by name (the parallel assertion still green, 40 ms against
+152 ms, 3.8x), `agree` 23/0, `proofs` 15 crates / 127 comparisons / 0, `gui` 21/21, `ladder` 7/7,
+`native` 26/26, `run` 6/6, `selfhost` fixpoint 158,912 B and 4/4 with the emitted runtime header
+regenerated to **75,431 B**. `tools/karat/src/cgen.rs` 6,169 → 6,195 lines.
+
 ## v1.05 — a thread is a number the program holds: `thread_start` and `thread_join`
 
 Rung E had two halves and only one of them was finished. `par_run` uses every core and answers a

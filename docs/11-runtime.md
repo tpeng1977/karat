@@ -163,6 +163,12 @@ cannot change the answer. A `par_run` reached inside a worker, and a single-core
 sequential path (`thread_local! IN_WORKER`); the parts a worker owns are its frames and its globals, so a chunk **may** print — each `println`
 locks the stdout for its own line, and the order across workers is the scheduler's — and a value a
 worker leaves in a global is not visible to the parent (`12 § 9`).
+
+The compiled runtime keeps the same rule since v1.06: `krt_in_worker` is thread-local there, `krt_par_body`
+sets it for the length of its loop and restores it, and a `krt_par_run` that finds it set runs the whole
+range as one job — measured, 24 chunks that each ask for 12 peak at 19 threads and 182 ms against a
+serial twin's 616 ms (`12 § 8.83`).
+
 `gpu_device()` answers `none (interpreter)` and `gpu_run` under `karat run` costs the same as
 `par_run` — the interpreter has no device — and the number a program prints is identical in all
 three cases, which is exactly the property `examples/accel` and `examples/parallel` are built to

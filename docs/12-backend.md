@@ -4787,10 +4787,14 @@ smoothed over, because the alternatives are a trap a `join` could swallow in C, 
 in an engine with no stack of its own.
 
 **One layer of nesting, both engines.** A thread a program started may itself call `par_run` and see
-every core (the evaluator clears `IN_WORKER` for it; C has no such flag to clear); a `par_run` worker
-may not start more threads — a nested `par_run` reached inside a chunk runs in place. One layer is
-the rule: a pool that spawns pools multiplies threads by threads, and the number a program asks for
-must not become the number a scheduler decided.
+every core — the evaluator clears `IN_WORKER` for it, and C's `krt_in_worker` is per-thread, so a
+fresh thread's copy is already 0 — while a `par_run` worker may not start more threads: a nested
+`par_run` reached inside a chunk runs its chunks **in place**, on the thread that is already there.
+`krt_par_body` saves that flag, sets it for the length of its loop and restores it, so a chunk that
+calls back into a run does not unmark the thread on the way out. One layer is the rule: a pool that
+spawns pools multiplies threads by threads, and the number a program asks for must not become a
+number a scheduler decided. `__thread` where the compiler has it, `__declspec(thread)` only for
+MSVC — mingw's gcc ignores the latter with a warning of its own.
 
 **The evaluator.** `Interp` holds `threads: Vec<ThreadSlot>`, each `Running(handle)` or `Done(i64)`.
 `thread_start` moves a fresh `Interp` over the crate's `Arc<Program>` — the worker shape `§ 9`
@@ -4817,6 +4821,19 @@ and then computes the same four numbers on its own thread:
 build` writes (261 KB, 68,539 B of C) print the same 197 bytes; a program that answered in the wrong
 order, or recycled a handle, would differ in one of those lines. `karat check` counts 6 goals and no
 warnings.
+
+**Measured: a nested run costs no threads.** `%TEMP%\kt-layer`, a probe outside the tree, wraps the
+pool one layer deeper: `mid` asks for `par_run(0, 20000000, 12, tick)` and `main` asks for
+`par_run(0, 100, 24, mid)`, so 24 chunks each reach `par_run` once more — 288 chunks at the inner
+level. The binary prints `sum 1439999928` in **182 ms**, against **616 ms** for a serial twin
+(`%TEMP%\kt-serial`) that reaches the same sum on one thread, and `Get-Process` samples **19 threads**
+where the serial twin already shows 7: 7 + the outer layer's 12, and none of the inner 144 a pool
+that spawned pools would have asked for. A second probe, `%TEMP%\kt-nest`, has two program threads
+each call `par_run` inside `work` and prints `nested 99999 199999` / `flat 99999 199999` in both
+engines — the layer above the pool belongs to the program, the layer below to the pool, and only the
+one above can add threads. The runtime those binaries link against is `bootstrap/karatc/krt_runtime.h`,
+regenerated to **75,431 B** when the flag landed — the size section 1 of `bootstrap/selfhost.ps1`
+compares on every run.
 
 **What the compiled compilers do with it.** `bootstrap/subset.ps1` gains two rows: `threads` in the
 table of crates the `c` backend builds and `karatc` refuses (that table is `3/3` now), and `threads`

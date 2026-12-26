@@ -4322,6 +4322,17 @@ static void krt_chunk(int64_t lo, int64_t hi, int64_t n, int64_t i, int64_t* a, 
 
 typedef int64_t (*krt_work_fn)(int64_t, int64_t);
 
+/* One layer of nesting, the rule the evaluator states with its IN_WORKER flag: a `par_run`
+   reached inside a `par_run` chunk runs its chunks in place. A pool that spawns pools multiplies
+   threads by threads, and a program that asked for `cores()` did not ask for cores squared. */
+/* `__thread` where the compiler has it (mingw included, whose `__declspec(thread)` gcc ignores
+   with a warning of its own); `__declspec(thread)` only where the compiler is MSVC. */
+#if defined(_MSC_VER)
+static __declspec(thread) int krt_in_worker;
+#else
+static __thread int krt_in_worker;
+#endif
+
 typedef struct {
     int64_t lo, hi, n, first, last;
     krt_work_fn fn;
@@ -4330,11 +4341,18 @@ typedef struct {
 
 static void krt_par_body(krt_par_job* j) {
     uint64_t acc = 0;
+    /* This thread is inside a chunk for the length of the loop, so a `par_run` the chunk itself
+       reaches is handled in place. Saved and restored rather than cleared: a chunk that calls back
+       into this function (through the sequential branch of the nested run) must not unmark the
+       thread on its way out. */
+    int was_worker = krt_in_worker;
+    krt_in_worker = 1;
     for (int64_t i = j->first; i < j->last; i++) {
         int64_t a, b;
         krt_chunk(j->lo, j->hi, j->n, i, &a, &b);
         acc += (uint64_t)j->fn(a, b);
     }
+    krt_in_worker = was_worker;
     j->sum = acc;
 }
 
@@ -4353,6 +4371,16 @@ static int64_t krt_par_run(int64_t lo, int64_t hi, int64_t n, krt_work_fn fn) {
        would be a quota compiled into the product (`AGENTS.md` rule 10), invisible on this box and
        wrong on a 128-core one. The only hard limit is arithmetic: `n * 16` bytes of bounds. */
     if ((uint64_t)n > (uint64_t)SIZE_MAX / 16) krt_fatal("`par_run` chunk count does not fit in memory");
+    /* A nested run is the caller's own thread: no new threads, no new stack, and the same chunk
+       arithmetic. 
+ <= 0 already returned, so 
+ here is positive and the single job covers
+       [0, n) whole (12 § 8.83). */
+    if (krt_in_worker) {
+        krt_par_job j = { lo, hi, n, 0, n, fn, 0 };
+        krt_par_body(&j);
+        return (int64_t)j.sum;
+    }
     int64_t t = krt_cores();
     if (t > n) t = n;
     if (t <= 1) {

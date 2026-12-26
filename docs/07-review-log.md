@@ -3474,3 +3474,38 @@ had measured and a gate that had been silently unable to finish.
   trap in one engine and a race in the other — named in `12 § 8.83` rather than discovered later. The
   next step on this rung is a heap two threads can name, and this version does not pretend the
   handle is it. `kept`.
+## Pass 130 — v1.06, the rule the runtime did not keep
+
+- **R130-01 — a rule in the prose that no compiled program honoured, found after the push.** `12
+  § 8.83` said a `par_run` reached inside a `par_run` chunk runs in place, and the evaluator says so
+  with `IN_WORKER`. The C runtime had no such flag: `krt_par_run` saw `t = cores()` and spawned
+  regardless of which thread it was on, so a nested run in a binary multiplied threads by threads and
+  only happened to print the same numbers — right answer, wrong rule. A rule the compiler's output
+  does not keep is a rule the repository does not have, so the runtime now carries it: `krt_in_worker`
+  is thread-local, `krt_par_body` sets it for the length of its loop, and a `krt_par_run` that finds
+  it set runs `[0, n)` as one job on the caller's own thread. `fixed`.
+- **R130-02 — the flag is saved and restored, not cleared, because a chunk can call back in.** The
+  nested run goes through `krt_par_body` too, so clearing the flag at the end of the inner loop would
+  unmark a thread that is still inside an outer chunk — and the next `par_run` it reaches would spawn.
+  `int was_worker = krt_in_worker; … krt_in_worker = was_worker;` keeps the depth instead of the last
+  writer's opinion, which is the same discipline `IN_WORKER` gets in the evaluator (a fresh worker
+  clears it once, at construction, and never again). `kept`.
+- **R130-03 — `__declspec(thread)` on mingw is a warning, and gate 6 printed it.** The first cut put
+  `__declspec(thread)` under `_WIN32`; gcc answered `warning: 'thread' attribute directive ignored
+  [-Wattributes]` in every C file `bootstrap/selfhost.ps1` compiled — the binaries were still right,
+  because a variable gcc ignores is a *single* variable and a nested run is rare, but "right by
+  accident" is exactly what this pass was fixing. Now `__thread` wherever the compiler has it and
+  `__declspec(thread)` only under `_MSC_VER`; the same gate prints no warning. `fixed`.
+- **R130-04 — the rule is counted, not asserted: 19 threads where a spawning pool wants 163.**
+  `%TEMP%\kt-layer` asks for 24 chunks that each ask for 12, so a pool that spawned pools would hold
+  7 + 12 + 144. `Get-Process` samples **19** — the 7 a serial twin shows plus the outer layer's 12 —
+  and the work is still shared: `sum 1439999928` in **182 ms** against the twin's **616 ms**.
+  `%TEMP%\kt-nest` has two program threads each call `par_run` inside `work` and prints `nested 99999
+  199999` / `flat 99999 199999` from `karat run` and from the binary, which is the other half of the
+  rule: the layer above the pool is the program's and still sees every core. `kept`.
+- **R130-05 — the runtime header drifted on the first build, caught by the same gate that caught it
+  last version, so the CHANGELOG now prints the size.** Adding the flag changed what `karat build
+  --emit-runtime` writes (74,062 → 75,431 B) and `bootstrap/selfhost.ps1` section 1 went red before a
+  single test ran. That is the second version in a row where forgetting the regeneration is the
+  likeliest mistake, so the number is now written in `CHANGELOG v1.06`, `12 § 8.83` and the baseline
+  below — a size in the prose is a size the next person can compare. `fixed`.

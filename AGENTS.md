@@ -120,7 +120,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (6,169 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (6,197 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -2305,7 +2305,7 @@ against 169 ms on one core (4.7x), sum 2999997`); `tests/proofs.ps1` **15 crates
 fixpoint **158,912 B**, 4/4, with the emitted runtime header regenerated to **74,062 B**; 
 `bootstrap/ladder.ps1` 7/7; `bootstrap/gui.ps1` 21/21; `bootstrap/karatn.ps1` **190/190**.
 
-`tools/karat` is **16,215 lines, 11 files** (`cgen.rs` 6,169, `interp.rs` 1,932, `native.rs` 3,347).
+`tools/karat` is **16,243 lines, 11 files** (`cgen.rs` 6,197, `interp.rs` 1,932, `native.rs` 3,347).
 The two compiled compilers decline the pair by name and the gate prints their words. `karatc` stops
 at `line 80: cannot type this let` — zero-based, so line 81 of the file, the second join. `karatn`
 stops earlier, at `cannot parse near byte 24040 (check 21)`, because a path as a call argument is a
@@ -2316,3 +2316,25 @@ What rung E still lacks is the library half: a scheduler, a channel, thread-loca
 two threads can name — so a thread's communication is still its return value, and the direct backend
 refuses `thread_start` by name (it starts `par_run`'s threads itself and has `CreateThread` in its
 import table, so this is a lowering not yet written). Rung F is untouched by this version.
+
+## Baseline, re-measured 2026-12-26, after the layer count moved into the runtime
+
+v1.06 is the version that made `12 § 8.83`'s nesting rule one the compiled programs keep too:
+`krt_in_worker` is thread-local in the emitted runtime, `krt_par_body` sets it for the length of its
+loop and restores it, and a `krt_par_run` that finds it set runs the whole range as one job on the
+caller's thread. Measured outside the tree (`%TEMP%\kt-layer`, `%TEMP%\kt-serial`, `%TEMP%\kt-nest`):
+24 chunks that each ask for 12 print `sum 1439999928` in **182 ms** against a serial twin's **616 ms**,
+and `Get-Process` samples **19 threads** where the twin shows 7 — 7 + the outer layer's 12, and none of
+the 144 a pool that spawned pools would have added. Both engines print `nested 99999 199999` / `flat
+99999 199999` for two program threads that each call `par_run`.
+
+Gates, all on the final tree: `karat check examples vendor` **21 crates / 21 files / 0 warnings**;
+`bootstrap/subset.ps1` **10/10 karatc + 3/3 karat build + 6 refused by name** (the `parallel`
+assertion still green — 40 ms against 152 ms, 3.8x); `tests/agree.ps1` **23 checks / 0 failures**;
+`tests/proofs.ps1` **15 crates / 127 comparisons / 0**; `bootstrap/gui.ps1` **21/21**;
+`bootstrap/ladder.ps1` **7/7**; `tests/native.ps1` **26/26, 328,704 B**; `tests/run.ps1` **6/6**;
+`bootstrap/selfhost.ps1` fixpoint **158,912 B** (FNV-1a `1DC04031E6BEE7B9`), 4/4, with
+`bootstrap/karatc/krt_runtime.h` regenerated to **75,431 B**. `tools/karat` is **16,243 lines, 11
+files** (`cgen.rs` 6,197, `interp.rs` 1,932, `native.rs` 3,347). The `diff`, `shape`, `census`,
+`karatn` and `agree` gates do not read the runtime text and were not re-run for this version; their
+last numbers stand from v1.05.
