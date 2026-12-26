@@ -114,6 +114,10 @@ $built = @(
     # `tls_new`/`tls_set`/`tls_get` are measured in the `c` backend — the binary's `agree` line has
     # to be the evaluator's, which is the only way to say the storage really is per thread.
     @{ name = 'tls'; args = @() }
+    # v1.09 adds the sixth: `shared-heap` pushes 1,000 numbers into one block from two threads and
+    # reads the length and the sum back through the handle, so `heap_new`/`heap_push`/`heap_len`/
+    # `heap_at` are measured in the `c` backend — the block only counts both if the lock is real.
+    @{ name = 'shared-heap'; args = @() }
 )
 
 
@@ -130,6 +134,7 @@ $refused = @(
     @{ name = 'threads' }
     @{ name = 'channels' }
     @{ name = 'tls' }
+    @{ name = 'shared-heap' }
 )
 
 

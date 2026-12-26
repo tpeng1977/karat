@@ -79,7 +79,7 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,554 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (2,113 lines, 81,153 B)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (2,209 lines, 84,575 B)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
@@ -97,12 +97,12 @@ bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtur
                        to a path it opens (and the compiler built from that image writing it again),
                        every image a PE32+ that runs and prints what was written down, bad source
                        refused twice
-bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 87 files / 174,488 tokens, 0 mismatches
-bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 87 files / 1,209 items, 0 mismatches
-bootstrap/census.ps1   the statement diff: 790 functions / 16,610 statements over 87 files, 0 mismatches
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 88 files / 174,866 tokens, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 88 files / 1,212 items, 0 mismatches
+bootstrap/census.ps1   the statement diff: 793 functions / 16,643 statements over 88 files, 0 mismatches
 bootstrap/subset.ps1   what the Karat-written compilers accept, and what they refuse in their own
                        words: karatc on its own source and nine example crates (10/10 identical to
-                       `karat run`), five more through the `c` backend (5/5), and eight refused with
+                       `karat run`), six more through the `c` backend (6/6), and nine refused with
                        the compiler's first line quoted verbatim
 bootstrap/gui.ps1      the fourteenth gate: a compiled binary that draws — gui-demo's PNGs and
                        raytracer's PPM byte-identical between `karat build` and `karat run`
@@ -121,7 +121,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (6,362 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (6,478 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -2424,3 +2424,29 @@ overlap):
 
 `tools/karat` is 16,533 lines in 11 files (`cgen.rs` 6,362, `interp.rs` 2,057). Examples are 18
 crates, 14 of which also build and run natively; `examples/tls` is the 18th and the new one.
+
+## Baseline, re-measured 2026-12-26, after the shared heap landed in both engines
+
+Fourteen gates, one binary, in chain order (all green; `shape` re-run alone after the chain, since
+`shape` and `census` build the same `bootstrap/lexer` binary and collide when they overlap):
+
+- `karat check examples vendor --deny-warnings` — 24 crates, 24 files, 0 errors, 0 warnings.
+- `tests/agree.ps1` — 26 checks, 0 failures: 11 crates inside `karatc`'s subset, 11 refused with a
+  named sentence, 0 known defects reproduced.
+- `bootstrap/subset.ps1` — 10/10 through `karatc`, 6/6 through `karat build`, 9 refused by name
+  (`shared-heap` the new one).
+- `bootstrap/selfhost.ps1` — `stage1.c` 158,912 B, FNV-1a `1DC04031E6BEE7B9`, `stage2.c` byte for
+  byte, 4/4 test programs, header 84,575 B / 2,209 lines.
+- `bootstrap/karatn.ps1` — 190/190.
+- `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
+- `tests/native.ps1` — 26/26 fixtures, 328,704 B of image.
+- `tests/proofs.ps1` — 18 crates, 130 comparisons, 0 failures.
+- `bootstrap/diff.ps1` — 88 files, 174,866 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 88 files, 1,212 items, 1 declaration form outside the census, 0
+  mismatches.
+- `bootstrap/census.ps1` — 88 files, 793 functions, 16,643 statements, 0 mismatches.
+- `bootstrap/gui.ps1` — 21/21.
+- `bootstrap/ladder.ps1` — 7/7.
+
+`tools/karat` is 16,734 lines in 11 files (`cgen.rs` 6,478, `interp.rs` 2,142). Examples are 19
+crates, 15 of which also build and run natively; `examples/shared-heap` is the 19th and the new one.

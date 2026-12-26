@@ -3437,7 +3437,26 @@ impl Cg {
                 if args.len() != 1 { return err("`tls_get` takes (slot)"); }
                 format!("krt_tls_get({})", a0)
             }
-            "gpu_device" => "krt_gpu_device()".to_string(),
+            // ---- a heap two threads can name (`docs/12 § 8.86`) --------------------------
+            // One growable block per handle, one lock per block: two threads pushing at the same
+            // moment both land, and the length is what the block holds rather than what one thread
+            // thinks it holds. Four builtins, no `heap_free` — the answer `§ 8.84` gave a channel.
+            "heap_new" => {
+                if !args.is_empty() { return err("`heap_new` takes no arguments"); }
+                "krt_heap_new()".to_string()
+            }
+            "heap_push" => {
+                if args.len() != 2 { return err("`heap_push` takes (heap, value)"); }
+                format!("krt_heap_push({}, {})", a0, a1)
+            }
+            "heap_len" => {
+                if args.len() != 1 { return err("`heap_len` takes (heap)"); }
+                format!("krt_heap_len({})", a0)
+            }
+            "heap_at" => {
+                if args.len() != 2 { return err("`heap_at` takes (heap, index)"); }
+                format!("krt_heap_get({}, {})", a0, a1)
+            }            "gpu_device" => "krt_gpu_device()".to_string(),
             // ---- sockets (`docs/12 § 8.81`) ---------------------------------------------
             // The same six builtins the interpreter has, lowered to six C functions that call
             // winsock. A `bytes` buffer is the `[int64_t count][bytes]` the runtime already
@@ -3972,6 +3991,7 @@ impl Cg {
                         "thread_start" | "thread_join" => Ty::I64,
             "chan_new" | "chan_send" | "chan_recv" => Ty::I64,
             "tls_new" | "tls_set" | "tls_get" => Ty::I64,
+            "heap_new" | "heap_push" | "heap_len" | "heap_at" => Ty::I64,
                         "args" => Ty::Arr(Box::new(Ty::Str)),
                         "zeros" => Ty::Arr(Box::new(Ty::I64)),
                         other => return err(format!("cannot infer the type of `{other}()`")),
@@ -4678,6 +4698,102 @@ static int64_t krt_tls_get(int64_t h) {
     if (h < 1 || h > krt_tls_slots) krt_fatal("unknown thread-local slot");
     if (h > krt_tls_cap) return 0;
     return krt_tls_vals[h - 1];
+}
+/* ---- a heap two threads can name: one block, one lock, one length (`12 § 8.86`) ----
+   `heap_new` answers a handle that is never reused, `heap_push` appends one i64 and answers the
+   new length, `heap_len` answers what the block holds and `heap_at` reads one element. The block
+   doubles from 8 under a lock the handle owns, so two threads pushing at the same moment both
+   land and the length counts both — a capacity a program cannot exceed is exactly what rule 10
+   forbids. There is no `heap_free`, for the reason `§ 8.84` gave a channel: a block no program can
+   see is a block the process reclaims when it ends. The handle table is guarded by a spin word
+   rather than a lock, because the table is touched only while a heap is being created. */
+typedef struct { krt_lock lock; int64_t* buf; int64_t len; int64_t cap; } krt_heap;
+
+static krt_heap** krt_heaps;
+static int64_t krt_heap_cap;
+static int64_t krt_heap_n;
+static volatile int64_t krt_heap_guard;
+
+static void krt_heap_guard_take(void) {
+#ifdef _WIN32
+    while (InterlockedCompareExchange64((volatile LONG64*)&krt_heap_guard, 1, 0) != 0) { }
+#else
+    while (__sync_lock_test_and_set(&krt_heap_guard, 1)) { }
+#endif
+}
+
+static void krt_heap_guard_drop(void) {
+#ifdef _WIN32
+    InterlockedExchange64((volatile LONG64*)&krt_heap_guard, 0);
+#else
+    __sync_lock_release(&krt_heap_guard);
+#endif
+}
+
+static krt_heap* krt_heap_of(int64_t h) {
+    if (h < 1 || h > krt_heap_n) krt_fatal("unknown heap handle");
+    return krt_heaps[h - 1];
+}
+
+static int64_t krt_heap_new(void) {
+    krt_heap_guard_take();
+    if (krt_heap_n == krt_heap_cap) {
+        int64_t cap = krt_heap_cap ? krt_heap_cap : 8;
+        while (cap <= krt_heap_n) cap *= 2;
+        krt_heap** t = (krt_heap**)krt_alloc((size_t)cap * (int64_t)sizeof(krt_heap*));
+        for (int64_t i = 0; i < cap; i++) t[i] = NULL;
+        for (int64_t i = 0; i < krt_heap_n; i++) t[i] = krt_heaps[i];
+        if (krt_heaps) free(krt_heaps);
+        krt_heaps = t; krt_heap_cap = cap;
+    }
+    krt_heap* b = (krt_heap*)krt_alloc((int64_t)sizeof(krt_heap));
+    b->len = 0; b->cap = 8;
+    b->buf = (int64_t*)krt_alloc((size_t)8 * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < 8; i++) b->buf[i] = 0;
+    krt_lock_init(&b->lock);
+    krt_heaps[krt_heap_n] = b;
+    krt_heap_n += 1;
+    int64_t h = krt_heap_n;
+    krt_heap_guard_drop();
+    return h;
+}
+
+static int64_t krt_heap_push(int64_t h, int64_t v) {
+    krt_heap* b = krt_heap_of(h);
+    krt_lock_enter(&b->lock);
+    if (b->len == b->cap) {
+        int64_t cap = b->cap * 2;
+        int64_t* t = (int64_t*)krt_alloc((size_t)cap * (int64_t)sizeof(int64_t));
+        for (int64_t i = 0; i < cap; i++) t[i] = 0;
+        for (int64_t i = 0; i < b->len; i++) t[i] = b->buf[i];
+        free(b->buf);
+        b->buf = t; b->cap = cap;
+    }
+    b->buf[b->len] = v;
+    b->len += 1;
+    int64_t n = b->len;
+    krt_lock_leave(&b->lock);
+    return n;
+}
+
+static int64_t krt_heap_len(int64_t h) {
+    krt_heap* b = krt_heap_of(h);
+    krt_lock_enter(&b->lock);
+    int64_t n = b->len;
+    krt_lock_leave(&b->lock);
+    return n;
+}
+
+static int64_t krt_heap_get(int64_t h, int64_t i) {
+    krt_heap* b = krt_heap_of(h);
+    krt_lock_enter(&b->lock);
+    if (i < 0 || i >= b->len) {
+        krt_lock_leave(&b->lock);
+        krt_fatal("heap index out of range");
+    }
+    int64_t v = b->buf[i];
+    krt_lock_leave(&b->lock);
+    return v;
 }
 /* ---- the OpenCL device, when there is one ----
    Loaded at run time, so an executable built here still starts on a machine with no driver.

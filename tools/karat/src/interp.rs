@@ -285,6 +285,10 @@ struct Chan {
     q: Mutex<VecDeque<i64>>,
     cv: Condvar,
 }
+/// One shared heap (`docs/12 § 8.86`): a growable block two threads may both push into. It lives
+/// behind an `Arc<Mutex<…>>` for the reason a channel does — a worker is a fresh `Interp`, so
+/// anything two evaluators must share has to be cloned into the worker.
+type HeapRef = Arc<Mutex<Vec<i64>>>;
 
 thread_local! {
     /// One `Vec<i64>` per OS thread: the values of the thread-local slots this thread has written
@@ -317,6 +321,9 @@ pub struct Interp {
     chans: Arc<Mutex<Vec<Arc<Chan>>>>,
     /// How many thread-local slots exist: process-wide, shared with every thread.
     tls_slots: Arc<AtomicUsize>,
+    /// Shared heaps this program named, by handle, shared with every thread it starts
+    /// (`docs/12 § 8.86`). The handle is an index and no index is ever reused.
+    heaps: Arc<Mutex<Vec<HeapRef>>>,
 }
 
 
@@ -338,6 +345,7 @@ impl Interp {
             threads: Vec::new(),
             chans: Arc::new(Mutex::new(Vec::new())),
             tls_slots: Arc::new(AtomicUsize::new(0)),
+            heaps: Arc::new(Mutex::new(Vec::new())),
         };
 
         for f in &prog.fns {
@@ -387,6 +395,19 @@ impl Interp {
         };
         self.call_decl(&main, Vec::new(), None).map_err(|c| self.describe(c))?;
         Ok(())
+    }
+
+    /// The shared heap a handle names (`docs/12 § 8.86`). A handle is an index that is never
+    /// reused, so an unknown one is a diagnostic rather than a fresh block.
+    fn heap_of(&self, h: i64) -> R<HeapRef> {
+        let t = match self.heaps.lock() {
+            Ok(g) => g,
+            Err(_) => return err("a heap lock was poisoned"),
+        };
+        if h < 1 || h as usize > t.len() {
+            return err(format!("unknown heap handle {h}"));
+        }
+        Ok(t[h as usize - 1].clone())
     }
 
     fn describe(&self, c: Ctl) -> String {
@@ -492,11 +513,13 @@ impl Interp {
                     let name = name.clone();
                     let chans = self.chans.clone();
                     let tls_slots = self.tls_slots.clone();
+                    let heaps = self.heaps.clone();
                     handles.push(std::thread::spawn(move || -> Result<i64, String> {
                         IN_WORKER.with(|b| b.set(true));
                         let mut it = Interp::new(prog, opts);
                         it.chans = chans;
                         it.tls_slots = tls_slots;
+                        it.heaps = heaps;
                         if let Err(c) = it.prelude() {
                             return Err(it.describe(c));
                         }
@@ -574,6 +597,7 @@ impl Interp {
         let opts = self.ui_opts.clone();
         let chans = self.chans.clone();
         let tls_slots = self.tls_slots.clone();
+        let heaps = self.heaps.clone();
         let body = std::thread::spawn(move || -> Result<i64, String> {
             // A thread the program started is not a `par_run` chunk: it may ask for the cores
             // itself, which is exactly what clearing this flag says.
@@ -581,6 +605,7 @@ impl Interp {
             let mut it = Interp::new(prog, opts);
             it.chans = chans;
             it.tls_slots = tls_slots;
+            it.heaps = heaps;
             if let Err(c) = it.prelude() {
                 return Err(it.describe(c));
             }
@@ -957,7 +982,67 @@ impl Interp {
                 Ok(Value::Int(
                     TLS_VALS.with(|c| c.borrow().get(h as usize - 1).copied().unwrap_or(0)),
                 ))
-            }            "cores" => Ok(Value::Int(
+            }
+            // ---- a heap two threads can name (`docs/12 § 8.86`) -------------------------
+            // One growable `Vec<i64>` behind an `Arc<Mutex<…>>` per handle. Both engines share the
+            // block, so the length a thread reads is what the block holds rather than what the
+            // thread put there — the difference `heap_len` after two pushes measured.
+            "heap_new" => {
+                if !args.is_empty() {
+                    return err("`heap_new` takes no arguments");
+                }
+                let mut t = match self.heaps.lock() {
+                    Ok(g) => g,
+                    Err(_) => return err("a heap lock was poisoned"),
+                };
+                t.push(Arc::new(Mutex::new(Vec::new())));
+                Ok(Value::Int(t.len() as i64))
+            }
+            "heap_push" => {
+                if args.len() != 2 {
+                    return err("`heap_push` takes (heap, value)");
+                }
+                let h = a0.as_int()?;
+                let v = args[1].as_int()?;
+                let b = self.heap_of(h)?;
+                let mut g = match b.lock() {
+                    Ok(g) => g,
+                    Err(_) => return err("a heap lock was poisoned"),
+                };
+                g.push(v);
+                Ok(Value::Int(g.len() as i64))
+            }
+            "heap_len" => {
+                if args.len() != 1 {
+                    return err("`heap_len` takes (heap)");
+                }
+                let b = self.heap_of(a0.as_int()?)?;
+                let n = match b.lock() {
+                    Ok(g) => g.len() as i64,
+                    Err(_) => return err("a heap lock was poisoned"),
+                };
+                Ok(Value::Int(n))
+            }
+            "heap_at" => {
+                if args.len() != 2 {
+                    return err("`heap_at` takes (heap, index)");
+                }
+                let b = self.heap_of(a0.as_int()?)?;
+                let i = args[1].as_int()?;
+                let n = match b.lock() {
+                    Ok(g) => g.len() as i64,
+                    Err(_) => return err("a heap lock was poisoned"),
+                };
+                if i < 0 || i >= n {
+                    return err(format!("heap index {i} is outside a block of {n}"));
+                }
+                let v = match b.lock() {
+                    Ok(g) => g[i as usize],
+                    Err(_) => return err("a heap lock was poisoned"),
+                };
+                Ok(Value::Int(v))
+            }
+            "cores" => Ok(Value::Int(
                 std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1),
             )),
             "gpu_device" => Ok(Value::Str(Rc::new("none (interpreter)".to_string()))),

@@ -1,0 +1,97 @@
+//! shared-heap: one block, two threads, one length (`12 § 8.86`).
+//!
+//! Thread-local storage (`12 § 8.85`) is the shape where the name is shared and the value is not.
+//! A heap handle is the other one: `heap_new()` answers a number that names one growable block,
+//! `heap_push(h, v)` appends to that block under the block's own lock, `heap_len(h)` answers what
+//! the block holds and `heap_at(h, i)` reads one element. Two threads pushing into the same handle
+//! both land, and the length counts both — which is the property a per-thread `[i64]` cannot have.
+//!
+//!   karat run   examples/shared-heap
+//!   karat build examples/shared-heap --run
+//!
+//! Nothing here depends on the clock or on the order the two threads finish in: every number
+//! printed is a sum or a count, so both engines print the same bytes and a run prints them twice.
+
+/// Push 500 numbers into the heap handle `main` made. The handle is the literal 1 because
+/// `thread_start` carries one `i64` and this function spends it on the base value; the demo prints
+/// the handle that `heap_new()` answered, so 1 is a measured fact rather than a guess.
+fn feed(a: i64) -> i64
+    req { 0 <= a }
+    ens { 0 < result }
+{
+    let i = 0;
+    let n = 0;
+    while i < 500
+        invariant { 0 <= i }
+        invariant { i <= 500 }
+        decreases { 500 - i }
+    {
+        n = heap_push(1, a + i);
+        i = i + 1;
+    }
+    n
+}
+
+/// The sum of everything the block holds, read through the handle — not through a copy.
+fn total(h: i64) -> i64
+    req { 1 <= h }
+    ens { 0 <= result }
+{
+    let i = 0;
+    let s = 0;
+    let n = heap_len(h);
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        invariant { 0 <= s }
+        decreases { n - i }
+    {
+        s = s + heap_at(h, i);
+        i = i + 1;
+    }
+    s
+}
+
+fn main() {
+    let h = heap_new();
+
+    let t1 = thread_start(feed, 0);
+    let t2 = thread_start(feed, 1000);
+    let a = thread_join(t1);
+    let b = thread_join(t2);
+
+    let n = heap_len(h);
+    let s = total(h);
+    let want = 749500;
+
+    println!("  karat shared heap · one block, two threads, one length (`12 § 8.86`)");
+    println!("  handle {} len {} both pushes landed {}", h, n, 0 < a && a <= 1000 && 0 < b && b <= 1000);
+    println!("  sum {} want {} agree {}", s, want, s == want && n == 1000);
+
+    // The first element belongs to whichever thread pushed first — the block is shared, so its
+    // order is not this program's to promise. Both possible values are checked, so the line is
+    // the same bytes on both engines while the fact it states is still true.
+    // Which thread pushed first is not this program's promise, so the value is not printed — only
+    // that it is one of the two the two threads were given.
+    let first = heap_at(h, 0);
+    println!(
+        "  first is one of 0 and 1000 agree {}",
+        first == 0 || first == 1000
+    );
+
+    // A second handle is a second block: pushing into it does not move the first one's length.
+    let h2 = heap_new();
+    let before = heap_len(h);
+    heap_push(h2, 5);
+    heap_push(h2, 6);
+    let after = heap_len(h);
+    println!(
+        "  second handle {} len {} first len {} {} agree {}",
+        h2,
+        heap_len(h2),
+        after,
+        before,
+        before == after && heap_len(h2) == 2
+    );
+    println!();
+}

@@ -3584,3 +3584,37 @@ had measured and a gate that had been silently unable to finish.
   was 87 files / 1,209 items / 0. The gate chain is serial for a reason the chain itself cannot
   enforce: gates that share a build directory must not overlap with an orphan from the previous gate.
   `noted`.
+
+## Pass 133 — v1.09, a block two threads own
+
+- **R133-01 — a `[i64]` cannot be the shared thing, and the demo says why.** An array belongs to the
+  frame that made it, so a second thread's array is a different array; only a handle can name one
+  block from two threads. The tempting shortcut was to reuse the arena and call two threads pushing
+  into "the heap" — that would have been two blocks with one name, which is the failure the demo's
+  sum is designed to catch (124750 + 624750 = 749500 is unreachable by two separate blocks). `kept`.
+- **R133-02 — one lock per block, because a global lock is a serialiser with extra steps.** A single
+  heap lock would have been simpler to write and would have made every push anywhere wait on every
+  other push. Per-block lock, and a spin for the handle table only — the table is touched when a
+  block is created and never again. Growth copies under the block's own lock, so two threads that
+  both need a bigger buffer cannot both win, and no thread that is only reading pays for it. `kept`.
+- **R133-03 — a hash-style demo would have failed the parity claim.** The first cut printed the
+  return value of each thread's last `heap_push`, which is the length at that moment: 500 and 1000
+  when the threads run one after the other and 747 and 1000 when they interleave. Both are correct
+  and only one is byte-identical, so the line now prints a bound (`both pushes landed true`) and the
+  first element as a set (`one of 0 and 1000`). A demo that measures a shared block must not print
+  what the schedule decides. `kept`.
+- **R133-04 — the two engines disagreed on a bad index, and that is not a value to document away.**
+  The C runtime called `krt_fatal("heap index out of range")` while the evaluator answered `0` — a
+  zero that a later `sum` would happily hide. The evaluator now refuses with `heap index {i} is
+  outside a block of {n}`, and the rule is the one `v1.07` set: a diagnostic in one engine is a
+  diagnostic in the other, or the gate is measuring two features. The gate chain was stopped five
+  minutes in and restarted rather than carrying a documented asymmetry into a tagged version —
+  cheaper now than in a version's text. `kept`.
+- **R133-05 — `shape` collided with `census` again, and the fix is procedural.** Both build
+  `bootstrap/lexer` from the same path; back to back, `ld.exe` answered `Permission denied` on
+  `lexer.exe`. Re-running `shape` alone gave 88 files / 1,212 items / 0. The chain runs gates
+  serially, and a second run of a gate that shares a build directory has to be serial too. `noted`.
+- **R133-06 — the header is not part of this version's numbers twice.** `interp.rs` changed after
+  the header was regenerated (the out-of-range fix) and the header did not change at all, because
+  the header is `cgen.rs`'s text and only `cgen.rs` moved the first time. Checking with `Get-FileHash`
+  before re-running `selfhost` is cheaper than discovering it in `selfhost §1`. `kept`.

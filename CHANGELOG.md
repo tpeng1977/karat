@@ -1,3 +1,56 @@
+## v1.09 — a heap two threads can name: one block, one lock, one length
+
+Rung E had three pieces of thread furniture and `v1.07`/`v1.08` landed two of them: a queue two
+threads share, and a name they share while the value stays private. The third is a block both
+threads *own* — a growable array the thread that made it and the threads it starts all name by one
+number. Four builtins: `heap_new()` names a block, `heap_push(h, v)` appends one `i64` and answers
+the block's new length, `heap_len(h)` answers what the block holds, `heap_at(h, i)` reads one
+element.
+
+The reason a handle is needed at all is that a `[i64]` cannot do this job: an array belongs to the
+frame that made it, so the second thread's array is a different array. A handle is a number, so it
+survives the thread that took it, it can be handed to `thread_start` (which carries one `i64`), and
+every thread that resolves it reaches the same block. That is measurable rather than structural —
+the demo's sum is the sum of both threads' pushes, which no pair of per-thread arrays produces.
+
+One lock per block, not one lock per program: a global heap lock would make every push anywhere
+wait for every other push, which is a lock that turns a parallel program into a serial one. Each
+`krt_heap` carries its own `krt_lock` (`v1.07`'s typedefs) taken only for the length check, the
+append and the growth decision, and the buffer doubles from 8 under that lock — `krt_alloc`, copy,
+`free`, inside the lock, so two threads that both need a bigger block cannot both win. Only the
+*handle table* is guarded by something else: a one-word spin
+(`InterlockedCompareExchange64` / `__sync_lock_test_and_set`), because the table is touched only
+while a block is being created.
+
+There is no `heap_free`, the answer `v1.07` gave a channel: a handle is never reused, so freeing it
+would either recycle a number or leave a handle naming a block that no longer exists.
+
+The evaluator is the same block, not a copy of it: `heaps: Arc<Mutex<Vec<HeapRef>>>` with
+`HeapRef = Arc<Mutex<Vec<i64>>>`, cloned into both worker shapes beside the channel table, so
+`heap_push` from a program thread really does append to the `Vec` that `main` reads.
+
+Measured (`examples/shared-heap`, new): two threads push 500 numbers each into handle 1, the length
+is 1000 and the sum read back through `heap_at` is 749500 — both threads' work in one block, through
+seven growth steps (8 → 1024) at once. The first element is one of the two bases and the line checks
+the set rather than the value, because which order the pushes landed in is not the program's to
+promise. A second handle is a second block, and pushing into it leaves the first block's length
+alone. Both engines print the same five lines, `karat run examples/shared-heap` and a binary of
+**263 KB** out of the same C; `karat check` counts 3 functions, 6 goals, no warnings.
+
+Gates, all fourteen green on the final binary (`shape` re-run alone after the chain, because it and
+`census` build the same `bootstrap/lexer` binary and collide): `check` 24 crates / 24 files /
+0 warnings; `agree` **26 checks / 0** (11 crate(s) inside `karatc`'s subset, 11 refused —
+`shared-heap` is the new one); `subset` **10/10 + 6/6 + 9 refused**; `proofs` **18 crates / 130
+comparisons / 0**; `gui` **21/21**; `ladder` **7/7**; `native` **26/26, 328,704 B**; `run` **6/6**;
+`diff` **88 files / 174,866 tokens / 0**; `shape` **88 files / 1,212 items / 0**; `census` **88
+files / 793 functions / 16,643 statements / 0**; `karatn` **190/190**; `selfhost` fixpoint
+**158,912 B** (`1DC04031E6BEE7B9`), 4/4, with `bootstrap/karatc/krt_runtime.h` regenerated to
+**84,575 B / 2,209 lines**. `tools/karat` is **16,734 lines, 11 files** (`cgen.rs` 6,478,
+`interp.rs` 2,142).
+
+`karatc` and `karatn` refuse the four builtins by name like they refuse the three channel ones and
+the three thread-local ones, and the direct backend lowers none of them yet. What rung E still
+lacks is the scheduler — a queue of jobs a program hands to threads it does not start itself.
 ## v1.08 — thread-local storage: one slot number, one value per thread
 
 `v1.07` gave two threads a queue to share; the other half of a runtime's thread furniture is a

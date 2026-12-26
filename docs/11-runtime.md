@@ -200,6 +200,14 @@ gets for free because the fresh evaluator runs on the thread that owns it. The c
 keeps the same shape with `KRT_THREAD_LOCAL` (`__thread`, or `__declspec(thread)` for MSVC), and
 `examples/tls` prints the same bytes from both engines — three threads, one slot, three values.
 
+A shared heap (`12 § 8.86`) is the first thing in this runtime that is shared *and* mutable in both
+engines: `heaps: Arc<Mutex<Vec<HeapRef>>>` with one `Arc<Mutex<Vec<i64>>>` per handle, cloned into
+both worker shapes. The compiled runtime keeps a `krt_heap` per handle with its own `krt_lock` and a
+buffer that doubles from 8 under that lock, and guards only the handle table with a spin word
+(`InterlockedCompareExchange64`) because the table is touched only when a block is created. Growth
+copies under the lock, so two threads that both need a bigger block cannot both win — the demo's
+1,000 pushes from two threads land in one block and the sum is read back through the handle.
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs

@@ -224,3 +224,12 @@ work, which is the measured claim in `examples/tls`: `main` writes 100, two thre
 `tls_new` is the one call here that is safe from any thread (an interlocked increment); the storage
 behind a slot is a per-thread vector that doubles from 16, in both engines.
 
+A heap handle is the shape where both the name and the block are shared: `heap_new()` names a
+growable block, `heap_push(h, v)` appends one `i64` and answers the new length, `heap_len(h)` and
+`heap_at(h, i)` read it back (`12 § 8.86`). A `[i64]` cannot do this — it belongs to the frame that
+made it, so two threads hold two arrays; a handle is a number, so both threads reach one block.
+`examples/shared-heap` measures it: two threads push 500 numbers each into handle 1, the length is
+1000 and the sum read back through `heap_at` is 749500, which is the sum of both threads' work.
+Each block carries its own lock and doubles from 8, so neither the number of blocks nor the number
+of elements is a capacity a program can run out of.
+

@@ -5014,6 +5014,78 @@ bytes, and `karat check` counts 2 goals and no warnings.
 **What it is not.** No destructor, no per-slot type, no borrowing across threads, and no "the next
 thread starts from my value": a slot is a number plus a per-thread cell, and a program that wants a
 copy handed to a new thread uses a channel (`§ 8.84`) at the point it starts that thread.
+### 8.86 A heap two threads can name: one block, one lock, one length
+
+`§ 8.84` shares a queue and `§ 8.85` shares a name whose values are private. The third thing two
+threads need is a block they both *own*: a growable array that the thread which made it and the
+threads it starts all name by the same number, and where what one thread appended is what the other
+reads.
+
+| call | meaning |
+|---|---|
+| `heap_new() -> i64` | names a block; answers a handle, `>= 1` |
+| `heap_push(h, v) -> i64` | appends `v`; answers the block's new length |
+| `heap_len(h) -> i64` | answers the block's length |
+| `heap_at(h, i) -> i64` | answers element `i`, `0 <= i < len` |
+
+**Why a handle rather than an array.** A `[i64]` in this language belongs to the frame that made
+it: two threads cannot hold the same one, because the second thread's copy is a different array.
+A heap handle is a number — it survives the thread that took it, it can be handed to
+`thread_start` (which carries one `i64`), and every thread that resolves it reaches the same block.
+That is what "a heap two threads can name" means, and it is measurable rather than structural: the
+demo's sum is the sum of both threads' pushes, which no pair of per-thread arrays can produce.
+
+**One lock per block, not one lock per program.** A single global heap lock would make every push
+anywhere in the program wait for every other push — a lock that serialises threads is a lock that
+turns a parallel program into a serial one with a bigger stack. Each block carries its own
+`krt_lock` (`§ 8.84`'s typedefs: `CRITICAL_SECTION` on Windows, `pthread_mutex_t` elsewhere), taken
+only for the length check, the append and the growth decision. The *handle table* is different: it
+is touched only while a block is being created, so it is guarded by a one-word spin
+(`InterlockedCompareExchange64` / `__sync_lock_test_and_set`) rather than by a lock, and a program
+that never creates a second block never touches it again.
+
+**The block doubles from 8 under its lock.** Growth is `krt_alloc`, copy, `free` of the old buffer —
+inside the lock, so two threads that both decide to grow cannot both win. A capacity a program
+cannot exceed is what rule 10 forbids, so the block has no ceiling; the demo writes 1,000 elements
+through 7 growth steps (8 → 1024) from two threads at once and every element survives, which is the
+measurement the copy loop exists for.
+
+**There is no `heap_free`.** The answer `§ 8.84` gave a channel, and for the same reason: a handle
+is never reused, so a free would either recycle a number — the one thing this runtime promises not
+to do — or leave a handle that names a block which no longer exists. A block no program can see is
+a block the process reclaims when it ends.
+
+**The evaluator: one `Arc<Mutex<Vec<i64>>>` per handle.** `heaps: Arc<Mutex<Vec<HeapRef>>>` with
+`HeapRef = Arc<Mutex<Vec<i64>>>`, cloned into both worker shapes (`thread_start` and `par_run`)
+beside the channel table, because a worker is a fresh `Interp`. The block is genuinely shared in the
+evaluator too — `heap_push` from a program thread really does append to the same `Vec` `main` reads,
+which is why the evaluator's sum is the same 749500 the compiled binary prints.
+
+**Failure.** An unknown handle and an index outside the block are diagnostics in both engines —
+`unknown heap handle` / `unknown heap handle {h}`, and `heap index out of range` / `heap index {i}
+is outside a block of {n}` — so a bad index stops the program rather than answering a `0` that a
+later sum would hide. Both engines say "no" and neither says "zero".
+
+**Measured, both engines, byte for byte.** `examples/shared-heap`:
+
+```
+  karat shared heap · one block, two threads, one length (`12 § 8.86`)
+  handle 1 len 1000 both pushes landed true
+  sum 749500 want 749500 agree true
+  first is one of 0 and 1000 agree true
+  second handle 2 len 2 first len 1000 1000 agree true
+```
+
+Two threads push 500 numbers each into handle 1; the length is 1000, the sum read back through
+`heap_at` is 749500 (the 0..499 and 1000..1499 sums), and the first element is one of the two bases
+— which one is not the program's to promise, so the line checks the set rather than the value. The
+last line is the other half of "one block": a second handle is a second block, and pushing into it
+leaves the first block's length alone. Both engines print these five lines; `karat check` counts 3
+functions, 6 goals, no warnings.
+
+**What it is not.** No pop, no insert, no free, no element type but `i64`, and no iteration callback
+— a program walks `heap_at` under its own loop and its own measures. A block is a length, a buffer
+and a lock; anything a container library would add on top is a library's job, not the runtime's.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
