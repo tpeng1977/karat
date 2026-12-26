@@ -1,0 +1,84 @@
+//! threads: the language's own thread, as a value the program holds (`12 § 8.83`).
+//!
+//! `thread_start(work, arg)` answers a handle and `thread_join(h)` answers the number `work(arg)`
+//! returned. This crate starts four of them, joins them in *reverse* order — the handles are
+//! independent, and a join order that differs from the start order is the cheapest proof of that —
+//! and then computes the same four numbers on its own thread. The two sums must be one number,
+//! `agree` prints that, and a second join of a handle that was already joined prints its first
+//! answer again rather than "no such thread".
+//!
+//!   karat run   examples/threads
+//!   karat build examples/threads --run
+//!
+//! Nothing here depends on the clock, so the two engines agree on every byte of the output.
+
+/// `sum of i % 5 for i in [0, a)`, one argument, one answer — the shape a thread carries.
+fn work(a: i64) -> i64
+    req { 0 <= a }
+    ens { 0 <= result }
+{
+    let mut i = 0;
+    let mut s = 0;
+    while i < a
+        invariant { 0 <= i }
+        invariant { i <= a }
+        decreases { a - i }
+    {
+        s += i % 5;
+        i += 1;
+    }
+    s
+}
+
+fn main() {
+    let n = 4;
+    println!("  karat threads · {} handles, joined in reverse, one number each (`12 § 8.83`)", n);
+
+    // Start: one handle per call, in order. `hs[k]` is a handle number, not a thread object.
+    let mut hs = zeros(n);
+    let mut k = 0;
+    while k < n
+        invariant { 0 <= k }
+        invariant { k <= n }
+        decreases { n - k }
+    {
+        hs[k] = thread_start(work, 100000 * (k + 1));
+        k += 1;
+    }
+    println!("  handles {} {} {} {}", hs[0], hs[1], hs[2], hs[3]);
+
+    // Join in reverse: a handle is a number, so the order a program joins in is its own choice.
+    let mut j = n - 1;
+    let mut total = 0;
+    let mut sums = zeros(n);
+    while 0 <= j
+        invariant { -1 <= j }
+        invariant { j < n }
+        decreases { j + 1 }
+    {
+        sums[j] = thread_join(hs[j]);
+        total += sums[j];
+        j -= 1;
+    }
+    println!("  joined {} {} {} {}", hs[3], hs[2], hs[1], hs[0]);
+    println!("  sums {} {} {} {}", sums[0], sums[1], sums[2], sums[3]);
+
+    // The same four calls on this thread: a thread that changed the answer would show it here.
+    let mut seq = 0;
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        seq += work(100000 * (i + 1));
+        i += 1;
+    }
+    println!("  seq {}", seq);
+    println!("  agree {}", total == seq);
+
+    // A handle is never reused, so joining one twice answers the same number.
+    let again = thread_join(hs[0]);
+    println!("  again {} {}", again, sums[0]);
+    println!();
+}

@@ -65,6 +65,7 @@ examples/physics/      the figure-eight three-body orbit under RK4: energy drift
 examples/http-demo/    HTTP/1.1 parse + route + serialise over a corpus; no socket, on purpose — every engine compiles it
 examples/http-serve/   the same router behind a real listener: four requests over 127.0.0.1 and ::1, both engines identical
 examples/parallel/     the crate that reads its own two numbers: par_run over cores() chunks, seq vs par, one sum
+examples/threads/      four handles of the language's own threads joined in reverse: thread_start/thread_join, seq == par
 vendor/                the vendored slice the examples import — two libraries, three declarations
 vendor/math/           Vec3, Ray, Rng, clamp/lerp/gamma: real code, lowered by both engines
 vendor/cli/            arguments, padded rows, rules, scientific notation: real code, `run` only (`[str]`)
@@ -110,7 +111,7 @@ tests/native.ps1       the eighth gate: for every crate under tests/native, inte
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
-  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,841 lines)
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge, the crate's own threads (1,932 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
   src/native.rs        the direct backend: AST -> x86-64 -> PE32+, with a runtime made of
@@ -119,7 +120,7 @@ tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/cgen.rs          the `c` backend: AST -> readable C, with the C runtime inline; and the
                        interval + trip-count analysis that emits a plain operator when it can
                        prove the result fits in `i64`, and a plain load when it can prove
-                       `0 <= i < len`, keeping the check only when it cannot (5,786 lines)
+                       `0 <= i < len`, keeping the check only when it cannot (6,169 lines)
 tests/proofs.ps1       the fourth gate: rebuilds the emitted C with `-ftrapv`, fuzzes interpreter
                        against binary, asserts named arithmetic shapes, and asserts on the
                        *emitted C* that a proved index became a plain load — because a deleted
@@ -2231,8 +2232,10 @@ a contiguous run of chunks each, every worker a fresh `Interp` over the crate's 
 the program is immutable after `parse`, so sharing it is the only lock-free way to hand a thread a
 stack — and adds the partial sums after the join. Each worker installs the prelude it needs:
 `prelude()` is a step now, and a version that skipped it made `examples/compute` say `error:
-runtime: undefined name GRID_W`. The same ownership is why a worker may print nothing and may not
-leave a value in a global for the parent to read back — separate globals, separate output — and why
+runtime: undefined name GRID_W`. The same ownership is why a worker's globals are its own — a value
+one leaves there is not visible to the parent — while a worker **may** print, since every `println`
+locks stdout for its own line and the order across workers is the scheduler's (corrected in v1.05,
+where it was measured) — and why
 a `par_run` reached inside a worker runs the sequential loop (`thread_local! IN_WORKER`), the same
 path a single-core host takes: the program is correct everywhere and parallel where the host is.
 
@@ -2260,5 +2263,56 @@ got faster; every answer it gives is the one it gave before.
 What rung E still lacks is `thread::spawn`: the two `__th*` builtins take a function address and one
 pointer, not a closure, so the library cannot yet hand a program a thread that returns a value, and
 `par_run`'s worker is not a place to publish anything but a sum. Nested parallelism is sequential by
-decision. The image's own `par_run` is still the serial loop in `karatn`. Rung F is untouched by
-this version, as it was by the last four.
+decision. Rung F is untouched by this version, as it was by the last four. (This paragraph also said
+the image's own `par_run` was still the serial loop in `karatn`; that was wrong when it was written —
+the image has spawned since v1.00, `12 § 8.79` — and it is corrected in v1.05.)
+## Baseline, re-measured 2026-12-26, after a thread became a number
+
+v1.04 gave `par_run` every core and left rung E one thing short, which it named: `par_run` is an
+interface that takes chunks and answers a sum, so a program could borrow the machine's threads and
+could not *hold* one. This version adds the pair a program holds — `thread_start(work, arg) -> i64`
+and `thread_join(h) -> i64` — in `karat run` and in `karat build`, and it keeps the shape the
+language forces: `work` is a path and its argument is one `i64`, because there are no closures and a
+thread that carried a captured environment would be a scheduler inside the language.
+
+A handle is an index into a table of slots that doubles from 64 (rule 10: a capacity a program can
+exceed, never a limit written into one) and never reuses a number, so a second `thread_join(h)`
+prints the first answer instead of complaining — the slot is `Done(v)` after the first join. The
+runtime calls `CreateThread` or `pthread_create` and, when the OS refuses, runs `work(arg)` on the
+caller's own stack and marks the slot finished: a refused thread is the sequential execution of the
+same call, not a program that fails because a machine said no. Two differences are named in
+`12 § 8.83` rather than smoothed over: a failing thread ends the process in `c` (`krt_fatal`) and
+comes back as a `Result` from `thread_join` in the evaluator; and a global is per-thread in the
+evaluator and shared in `c`, so publishing through one is a trap in the first engine and a race in
+the second. One layer of nesting is the rule in both: a program's thread may call `par_run`, a
+`par_run` worker may not start another thread.
+
+`examples/threads` reads it: four handles of `work(100000 * (k + 1))` joined in reverse order, then
+the same four numbers on the calling thread — `handles 1 2 3 4`, `joined 4 3 2 1`, `sums 200000
+400000 600000 800000`, `seq 2000000`, `agree true`, `again 200000 200000` for a second join of one
+handle. `karat run` and the binary `karat build` writes (261 KB, 68,539 B of C) print the same 197
+bytes, and the crate carries `req`/`ens` and two invariants per loop (12 operations proved, 5 checks
+kept, 6 goals, no warnings).
+
+Gates after this version: `check examples vendor --deny-warnings` exit 0 over **21 crates / 21
+files**; `bootstrap/diff.ps1` **85 files / 173,818 tokens / 0**; `bootstrap/shape.ps1` **85 files /
+1,202 items / 1 skipped form / 0**; `bootstrap/census.ps1` **85 files / 783 functions / 16,546
+statements / 0**; `tests/agree.ps1` **23 checks / 0 failures** (11 crates inside `karatc`'s subset,
+8 refused); `bootstrap/subset.ps1` **10/10 by `karatc` + 3/3 by `karat build` + 6 refused**, with
+the v1.04 assertion reading the run it just made (`the evaluator ran par_run on 12 core(s): 36 ms
+against 169 ms on one core (4.7x), sum 2999997`); `tests/proofs.ps1` **15 crates / 127 comparisons /
+0**; `tests/native.ps1` **26/26 over 328,704 B**; `tests/run.ps1` 6/6; `bootstrap/selfhost.ps1`
+fixpoint **158,912 B**, 4/4, with the emitted runtime header regenerated to **74,062 B**; 
+`bootstrap/ladder.ps1` 7/7; `bootstrap/gui.ps1` 21/21; `bootstrap/karatn.ps1` **190/190**.
+
+`tools/karat` is **16,215 lines, 11 files** (`cgen.rs` 6,169, `interp.rs` 1,932, `native.rs` 3,347).
+The two compiled compilers decline the pair by name and the gate prints their words. `karatc` stops
+at `line 80: cannot type this let` — zero-based, so line 81 of the file, the second join. `karatn`
+stops earlier, at `cannot parse near byte 24040 (check 21)`, because a path as a call argument is a
+form its parser does not have. Four engines, two implementations, two named refusals — stated that
+way rather than as "every engine lowers it".
+
+What rung E still lacks is the library half: a scheduler, a channel, thread-local storage, and a heap
+two threads can name — so a thread's communication is still its return value, and the direct backend
+refuses `thread_start` by name (it starts `par_run`'s threads itself and has `CreateThread` in its
+import table, so this is a lowering not yet written). Rung F is untouched by this version.

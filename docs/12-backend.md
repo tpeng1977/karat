@@ -88,7 +88,7 @@ Methods the backend knows: `str` → `len to_string to_upper to_lower trim repea
 starts_with ends_with parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
 floor`; `bool` → `to_string`; arrays → `join len`. Builtins: `len abs min max sqrt sin cos tan
 atan2 floor ceil round pow now_ms sleep_ms read_file write_file byte_at substr args arg cores
-par_run gpu_run gpu_device zeros bytes set_byte write_bytes read_bytes exit`.
+par_run gpu_run gpu_device zeros bytes set_byte write_bytes read_bytes exit thread_start thread_join`.
 
 `read_file(path) -> str` reads a whole file and dies with a diagnostic if it cannot;
 `write_file(path, s) -> i64` puts `s` at `path` and answers the byte count, or `0` when the path
@@ -105,7 +105,7 @@ everything after it through), and `arg(i) -> str` is one of them without indexin
 path. `len(str)` counts **bytes**, in the interpreter and here, so an offset computed from `len`
 indexes the same byte in both runtimes.
 
-`par_run`, `gpu_run`, `cores` and `gpu_device` are § 9.
+`par_run`, `gpu_run`, `cores` and `gpu_device` are § 9; `thread_start` and `thread_join` — a thread a program holds — are § 8.83.
 
 **`bytes`**, the fifth type the `c` backend lowers (`01 § 19`): `bytes(n) -> bytes`,
 `len(b)`, `byte_at(b, i)`, `set_byte(b, i, v)`, `write_bytes(path, b, n) -> i64`,
@@ -831,7 +831,7 @@ What is left, all refused **by name with a file and a line**, none of them silen
 | `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
 | `{}` on a runtime value (`Color`, `Rect`) | `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet; `karat run` prints `Color { … }` `` | a `krt_show_N_Color` per runtime type, emitted the way `krt_show_S_…` is for a struct a crate declares (`§ 8.50`) — the value is the runtime's `krt_color`, so the rendering has to be the runtime's too (`§ 8.64`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
-| `__th0`/`__th1` — a thread a program starts and joins | `error[E-0001]: cannot infer the type of __th0()`, and `runtime: unknown function __th0` from the evaluator | a thread is a second stack and neither engine has one; the direct backend's half is `§ 8.77`, and what is still missing on both sides is a per-thread arena before a thread that allocates may exist |
+| `__th0`/`__th1` — a thread a program starts and joins | `error[E-0001]: cannot infer the type of __th0()`, and `runtime: unknown function __th0` from the evaluator | a thread is a second stack and neither engine has one; the direct backend's half is `§ 8.77`, and what is still missing on both sides is a per-thread arena before a thread that allocates may exist. What changed in v1.05 is the pair a *program* can name: `thread_start`/`thread_join` are lowered by `karat run` and `karat build` and refused by `karatc` and `karatn` (§ 8.83), so this row is now about the private two only |
 | `tcp_listen`, `tcp_listen6`, `tcp_connect`, `tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close` | ``direct backend: the call `tcp_listen(..)` is not in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C``, exit 3 | the direct backend writes PE32+ with three kernel32 imports and no loader of its own; a socket would mean naming `ws2_32.dll` in the import table and calling `WSAStartup` before anything else, which is a second DLL with its own initialisation order (`§ 8.71` did exactly that for one DLL, and the reason it worked is that the CLI, not an initialisation, decided when to call it). `karat build` lowers all eight — `§ 8.81` |
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
@@ -912,6 +912,7 @@ how long it took.
 | `f64`, arrays of anything but `i64`, literals with `[1, 2]`, `push`/`pop`, structs, methods other than `.len()`, closures, `match`, `format!`, width/precision | yes | refused by name (`E-0001` + `docs/12 § 8.8`) — and the refusal names the method (``the method `push` ``) rather than calling every method "a method call", which is what it said until v0.82 (§ 8.62) |
 | `ui`, `asm!` | yes | refused by name |
 | `rand`, `cores`, `par_run`, `gpu_run` | yes | refused by name (a runtime library, not a construct) |
+| `thread_start`, `thread_join` | yes | refused by name: ``direct backend: the call `thread_start(..)` is not in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C``, exit 3. The image starts `par_run`'s threads itself and carries `CreateThread` in its import table (§ 8.79), so this is a lowering not yet written rather than one the image cannot express — `karat build` lowers both (§ 8.83) |
 | `tcp_listen`, `tcp_listen6`, `tcp_connect`, `tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close` | yes | refused by name, with the file and the line and a pointer to this section (§ 8.81): a socket in this engine would be a second import DLL and its start-up order, not a convention |
 
 Two decisions inside that table are worth stating rather than leaving to be discovered:
@@ -4506,8 +4507,9 @@ never calls `par_run` grew by exactly the two routines (1,024 B). Gate 10 **189/
 
 Still missing: `gpu_run` in an image is the serial loop and stays one until an image can load
 `OpenCL.dll` (the runner above is the shape a device path would replace), the arena still never
-returns a block, and the standard library still has no `thread::spawn` — no scheduler, no channel,
-no join that hands a value back (`docs/09`).
+returns a block, and `par_run` was still the only thread a program could start — since v1.05 a program
+holds a thread of its own as a handle and joins it for its answer (`§ 8.83`), and there is still no
+scheduler, no channel and no lock the language exposes (`docs/09`).
 ### 8.80 One connection, four requests: a request ends past its headers
 
 `§ 8.75`'s server was one request per connection, framed at the blank line. Both halves of that
@@ -4736,11 +4738,105 @@ in the table of crates `karat build` accepts and `karatc` refuses, and `karat bu
 has to print what `karat run` prints, line for line — which is what makes the serving half a
 measurement instead of a demo.
 
-**What this is not.** One connection at a time, because there are no threads in the evaluated
-subset (rung E); no timeouts; one `tcp_read` per request, which is exactly the assumption
+**What this is not.** One connection at a time, because `http-serve` does not start a thread —
+v1.05's `thread_start` is what a second connection would need (`§ 8.83`); no timeouts; one
+`tcp_read` per request, which is exactly the assumption
 `§ 8.80` says a protocol must not make — the version that frames requests *and* bodies is
 `keep-srv.krt`, written in the subset so that the engines with no C front end measure it too. A
 routable address, a non-blocking socket and UDP are still `__ws`'s (`§ 8.76`).
+### 8.83 A thread is a number the program holds
+
+`§ 8.79` gave `par_run` a split: chunks in, one sum out. That is the library's parallelism and the
+program cannot see any of it — no state handed in, no per-piece answer back, nothing kept. The
+language had no thread a *program* could hold. Two builtins add that, and they take the shape
+`par_run`'s fourth argument already had, a path and one number, because the language still has no
+closures and a thread that carried a captured environment would be a scheduler inside the language.
+
+| call | meaning |
+|---|---|
+| `thread_start(work, arg) -> i64` | starts `work(arg)` on a second stack; answers a handle, `>= 1` |
+| `thread_join(h) -> i64` | waits for that thread; answers what `work(arg)` returned |
+
+`work` must take exactly one `i64` and return `i64` — one number in, one number out, which is the
+whole state a thread can carry here. A path that is not such a function is refused at the call site,
+in both engines.
+
+**The handle is an index that is never reused.** `krt_thr_tab` is a table of slots and
+`krt_thr_grow` doubles it from 64 — rule 10: a capacity is something that can be exceeded, never a
+limit written into a program (a caller that starts a thousand threads gets a thousand slots, and the
+growth is invisible). The number a `thread_start` answers is a slot index; slots are appended and
+never recycled, so `h` keeps meaning the thread started at `h` for the rest of the process. That is
+what makes a second `thread_join(h)` print the first answer instead of a diagnostic: the slot is
+`Done(v)` after the first join, and joining a finished slot is a read.
+
+**Two stacks, two platforms, one degradation.** `krt_thread_start` takes a slot, records the
+function and the argument, and calls `CreateThread` (Windows) or `pthread_create` (everywhere else)
+with a trampoline that calls `fn(arg)` and stores the answer. **The OS can refuse a thread** — stack
+space, a `ulimit`, a hardening layer — and a program whose answer does not depend on *when* `work`
+ran must not fail because the machine said no: when the create call fails, the runtime calls
+`work(arg)` on the caller's own stack and marks the slot finished, so a refused thread is the
+sequential execution of the same call. `krt_thread_join` is `WaitForSingleObject` + `CloseHandle` or
+`pthread_join`, then the slot's value.
+
+**Failure semantics, and the one difference this version records.** A failed `req`/`ens` or a trap
+(`E-0700` off the end of an array) inside a thread ends the *process* in the `c` engine: `krt_fatal`
+is the same routine on every stack, and its sentence and status 1 are what a failing program prints.
+In the evaluator the worker's `Result` is carried back and `thread_join` reports `error: runtime: …`
+instead. Same obligation, same program, two places for the same sentence — recorded rather than
+smoothed over, because the alternatives are a trap a `join` could swallow in C, or an error channel
+in an engine with no stack of its own.
+
+**One layer of nesting, both engines.** A thread a program started may itself call `par_run` and see
+every core (the evaluator clears `IN_WORKER` for it; C has no such flag to clear); a `par_run` worker
+may not start more threads — a nested `par_run` reached inside a chunk runs in place. One layer is
+the rule: a pool that spawns pools multiplies threads by threads, and the number a program asks for
+must not become the number a scheduler decided.
+
+**The evaluator.** `Interp` holds `threads: Vec<ThreadSlot>`, each `Running(handle)` or `Done(i64)`.
+`thread_start` moves a fresh `Interp` over the crate's `Arc<Program>` — the worker shape `§ 9`
+describes — onto a `std::thread`; `thread_join` blocks on the handle and answers the value. A
+`thread_start` reached inside a `par_run` chunk runs `work` in place, for the nesting rule above.
+
+**Measured, both engines, byte for byte.** `examples/threads` starts four handles of
+`work(100000 * (k + 1))` — `sum of i % 5 over [0, a)` — joins them in **reverse** order (the handles
+are independent, so a join order that differs from the start order is the cheapest proof of that),
+and then computes the same four numbers on its own thread:
+
+```
+  karat threads · 4 handles, joined in reverse, one number each (`12 § 8.83`)
+  handles 1 2 3 4
+  joined 4 3 2 1
+  sums 200000 400000 600000 800000
+  seq 2000000
+  agree true
+  again 200000 200000
+```
+
+`seq` is the four calls on the calling thread and `again` is a second join of the handle joined last
+— the slot's stored value, not a second run. `karat run examples/threads` and the binary `karat
+build` writes (261 KB, 68,539 B of C) print the same 197 bytes; a program that answered in the wrong
+order, or recycled a handle, would differ in one of those lines. `karat check` counts 6 goals and no
+warnings.
+
+**What the compiled compilers do with it.** `bootstrap/subset.ps1` gains two rows: `threads` in the
+table of crates the `c` backend builds and `karatc` refuses (that table is `3/3` now), and `threads`
+in the table of refusals, where the gate prints the tool's own sentence:
+
+    karatc: examples/threads/src/main.krt: line 80: cannot type this `let` (at `;`)
+
+line 80 with `karatc`'s zero-based count is line 81 of the file, the `let again = thread_join(hs[0])`
+— the second join. The image compiler does not reach the parser: `karatn: cannot parse near byte
+24040 (check 21)` at the first `thread_start`, because a path as a call argument is a form its parser
+does not have — a different gap from `par_run`, which the mirror does lower (`§ 8.79`). So the two
+compiled compilers decline the pair by name, the evaluator and the `c` backend lower it, and the gate
+records which is which rather than claiming four engines.
+
+**What is not claimed.** No channel, no mutex, no thread-local storage, no scheduler: a handle is a
+number and a join is one blocking read. `thread_start` cannot hand a thread anything but one `i64`,
+which is the price of having no closures, and it cannot get anything back but that thread's return
+code. A program that needs two numbers will reach for a global — and in the evaluator a global is
+per-thread (`§ 9`), so that idiom is a trap there and works in C; the honest answer is that a
+thread's communication is its return value until the language has a heap two threads can name.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
@@ -4863,8 +4959,11 @@ what the image and the runtime do — `min(cores(), chunks)` threads, each runni
 over the crate's own `Arc<Program>`. The program is immutable, so sharing it is the only lock-free
 way to hand a worker a stack; each worker gets its own globals and its own crate constants, which
 is why `prelude()` runs *inside* each thread rather than once before the spawn (a version that
-skipped it made `examples/compute` say `error: runtime: undefined name GRID_W`), and why a worker
-may print nothing and may not leave a value in a global for the parent to read back. A
+skipped it made `examples/compute` say `error: runtime: undefined name GRID_W`), and why a worker's
+globals are its own — a value one leaves there is not visible to the parent. A worker **may** print:
+each `println` locks `std::io::stdout()` for its own line, so no two lines splice into one, but the
+order of lines across workers is the scheduler's, which is why a chunk whose output must appear in
+order cannot be the one that prints it. A
 `thread_local! IN_WORKER` makes a `par_run` reached inside a worker sequential: there is no
 scheduler to nest into, and a pool that spawns pools multiplies threads by threads. Chunk
 decomposition, the wrapping `u64` sum and the caller's `chunks` are the same expressions as above

@@ -1,3 +1,76 @@
+## v1.05 — a thread is a number the program holds: `thread_start` and `thread_join`
+
+Rung E had two halves and only one of them was finished. `par_run` uses every core and answers a
+sum: chunks in, one number out, nothing handed in and nothing kept. A program could borrow the
+machine's threads and could not *hold* one. This version adds the pair that closes it —
+`thread_start(work, arg) -> i64` and `thread_join(h) -> i64` — in both reference engines, in
+`karat run` and in `karat build`, with one number in and one number out because the language still
+has no closures: `work` is a path, exactly the shape `par_run`'s fourth argument already had.
+
+The handle is an index into a table of slots that doubles from 64 (`AGENTS.md` rule 10: a capacity
+that can be exceeded, never a limit written into a program) and that **never reuses a number**, so a
+second `thread_join(h)` prints the first answer instead of `unknown thread handle`: the slot is
+`Done(v)` after the first join and joining a finished slot is a read. `krt_thread_start` calls
+`CreateThread` (Windows) or `pthread_create` (elsewhere); when the OS refuses a thread — stack space,
+a `ulimit`, a hardening layer — it runs `work(arg)` on the caller's own stack and marks the slot
+finished, so a refused thread degrades to the sequential execution of the same call rather than
+failing a program whose answer never depended on *when* the work ran. In the evaluator `Interp` keeps
+`threads: Vec<ThreadSlot>`, each `Running(handle)` or `Done(i64)`, and a start moves a fresh `Interp`
+over the crate's own `Arc<Program>` onto a `std::thread`.
+
+Two properties are named rather than assumed. A thread a program started may itself call `par_run`
+and see every core; a `par_run` worker may not start more threads, and a nested `par_run` inside a
+chunk runs in place — one layer of nesting, the same rule in both engines, enforced by the
+`IN_WORKER` flag that already existed. And the engines place a failing thread's sentence in different
+places: a failed `req`/`ens` or a trap inside a thread ends the *process* in `c` (`krt_fatal` is the
+same routine on every stack), while the evaluator carries the worker's `Result` back and
+`thread_join` reports `error: runtime: …`. Same obligation, two places for the same sentence, written
+down in `12 § 8.83`.
+
+`examples/threads` is the crate that reads it: four handles of `work(100000 * (k + 1))` — `sum of
+`i % 5` over `[0, a)` — joined in **reverse** order, the handles independent, then the same four
+numbers computed on the calling thread:
+
+    karat threads · 4 handles, joined in reverse, one number each (`12 § 8.83`)
+    handles 1 2 3 4
+    joined 4 3 2 1
+    sums 200000 400000 600000 800000
+    seq 2000000
+    agree true
+    again 200000 200000
+
+`karat run` and the binary `karat build` writes (261 KB, 68,539 B of C) print the same 197 bytes; the
+crate proves 12 arithmetic operations in range with 5 checks kept and `karat check` reports 6 goals
+and no warnings. `bootstrap/subset.ps1` grew two rows: `threads` in the table of crates the `c`
+backend builds and `karatc` refuses — **3/3** now — and `threads` in the refusal table, which prints
+the tool's own sentence: ``karatc: examples/threads/src/main.krt: line 80: cannot type this `let` (at
+`;`)``, line 81 of the file with `karatc`'s zero-based count. `karatn` stops earlier, at
+`cannot parse near byte 24040 (check 21)`, because a path as a call argument is a form its parser
+does not have. The direct backend refuses the pair by name (``direct backend: the call
+`thread_start(..)` is not in the direct subset yet``), so the surface is four engines with two
+implementations and two named refusals rather than a claim about all of them.
+
+Gates: `karat check examples vendor --deny-warnings` **21 crates / 21 files / 0 warning**;
+`bootstrap/subset.ps1` **10/10 by `karatc` + 3/3 by `karat build` + 6 refused** + the v1.04
+parallelism assertion (this run: 4.7×); `tests/agree.ps1` **23 checks / 0 failures** (11 crates inside
+`karatc`'s subset, 8 refused); `tests/proofs.ps1` **15 crates / 127 comparisons / 0**;
+`bootstrap/diff.ps1` **85 files / 173,818 tokens / 0**; `bootstrap/shape.ps1` **85 files / 1,202
+items / 1 skipped form / 0**; `bootstrap/census.ps1` **85 files / 783 functions / 16,546 statements /
+0**; `tests/native.ps1` **26/26 over 328,704 B**; `tests/run.ps1` 6/6; `bootstrap/selfhost.ps1`
+fixpoint **158,912 B**, 4/4, and the emitted runtime header regenerated (**74,062 B**);
+`bootstrap/ladder.ps1` 7/7; `bootstrap/gui.ps1` 21/21; `bootstrap/karatn.ps1` **190/190**.
+
+Two sentences this repository shipped in v1.04 were wrong and are corrected here and in `12 § 9`,
+`11 § 4`, `09` and `07 § Pass 129`: a `par_run` worker **can** print — every `println` locks
+`std::io::stdout()` for its own line, so no two lines splice, but the order across workers is the
+scheduler's, which is why a chunk whose output must appear in order cannot be the one that prints it
+— and `karatn`'s own `par_run` has **not** been the serial loop since v1.00 (`12 § 8.79`); a stale
+comment beside that code said so and the entry repeated it.
+
+Still open on rung E: a scheduler, a channel, thread-local storage, and a heap two threads can name —
+so a thread's communication is its return value, and a global is per-thread in the evaluator and
+shared in `c`, which `12 § 8.83` says out loud rather than leaving to be discovered. Rung F is
+untouched by this version.
 ## v1.04 — every core in `karat run`: `par_run` stops being a loop
 
 v1.00 gave the image its cores and named what it left behind: `par_run` in `karat run` was a
@@ -14,8 +87,10 @@ and each worker therefore owns its frames, its globals and its constants. The co
 trap: `run()` used to install the prelude once and then execute `main`, so spawning straight into
 the body left `examples/compute` saying `error: runtime: undefined name GRID_W`. `prelude()` is a
 step now, run inside every worker, and the failure is written down in `12 § 9` instead of being
-rediscovered. Two consequences are named rather than fixed: a worker may print nothing and may not
-leave a value in a global for the parent to read back. A `par_run` reached *inside* a worker stays
+rediscovered. Two consequences are named rather than fixed — and one of them was corrected in v1.05,
+where it was measured: a worker **may** print, because each `println` locks the stdout for its own
+line, while the order of lines across workers is the scheduler's; a worker may not leave a value in a
+global for the parent to read back. A `par_run` reached *inside* a worker stays
 sequential, through a `thread_local! IN_WORKER`, because a pool that spawns pools multiplies threads
 by threads and there is no scheduler to nest into; a single-core host takes the same sequential
 path, so the program is correct everywhere and parallel where the host is.
@@ -43,8 +118,10 @@ Gates: `karat check examples vendor --deny-warnings` 20 crates / 20 files / 0 wa
 16,513 statements / 0; `bootstrap/karatn.ps1` 190/190; `bootstrap/gui.ps1` 21/21.
 
 Still open on rung E: `thread::spawn` — the two `__th*` builtins take a function address and one
-pointer, not a closure, so the library still cannot offer a thread to a program; the image's
-`par_run` in `karatn` is still the serial loop; and nested parallelism is sequential by decision.
+pointer, not a closure, so the library still cannot offer a thread to a program; and nested
+parallelism is sequential by decision. (This entry also said the image's `par_run` in `karatn` was
+still the serial loop. That was wrong when it was written: the image has spawned since v1.00, and
+only a stale comment beside that code said otherwise — `12 § 8.79`, corrected in v1.05.)
 ## v1.03 — the serving half: a router over bytes, off a real socket
 
 v1.02 made a socket a number in the language. It left one thing undone, and it named it: `examples/

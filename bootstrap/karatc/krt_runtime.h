@@ -192,6 +192,92 @@ static int64_t krt_par_run(int64_t lo, int64_t hi, int64_t n, krt_work_fn fn) {
     return (int64_t)total;
 }
 
+/* ---- a thread of the program's own (`12 § 8.83`) ---------------------------------------
+   `thread_start(work, arg)` makes a thread a value the program holds: the handle is a number,
+   `thread_join(h)` waits on it and answers the number `work(arg)` returned. It is not
+   `par_run`'s pool — the count is the program's, the argument is one `i64`, and a joined handle
+   keeps its answer, so a second join reads the same number instead of "no such thread". The
+   table is the host's size and grows: a fixed quota here would be a limit compiled into the
+   product (`AGENTS.md` rule 10). */
+typedef int64_t (*krt_thr_fn)(int64_t);
+
+typedef struct {
+    int64_t state;      /* 0 = never handed out, 1 = running, 2 = joined */
+    int64_t value;      /* what `work` returned, valid at state 2 */
+    int64_t arg;
+    krt_thr_fn fn;
+    int started;        /* 1 when the OS really created a thread */
+#ifdef _WIN32
+    HANDLE h;
+#else
+    pthread_t h;
+#endif
+} krt_thr_slot;
+
+static krt_thr_slot* krt_thr_tab;
+static int64_t krt_thr_cap;
+static int64_t krt_thr_len;
+
+#ifdef _WIN32
+static DWORD WINAPI krt_thr_tramp(LPVOID p) {
+#else
+static void* krt_thr_tramp(void* p) {
+#endif
+    krt_thr_slot* s = (krt_thr_slot*)p;
+    s->value = s->fn(s->arg);
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+static void krt_thr_grow(void) {
+    int64_t cap = krt_thr_cap ? krt_thr_cap * 2 : 64;
+    krt_thr_slot* t = (krt_thr_slot*)krt_alloc((size_t)cap * sizeof(krt_thr_slot));
+    for (int64_t i = 0; i < cap; i++) {
+        if (i < krt_thr_cap) { t[i] = krt_thr_tab[i]; }
+        else { t[i].state = 0; t[i].value = 0; t[i].arg = 0; t[i].fn = 0; t[i].started = 0; t[i].h = 0; }
+    }
+    if (krt_thr_tab) free(krt_thr_tab);
+    krt_thr_tab = t;
+    krt_thr_cap = cap;
+}
+
+static int64_t krt_thread_start(krt_thr_fn fn, int64_t arg) {
+    if (krt_thr_len >= krt_thr_cap) krt_thr_grow();
+    krt_thr_slot* s = &krt_thr_tab[krt_thr_len];
+    s->state = 1; s->value = 0; s->arg = arg; s->fn = fn; s->started = 0; s->h = 0;
+    krt_thr_len += 1;
+#ifdef _WIN32
+    s->h = CreateThread(NULL, 0, krt_thr_tramp, s, 0, NULL);
+    if (s->h) s->started = 1;
+#else
+    if (pthread_create(&s->h, NULL, krt_thr_tramp, s) == 0) s->started = 1;
+#endif
+    /* A thread the OS refused runs here, now, and its handle is already answerable: the program
+       asked for a thread, and a thread whose answer is computed is still that program. */
+    if (!s->started) { s->value = fn(arg); s->state = 2; }
+    return krt_thr_len;    /* the handle: 1-based, and never reused */
+}
+
+static int64_t krt_thread_join(int64_t h) {
+    if (h < 1 || h > krt_thr_len) krt_fatal("unknown thread handle");
+    krt_thr_slot* s = &krt_thr_tab[h - 1];
+    if (s->started) {
+#ifdef _WIN32
+        WaitForSingleObject(s->h, INFINITE);
+        CloseHandle(s->h);
+#else
+        pthread_join(s->h, NULL);
+#endif
+        s->started = 0;
+        s->h = 0;
+    }
+    s->state = 2;
+    return s->value;
+}
+
 /* ---- the OpenCL device, when there is one ----
    Loaded at run time, so an executable built here still starts on a machine with no driver.
    Every failure path falls back to `krt_par_run`: a GPU is an accelerator, not a requirement. */

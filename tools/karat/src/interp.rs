@@ -270,6 +270,13 @@ struct NetTable {
 
 // ---- the interpreter ---------------------------------------------------------------
 
+/// One `thread_start` handle (`docs/12 § 8.83`). `Done` keeps its value, because a handle in this
+/// language is never reused and a second `thread_join` must answer the first one's number.
+enum ThreadSlot {
+    Done(i64),
+    Running(std::thread::JoinHandle<Result<i64, String>>),
+}
+
 pub struct Interp {
     fns: HashMap<String, Rc<FnDecl>>,
     methods: HashMap<(String, String), Rc<FnDecl>>,
@@ -287,6 +294,10 @@ pub struct Interp {
     /// The parsed program, kept so that `par_run` can hand a worker thread its own evaluator
     /// over the same tree (`docs/12 § 9`: every core, in the evaluator too).
     prog: Arc<Program>,
+    /// Threads this program started, by handle (`docs/12 § 8.83`). The index is the handle and no
+    /// index is ever handed out twice, so `thread_join(3)` after the thread finished is still the
+    /// thread that was started third.
+    threads: Vec<ThreadSlot>,
 }
 
 impl Interp {
@@ -304,6 +315,7 @@ impl Interp {
             ui_opts,
             net: NetTable { next: 1, slots: HashMap::new() },
             prog: prog.clone(),
+            threads: Vec::new(),
         };
         for f in &prog.fns {
             it.fns.insert(f.name.clone(), Rc::new(f.clone()));
@@ -498,6 +510,59 @@ impl Interp {
             total = total.wrapping_add(v.as_int()? as u64);
         }
         Ok(Value::Int(total as i64))
+    }
+
+    /// `thread_start(work, arg)`: a thread of the program's own, joined by `thread_join(h)`
+    /// (`12 § 8.83`). The worker is built exactly like a `par_run` worker — a fresh evaluator over
+    /// the same immutable program, its own globals, the crate's prelude — because this evaluator's
+    /// environments are `Rc`/`RefCell` and cannot be shared across threads. It differs from
+    /// `par_run` in the two ways that matter to a program: it runs *one* call with the argument it
+    /// was given and hands that call's number back, and the program decides how many exist.
+    ///
+    /// Inside a `par_run` chunk the thread runs on the thread that asked for it: the machine is
+    /// already busy to its core count, and a chunk that spawned more would multiply it. A thread
+    /// this program started may itself ask for `par_run`'s cores — that is the program's decision,
+    /// and the language does not parenthesise it.
+    fn thread_start(&mut self, args: &[Expr], env: &Env) -> R<Value> {
+        if args.len() != 2 {
+            return err("`thread_start` takes (work, arg)");
+        }
+        let name = match &args[0] {
+            Expr::Path(p) if p.len() == 1 => p[0].clone(),
+            _ => return err("the first argument of `thread_start` must be a function name"),
+        };
+        let Some(f) = self.fns.get(&name).cloned() else {
+            return err(format!("`thread_start` names `{name}`, which this crate does not define"));
+        };
+        if f.params.len() != 1 {
+            return err(format!("`{name}` must take one `i64`: `thread_start` hands a thread one argument"));
+        }
+        let a = self.eval(&args[1], env)?.as_int()?;
+        if IN_WORKER.with(|b| b.get()) {
+            let v = self.call_decl(&f, vec![Value::Int(a)], None)?;
+            self.threads.push(ThreadSlot::Done(v.as_int()?));
+            return Ok(Value::Int(self.threads.len() as i64));
+        }
+        let prog = self.prog.clone();
+        let opts = self.ui_opts.clone();
+        let body = std::thread::spawn(move || -> Result<i64, String> {
+            // A thread the program started is not a `par_run` chunk: it may ask for the cores
+            // itself, which is exactly what clearing this flag says.
+            IN_WORKER.with(|b| b.set(false));
+            let mut it = Interp::new(prog, opts);
+            if let Err(c) = it.prelude() {
+                return Err(it.describe(c));
+            }
+            let Some(f) = it.fns.get(&name).cloned() else {
+                return Err(format!("`thread_start` names `{name}`, which this crate does not define"));
+            };
+            match it.call_decl(&f, vec![Value::Int(a)], None) {
+                Ok(v) => v.as_int().map_err(|c| it.describe(c)),
+                Err(c) => Err(it.describe(c)),
+            }
+        });
+        self.threads.push(ThreadSlot::Running(body));
+        Ok(Value::Int(self.threads.len() as i64))
     }
 
     fn call_path(&mut self, path: &[String], args: Vec<Value>, env: &Env) -> R<Value> {
@@ -746,6 +811,27 @@ impl Interp {
             // The interpreter has no device of its own; it reports what it is. `par_run` and
             // `gpu_run` never reach here — `Expr::Call` resolves them, because their last
             // argument is a function *name* rather than a value (`12 § 9`).
+            // `thread_join(h)`: the number the thread's function returned. A handle is never
+            // reused, so a second join answers the same value instead of "no such thread"
+            // (`12 § 8.83`).
+            "thread_join" => {
+                let h = a0.as_int()?;
+                if h < 1 || h as usize > self.threads.len() {
+                    return err(format!("unknown thread handle {h}"));
+                }
+                let idx = (h - 1) as usize;
+                match std::mem::replace(&mut self.threads[idx], ThreadSlot::Done(0)) {
+                    ThreadSlot::Done(v) => Ok(Value::Int(v)),
+                    ThreadSlot::Running(body) => match body.join() {
+                        Ok(Ok(v)) => {
+                            self.threads[idx] = ThreadSlot::Done(v);
+                            Ok(Value::Int(v))
+                        }
+                        Ok(Err(m)) => err(m),
+                        Err(_) => err("a thread this program started panicked"),
+                    },
+                }
+            }
             "cores" => Ok(Value::Int(
                 std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1),
             )),
@@ -1270,6 +1356,11 @@ impl Interp {
                 if let Expr::Path(path) = &**f {
                     if path.len() == 1 && (path[0] == "par_run" || path[0] == "gpu_run") {
                         return self.accel(&path[0], args, env);
+                    }
+                    // `thread_start` takes a *path*, like `par_run`'s chunk function: the language
+                    // still has no first-class functions (`12 § 8.83`).
+                    if path.len() == 1 && path[0] == "thread_start" {
+                        return self.thread_start(args, env);
                     }
                 }
                 let mut argv = Vec::with_capacity(args.len());

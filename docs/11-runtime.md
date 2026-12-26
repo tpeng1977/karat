@@ -27,7 +27,7 @@ crate dir ─▶ Karat.toml ─▶ .krt files ─▶ lex ─▶ parse ─▶ Pro
 |---|---|---|
 | `src/lex.rs` | 253 | tokens: multi-char operators, `0x`/`0b`/`0o`, `_`, exponents, suffixes, escapes, nested `/* */` |
 | `src/parse.rs` | 1,142 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
-| `src/interp.rs` | 1,841 | values, environments, statements, calls, builtins, methods, `ui` bridge |
+| `src/interp.rs` | 1,932 | values, environments, statements, calls, builtins, methods, `ui` bridge, the crate's own threads |
 | `src/ui.rs` | 634 | display list `Cmd`, Win32/GDI host, offscreen renderer |
 | `src/png.rs` | 84 | PNG encoder: CRC-32, Adler-32, stored deflate — no crate for it |
 | `src/cgen.rs` | 6,044 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
@@ -144,7 +144,10 @@ text_at}`, plus `App::new`, `App::on_draw`, `Color::rgb`, `Rect::new`, `Exit::{C
 
 **The parallel and device names**, which exist so that one source can use every core and the GPU
 (`12 § 9`): `cores()`, `par_run(lo, hi, chunks, work)`, `gpu_run(lo, hi, chunks, work)`,
-`gpu_device()`, and `arg(i)` (one argument without indexing an array, `""` past the end).
+`gpu_device()`, and `arg(i)` (one argument without indexing an array, `""` past the end). The pair a
+program *holds* — `thread_start(work, arg)` and `thread_join(h)` — is the last entry in that list: this
+engine and the `c` backend lower it, `karatc` and `karatn` refuse it by name, and `12 § 8.83` is the
+section that says which is which.
 `arg(0)` is the first argument the user typed, in all three engines — the program's own path is
 not one of them. Until `12 § 8.11` gave `karatn` a driver, the direct backend counted from
 `argv[0]` and answered the path where the evaluator answered the first argument;
@@ -157,12 +160,23 @@ constants through `prelude()` — using the same 128-bit chunk expression the co
 which is what keeps "the two runtimes agree" a statement about the language rather than about
 scheduling: the decomposition is the program's, and the sum is a wrapping sum, so finishing order
 cannot change the answer. A `par_run` reached inside a worker, and a single-core host, take the
-sequential path (`thread_local! IN_WORKER`); the parts a worker owns are its frames, its globals and
-its output, so a chunk may print nothing and may not leave a value in a global (`12 § 9`).
+sequential path (`thread_local! IN_WORKER`); the parts a worker owns are its frames and its globals, so a chunk **may** print — each `println`
+locks the stdout for its own line, and the order across workers is the scheduler's — and a value a
+worker leaves in a global is not visible to the parent (`12 § 9`).
 `gpu_device()` answers `none (interpreter)` and `gpu_run` under `karat run` costs the same as
 `par_run` — the interpreter has no device — and the number a program prints is identical in all
 three cases, which is exactly the property `examples/accel` and `examples/parallel` are built to
 demonstrate.
+
+`thread_start` and `thread_join` are the program's own threads, the same shape one level down
+(`12 § 8.83`): a second builtin pair that exists in this engine and in the `c` backend, and that
+`karatc` and `karatn` refuse by name. `Interp` keeps `threads: Vec<ThreadSlot>`, each `Running` a
+handle or `Done(i64)`; a start moves a fresh `Interp` over the same `Arc<Program>` onto a
+`std::thread`, and a join blocks and answers the value — so a second join of one handle reads the
+slot instead of running the work twice. A start reached inside a `par_run` chunk runs `work` in
+place, because `IN_WORKER` is the one-layer rule in this engine; a thread the OS refuses in the
+compiled runtime runs on the caller's stack for the same reason. One number goes in and one number
+comes back, which is what the language's missing closures cost.
 
 ## 5. The window, in two hosts
 

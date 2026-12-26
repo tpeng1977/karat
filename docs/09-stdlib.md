@@ -189,10 +189,15 @@ start address so a program can name a function of its own code (`12 § 8.77`). `
 examples/thread.krt` is the fixture: a worker, a gate it spins on until `main` opens it, and a join
 that turns the gate into an order. A thread that allocates is safe since v0.99, when the arena's bump
 pointer went behind a spinlock in the import table's spare terminator word (`12 § 8.78`), and
-`thread2.krt` is the two-thread measurement. What is still missing is a `thread::spawn` a program
-could call: the two builtins take an address and one pointer and answer a handle, which is a
-shape a library cannot make safe without a scheduler, a channel, and a decision about what a
-thread's stack owns.
+`thread2.krt` is the two-thread measurement. Since v1.05 a program does not need the private two to
+reach a second stack: `thread_start(work, arg)` starts a function of the crate on its own stack and
+answers a handle, and `thread_join(h)` waits for it and answers the `i64` that function returned —
+one number in, one number out, a table of slots that is never reused and grows by doubling, and a
+thread the OS refuses runs on the caller's stack instead of failing (`12 § 8.83`). `examples/threads`
+is the fixture in both engines: four handles, joined in reverse, printing the same 197 bytes from
+`karat run` and from its binary. What is still missing from a `thread::spawn` is the library half —
+a scheduler, a channel, and a decision about what a thread's stack owns — which is why the surface
+is two functions and a number rather than a type a library could wrap.
 
 `par_run` is the first thing in the language that uses those two calls on a program's behalf: since
 v1.00 it takes `min(cores(), n)` threads and hands each a contiguous run of the `n` pieces, so a

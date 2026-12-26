@@ -100,6 +100,11 @@ $cases = @(
 $built = @(
     @{ name = 'net-talk'; args = @() }
     @{ name = 'http-serve'; args = @() }
+    # v1.05 adds a third: `threads` starts four of the language's own threads, joins them in
+    # reverse, and computes the same four numbers on its own thread. The row is what makes
+    # `thread_start`/`thread_join` a measurement in the `c` backend rather than a claim — the
+    # binary's `handles` and `agree` lines have to be the evaluator's, byte for byte.
+    @{ name = 'threads'; args = @() }
 )
 
 # Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
@@ -111,6 +116,7 @@ $refused = @(
     @{ name = 'gpu-kernel' }
     @{ name = 'net-talk' }
     @{ name = 'http-serve' }
+    @{ name = 'threads' }
 )
 
 $passed = 0

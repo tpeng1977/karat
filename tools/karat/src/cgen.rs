@@ -3140,7 +3140,9 @@ impl Cg {
             if p.len() == 1 && (p[0] == "par_run" || p[0] == "gpu_run") {
                 return self.accel_call(&p[0], args);
             }
-            // The four constructors `vendor/ui` declares. Each one is a compound literal or a
+            if p.len() == 1 && p[0] == "thread_start" {
+                return self.thread_call(args);
+            }            // The four constructors `vendor/ui` declares. Each one is a compound literal or a
             // runtime allocation, and none of them has a body in the crate that names it.
             if p.len() == 2 {
                 let key = format!("{}::{}", p[0], p[1]);
@@ -3264,6 +3266,38 @@ impl Cg {
     /// one `__kernel` wrapper the runtime knows how to launch. A device program is a
     /// translation unit, so a kernel may call the pure functions of its own crate; what it may
     /// not do is recurse (OpenCL forbids it) or touch the runtime (`12 § 9`).
+    /// `thread_start(work, arg)`: a thread the program holds a handle for, joined by
+    /// `thread_join(h)` (`12 § 8.83`). The callee is a *path* for the same reason `par_run`'s is:
+    /// the language has no first-class functions. A thread takes one `i64` and answers one `i64`,
+    /// which is the shape the runtime's table can carry across a thread's stack.
+    fn thread_call(&mut self, args: &[Expr]) -> R<String> {
+        if args.len() != 2 {
+            return err("`thread_start` takes (work, arg)");
+        }
+        let name = match &args[0] {
+            Expr::Path(p) if p.len() == 1 => p[0].clone(),
+            _ => return err("the first argument of `thread_start` must be a function name"),
+        };
+        match self.fns.get(&name) {
+            None => return err(format!("`thread_start` names `{name}`, which this crate does not define")),
+            Some(t) if *t != Ty::I64 => {
+                return err(format!("`{name}` returns `{}`; a thread's function returns `i64`", t.c()))
+            }
+            Some(_) => {}
+        }
+        let Some(decl) = self.decl_of.get(&name).cloned() else {
+            return err(format!("`{name}` has no body in this crate"));
+        };
+        if decl.params.len() != 1 {
+            return err(format!("`{name}` must take one `i64`: `thread_start` hands a thread one argument"));
+        }
+        if !matches!(self.ty_text(&decl.param_types[0])?, Ty::I64) {
+            return err(format!("`{name}` must take one `i64`, not `{}`", decl.param_types[0]));
+        }
+        let a = self.ex(&args[1])?;
+        Ok(format!("krt_thread_start(fn_{name}, {a})"))
+    }
+
     fn opencl_program(&self, f: &FnDecl) -> R<String> {
         let mut cg = Cg::new();
         cg.dev = true;
@@ -3369,6 +3403,10 @@ impl Cg {
             "rand" => "krt_rand()".to_string(),
             "arg" => format!("krt_arg({})", a0),
             "cores" => "krt_cores()".to_string(),
+            // `thread_join(h)`: waits for the thread and answers the number its function
+            // returned. A handle is never reused, so a second join answers the same number
+            // (`12 § 8.83`).
+            "thread_join" => format!("krt_thread_join({})", a0),
             "gpu_device" => "krt_gpu_device()".to_string(),
             // ---- sockets (`docs/12 § 8.81`) ---------------------------------------------
             // The same six builtins the interpreter has, lowered to six C functions that call
@@ -3901,6 +3939,7 @@ impl Cg {
                         "tcp_listen" | "tcp_listen6" | "tcp_connect" | "tcp_connect6"
                         | "tcp_accept" | "tcp_read" | "tcp_write" | "tcp_close" => Ty::I64,
                         "par_run" | "gpu_run" => Ty::I64,
+                        "thread_start" | "thread_join" => Ty::I64,
                         "args" => Ty::Arr(Box::new(Ty::Str)),
                         "zeros" => Ty::Arr(Box::new(Ty::I64)),
                         other => return err(format!("cannot infer the type of `{other}()`")),
@@ -4359,6 +4398,92 @@ static int64_t krt_par_run(int64_t lo, int64_t hi, int64_t n, krt_work_fn fn) {
     free(jobs);
     free(th);
     return (int64_t)total;
+}
+
+/* ---- a thread of the program's own (`12 § 8.83`) ---------------------------------------
+   `thread_start(work, arg)` makes a thread a value the program holds: the handle is a number,
+   `thread_join(h)` waits on it and answers the number `work(arg)` returned. It is not
+   `par_run`'s pool — the count is the program's, the argument is one `i64`, and a joined handle
+   keeps its answer, so a second join reads the same number instead of "no such thread". The
+   table is the host's size and grows: a fixed quota here would be a limit compiled into the
+   product (`AGENTS.md` rule 10). */
+typedef int64_t (*krt_thr_fn)(int64_t);
+
+typedef struct {
+    int64_t state;      /* 0 = never handed out, 1 = running, 2 = joined */
+    int64_t value;      /* what `work` returned, valid at state 2 */
+    int64_t arg;
+    krt_thr_fn fn;
+    int started;        /* 1 when the OS really created a thread */
+#ifdef _WIN32
+    HANDLE h;
+#else
+    pthread_t h;
+#endif
+} krt_thr_slot;
+
+static krt_thr_slot* krt_thr_tab;
+static int64_t krt_thr_cap;
+static int64_t krt_thr_len;
+
+#ifdef _WIN32
+static DWORD WINAPI krt_thr_tramp(LPVOID p) {
+#else
+static void* krt_thr_tramp(void* p) {
+#endif
+    krt_thr_slot* s = (krt_thr_slot*)p;
+    s->value = s->fn(s->arg);
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+static void krt_thr_grow(void) {
+    int64_t cap = krt_thr_cap ? krt_thr_cap * 2 : 64;
+    krt_thr_slot* t = (krt_thr_slot*)krt_alloc((size_t)cap * sizeof(krt_thr_slot));
+    for (int64_t i = 0; i < cap; i++) {
+        if (i < krt_thr_cap) { t[i] = krt_thr_tab[i]; }
+        else { t[i].state = 0; t[i].value = 0; t[i].arg = 0; t[i].fn = 0; t[i].started = 0; t[i].h = 0; }
+    }
+    if (krt_thr_tab) free(krt_thr_tab);
+    krt_thr_tab = t;
+    krt_thr_cap = cap;
+}
+
+static int64_t krt_thread_start(krt_thr_fn fn, int64_t arg) {
+    if (krt_thr_len >= krt_thr_cap) krt_thr_grow();
+    krt_thr_slot* s = &krt_thr_tab[krt_thr_len];
+    s->state = 1; s->value = 0; s->arg = arg; s->fn = fn; s->started = 0; s->h = 0;
+    krt_thr_len += 1;
+#ifdef _WIN32
+    s->h = CreateThread(NULL, 0, krt_thr_tramp, s, 0, NULL);
+    if (s->h) s->started = 1;
+#else
+    if (pthread_create(&s->h, NULL, krt_thr_tramp, s) == 0) s->started = 1;
+#endif
+    /* A thread the OS refused runs here, now, and its handle is already answerable: the program
+       asked for a thread, and a thread whose answer is computed is still that program. */
+    if (!s->started) { s->value = fn(arg); s->state = 2; }
+    return krt_thr_len;    /* the handle: 1-based, and never reused */
+}
+
+static int64_t krt_thread_join(int64_t h) {
+    if (h < 1 || h > krt_thr_len) krt_fatal("unknown thread handle");
+    krt_thr_slot* s = &krt_thr_tab[h - 1];
+    if (s->started) {
+#ifdef _WIN32
+        WaitForSingleObject(s->h, INFINITE);
+        CloseHandle(s->h);
+#else
+        pthread_join(s->h, NULL);
+#endif
+        s->started = 0;
+        s->h = 0;
+    }
+    s->state = 2;
+    return s->value;
 }
 
 /* ---- the OpenCL device, when there is one ----

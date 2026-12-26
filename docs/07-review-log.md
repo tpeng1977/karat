@@ -3393,3 +3393,84 @@ had measured and a gate that had been silently unable to finish.
   repository is "just a demo": a fixture is a measurement, and the documentation face of adding
   one is larger than the crate. Recorded here because the next crate will cost the same.
   `kept`.
+
+## Pass 129 — v1.05, a thread is a number the program holds
+
+- **R129-01 — the gap on rung E was not parallelism, it was a thread a program could hold.** `par_run`
+  is the library's interface: chunks in, one sum out. A crate can say "use every core" and cannot say
+  "start this, keep it, ask it later" — no state handed in, no per-piece answer back, nothing kept.
+  Two builtins close that: `thread_start(work, arg)` answers a handle, `thread_join(h)` waits and
+  answers what `work(arg)` returned. The shape is `par_run`'s fourth argument, a **path** and one
+  `i64`, because the language has no closures and a thread that carried a captured environment would
+  be a scheduler inside the language. One number in, one number out is the honest size of the step,
+  and it is the whole of what rung E had left. `fixed`.
+- **R129-02 — a handle that is never reused is what makes a second join a read, not a defect.** The
+  table of slots doubles from 64 (`krt_thr_grow`, rule 10: a capacity a program can exceed, never a
+  number written into one), slots are appended and never recycled, and the number `thread_start`
+  answers is an index into it. A program that joins one handle twice therefore prints the first
+  answer twice instead of `unknown thread handle 1`; the second join reads `Done(v)`. The fixture
+  asserts exactly that (`again 200000 200000`) because the alternative — recycling a slot after a
+  join — would make a handle a dangling pointer with no way for the program to know. `kept`.
+- **R129-03 — a thread the OS refuses runs on the caller's stack instead of failing the program.** A
+  program whose answer does not depend on *when* `work` ran must not fail because a machine said no:
+  `CreateThread`/`pthread_create` can be refused by stack space, a `ulimit` or a hardening layer, and
+  the runtime calls `work(arg)` in place and marks the slot finished when it is. That is the same
+  degradation `par_run` already has on a single-core host, one level down, and it is the reason a
+  gate cannot measure this path — a box that refuses threads is not a box this repository has.
+  `fixed`, and the decision is in `12 § 8.83` where the next person will look.
+- **R129-04 — the two engines disagree about where a failing thread's sentence appears, and that is
+  written down rather than smoothed over.** A failed `req`/`ens` or a trap inside a thread ends the
+  *process* in the `c` engine, because `krt_fatal` is the same routine on every stack. In the
+  evaluator the worker's `Result` comes back and `thread_join` reports `error: runtime: …`. The
+  alternatives were a trap a `join` could swallow in C — a wrong answer, silently — or an error
+  channel in an engine with no thread stack of its own. Naming the difference costs one paragraph and
+  keeps both engines honest; pretending it away costs a program's correctness on the one path a gate
+  is least likely to reach. `kept`.
+- **R129-05 — one layer of nesting, and it is a rule rather than an accident.** A thread a program
+  started may itself call `par_run` and see every core — the evaluator clears `IN_WORKER` for it, and
+  C never set it — while a `par_run` worker may not start more threads: a nested `par_run` reached
+  inside a chunk runs in place. A pool that spawns pools multiplies threads by threads, and a number
+  a program asked for must not quietly become the number a scheduler decided. The flag that enforces
+  it was already there for `par_run`; this version gives it a second meaning instead of a second
+  mechanism. `kept`.
+- **R129-06 — the compiled runtime header had drifted, and gate 6 caught it before a commit.** Adding
+  the thread runtime to `cgen.rs` changed what `karat build --emit-runtime` writes, and
+  `bootstrap/karatc/krt_runtime.h` was still the v1.04 text: `bootstrap/selfhost.ps1` section 1 went
+  red with `has drifted from karat build --emit-runtime` (71,098 B on disk, 74,062 B emitted). The
+  header is the runtime the `karatc`-built binaries link against, so a drift there is two runtimes
+  with one name. Regenerated from the emitter, the gate's first section is green and the fixpoint is
+  untouched (158,912 B, 4/4) — which is also the proof that the header is not part of the fixpoint
+  and only of what `cc` sees. `fixed`.
+- **R129-07 — two sentences this repository shipped in v1.04 were false, and this pass found both.**
+  (a) "a worker may print nothing": measured, a four-chunk `par_run` prints its four lines, because
+  every `println` locks `std::io::stdout()` for its own line. What is true is narrower and more
+  useful — a worker *may* print, and the order **across** workers is the scheduler's, so a chunk
+  whose output must appear in order cannot be the one that prints it. (b) "the image's own `par_run`
+  in `karatn` is still the serial loop": false since **v1.00**, whose `bootstrap/karatn/src/main.krt`
+  emits four moves and `call_l(S, C, LBL_PART)` — the image has spawned since that version, and only
+  a stale comment beside the code said otherwise. Both statements are corrected in `12 § 9`, `11 § 4`,
+  `09`, `CHANGELOG v1.04` and the v1.04 baseline of `AGENTS.md`; the bookkeeping of a repository is a
+  claim like any other and this is what it looks like when one is caught. `fixed`.
+- **R129-08 — the two compiled compilers decline the pair, each in its own words, and the gate prints
+  the words.** `karatc` stops at the second join: ``line 80: cannot type this `let` (at `;`)`` — and
+  `karatc`'s line numbers are zero-based, so that is line 81 of the file, which is the kind of
+  detail a quotation in a document has to get right. `karatn` does not reach the type pass:
+  `cannot parse near byte 24040 (check 21)` at the first `thread_start`, because a path as a call
+  argument is a form its parser does not have — a *different* gap from `par_run`, which the mirror
+  does lower. Both are recorded rather than papered over, and `bootstrap/subset.ps1` gains the two
+  rows that make them measurements: `threads` in the built table (`3/3` now) and `threads` in the
+  refusal table (`6 refused`). `kept`.
+- **R129-09 — one fixture moved eight counters, exactly as R128-08 predicted.** `check examples
+  vendor` 20 → **21** crates and files; `diff` 84 → **85** files / 173,418 → **173,818** tokens;
+  `shape` 84 → **85** / 1,200 → **1,202** items; `census` 84 → **85** / 781 → **783** functions /
+  16,513 → **16,546** statements; `agree` 22 → **23** checks; `proofs` 12 → **15** crates / 114 →
+  **127** comparisons; `subset` 10/10 + 2/2 + 5 → 10/10 + **3/3** + **6**; `tools/karat` 15,999 →
+  **16,215** lines (`cgen.rs` 6,044 → 6,169, `interp.rs` 1,841 → **1,932**). Every one of them is a
+  sentence in `00 § Canonical` or in a baseline, and the reason they are written down is that a
+  counter nobody re-measured is a document that lies by staying still. `kept`.
+- **R129-10 — what the pair is not, said in the same section that ships it.** No channel, no mutex, no
+  thread-local storage, no scheduler: a handle is a number and a join is one blocking read. A global
+  is per-thread in the evaluator and shared in `c`, so a thread that publishes through a global is a
+  trap in one engine and a race in the other — named in `12 § 8.83` rather than discovered later. The
+  next step on this rung is a heap two threads can name, and this version does not pretend the
+  handle is it. `kept`.
