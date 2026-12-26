@@ -64,6 +64,11 @@ $cases = @(
     # because the evaluator has no device and says so (`12 § 8.47`, `12 § 9`).
     @{ name = 'compute';  files = @('vendor/math/src/lib.krt','examples/compute/src/main.krt');     args = @() }
     @{ name = 'accel';    files = @('vendor/math/src/lib.krt','examples/accel/src/main.krt');       args = @(); mask = '(?m)^device\s+.*$' }
+    # `parallel` is the crate the evaluator's `par_run` was missing. `karatc` accepts it because
+    # `par_run` and `cores()` are lowered there since v0.47; what is new in v1.04 is that `karat run`
+    # spreads the chunks too, so the two `… in … ms` lines are a measurement in three engines
+    # (`12 § 9`).
+    @{ name = 'parallel'; files = @('examples/parallel/src/main.krt');                              args = @() }
 )
 
 # Crates the `c` backend accepts but the compiler in `bootstrap/karatc` does not — yet. The gate
@@ -173,6 +178,22 @@ foreach ($case in $cases) {
     }
     if ($mine -ceq $ran -and $codeMine -eq $codeRun) { $passed++ }
 }
+
+# The evaluator's `par_run` is the machine's cores now, and a claim like that is a measurement or it
+# is nothing (`12 § 9`). `examples/parallel` prints its own two numbers; what is read here is the
+# *evaluator's* pair, because that is the engine v1.04 changed. A compiled image's ratio is
+# `bootstrap/karatn.ps1`'s business (`12 § 8.79`), and at 1,000,000 iterations the `c` binary spends more time making
+# twelve threads than walking the range — its pair is 1 ms against 2 ms and is deliberately not
+# asserted, which is why the crate prints the numbers instead of deciding a verdict.
+$parText = [IO.File]::ReadAllText((Join-Path $work 'parallel.run.txt'))
+$parSeqV = [regex]::Match($parText, '(?m)^\s+seq (\d+)').Groups[1].Value
+$parParV = [regex]::Match($parText, '(?m)^\s+par (\d+)').Groups[1].Value
+$msSeq = [int][regex]::Match($parText, 'seq \d+ in (\d+) ms').Groups[1].Value
+$msPar = [int][regex]::Match($parText, 'par \d+ in (\d+) ms').Groups[1].Value
+$coresUsed = [regex]::Match($parText, '(?m)^\s+cores (\d+)').Groups[1].Value
+$ratio = [math]::Round($msSeq / [math]::Max($msPar, 1), 1)
+Say ($parSeqV -eq $parParV -and $msSeq -gt 50 -and $msPar * 2 -lt $msSeq) `
+    ("the evaluator ran par_run on $coresUsed core(s): $msPar ms against $msSeq ms on one core (${ratio}x), sum $parParV (v1.04)")
 
 Write-Host ""
 Write-Host "== the crates the `c` backend builds and karatc does not, yet"

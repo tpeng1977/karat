@@ -1,0 +1,59 @@
+//! parallel: one sum from one core and from every core, in *both* engines.
+//!
+//! Until v1.04 `par_run` meant two different things. In the compiled binary it spread the chunks
+//! over `cores()` threads (`12 § 9`); in `karat run` it ran them in order and added the answers,
+//! which is the same number and no parallelism at all — a parity claim with a hole in it. The
+//! evaluator now gives each worker its own evaluator over the same parsed tree (`Arc<Program>`),
+//! because the evaluator's environment is `Rc`/`RefCell` and cannot be shared across threads; the
+//! sum is a wrapping add, so the order the chunks finish in cannot change the answer.
+//!
+//!     karat run   examples/parallel
+//!     karat build examples/parallel --run
+//!
+//! The two `… in … ms` lines are what a gate reads: `bootstrap/subset.ps1` requires the threaded
+//! line of `karat run` to have used at most half the time of the one-core line, which is the same
+//! assertion `bootstrap/karatn.ps1` makes about a compiled image (`12 § 8.79`). Nothing else in the output
+//! depends on the clock, so two engines agree on every byte of it once the numbers are masked.
+
+/// One chunk: `i % 7` added up over `[lo, hi)`. Integer-only, so nothing here depends on
+/// floating-point order and two threads cannot round differently.
+fn work(lo: i64, hi: i64) -> i64
+    req { 0 <= lo && lo <= hi }
+    ens { 0 <= result }
+{
+    let mut i = lo;
+    let mut s = 0;
+    while i < hi
+        invariant { lo <= i }
+        invariant { i <= hi }
+        decreases { hi - i }
+    {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
+
+fn main() {
+    let n = 1000000;
+    let chunks = cores();
+    println!();
+    println!("  karat parallel · one sum, one core and every core, in both engines (`12 § 9`)");
+    println!("  cores {}", chunks);
+    println!("  range 0..{} in {} chunk(s)", n, chunks);
+
+    // One core: the whole range through the same chunk function, one call.
+    let t0 = now_ms();
+    let seq = work(0, n);
+    let t1 = now_ms();
+
+    // Every core: the same range cut into `cores()` chunks by the runtime, not by this program.
+    let t2 = now_ms();
+    let par = par_run(0, n, chunks, work);
+    let t3 = now_ms();
+
+    println!("  seq {} in {} ms", seq, t1 - t0);
+    println!("  par {} in {} ms", par, t3 - t2);
+    println!("  agree {}", seq == par);
+    println!();
+}

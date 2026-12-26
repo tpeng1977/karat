@@ -574,7 +574,10 @@ fn cmd_run(paths: &[String], flags: &Flags) -> ExitCode {
         shot_dir: flags.shot.clone().map(PathBuf::from),
         every: flags.every.unwrap_or(30),
     };
-    let mut it = interp::Interp::new(&prog, opts);
+    // The program goes in an `Arc`: `par_run` hands each worker its own evaluator over the same
+    // tree, and a worker thread cannot borrow `prog` from this stack (`docs/12 § 9`).
+    let prog = std::sync::Arc::new(prog);
+    let mut it = interp::Interp::new(prog.clone(), opts);
     it.argv = flags.rest.clone();
     let r = it.run(&prog);
     if flags.time {

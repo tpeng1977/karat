@@ -3331,3 +3331,65 @@ had measured and a gate that had been silently unable to finish.
   compiles `http-demo` and compares its output against `karat run`, and `bootstrap/subset.ps1` does
   the same for the C backend. Both are green after the edit, which is the only reason it is safe to
   edit a printed paragraph. `kept`.
+
+## Pass 128 — v1.04, the evaluator gets its cores
+
+- **R128-01 — `par_run` in `karat run` was a loop, and the parity claim was true of the answer and
+  false of the machine.** `12 § 9` said all four calls are lowered by every engine; for `par_run`
+  that meant the evaluator computed the same sum by doing the work serially. A repository that
+  measures parallelism in the image and assumes it in the interpreter is measuring its own
+  intention. The interpreter now spawns `min(cores(), chunks)` threads with a contiguous chunk run
+  each and adds the partials after the join, which is the same decomposition as `krt_par_run` and
+  as the emitted runner, so the sum is a property of the program. Measured on `examples/parallel`:
+  `seq 2999997 in 136 ms` against `par 2999997 in 31 ms`, 4.4×, asserted by gate 13 on the run it
+  just made. `fixed`.
+- **R128-02 — a worker cannot borrow the program, so the program became an `Arc`.** `run(&mut
+  self, prog: &Program)` hands the body a reference with the caller's lifetime; `std::thread::spawn`
+  demands `'static`, and the borrow checker refuses the obvious version. The alternatives were a
+  deep clone per worker — which makes the cost of parallelism scale with the size of the program
+  instead of the size of the job — or a raw pointer and an `unsafe` claim that the program is
+  immutable. It *is* immutable after `parse`, so `Arc<Program>` states that in the type system and
+  costs one atomic increment per worker. One construction point (`main.rs`) was rewritten, which is
+  why the change is eight lines there and not a refactor. `kept`.
+- **R128-03 — the constants were the trap, and a crate the gate already ran caught it.** `run()`
+  installed the prelude — crate-level `const`s and `impl` associated constants — once, then
+  executed `main`. A worker that starts at the body therefore starts without `GRID_W`, and
+  `examples/compute` said `error: runtime: undefined name GRID_W` the first time it ran under the
+  new path. That crate is in gate 13 and in gate 10, so the defect could not have been shipped
+  quietly; the fix is `prelude()` as a step each worker runs, which is O(constants) per worker and
+  not O(body), and the failure sentence is written into `12 § 9` so the next person to touch this
+  path starts from it. `fixed`, and the diagnosis is the version's most useful paragraph.
+- **R128-04 — a worker may print nothing and may not write a global the parent reads back.** Each
+  worker builds its own `Interp`, so it owns its frames, its globals and its output. This is a
+  *difference* from `krt_par_run`, where the threads share one address space and one `println`
+  buffer, and it is named rather than hidden: the language has no atomics, so a shared counter would
+  be a data race with a lock in front of it, and the answer a program gets back from `par_run` is
+  the sum — which is the interface. A crate that wants to publish more than a sum needs
+  `thread::spawn` and a channel, which is the rung's next step and not this version's. `kept`.
+- **R128-05 — nesting degrades to the sequential path, by decision.** A `par_run` reached inside a
+  worker sees `thread_local! IN_WORKER` and runs the loop. The alternative — a pool that spawns
+  pools — multiplies threads by threads and turns a 12-thread machine into 144 contenders on a
+  scheduler that has no idea what the chunks are worth. A single-core host takes the same
+  sequential path, so the program is correct everywhere and parallel where the host is; `cores()`
+  is still the host's number rather than a constant (`AGENTS.md` rule 10). `kept`.
+- **R128-06 — the compiled binary prints 1 ms against 2 ms on the same crate, and that row is not
+  asserted.** At a million iterations four thread spawns cost more than the work. Asserting a ratio
+  there would have forced either a bigger `n` — which makes the gate slow — or a claim that the
+  compiled engine is slower than the interpreter, which is a statement about thread creation, not
+  about lowering. What the gate asserts is the sum, which all three engines answer identically.
+  The general rule this version re-states: a ratio below the size at which the parallelism pays for
+  itself measures the job, not the engine. `kept`.
+- **R128-07 — the assertion reads the log and its thresholds are chosen to fail loudly.** Gate 13
+  greps `seq (\d+)`/`par (\d+)`/`seq \d+ in (\d+) ms`/`par \d+ in (\d+) ms`/`cores (\d+)` out of
+  the run's own output and requires equal sums, `msSeq > 50` and `msPar * 2 < msSeq`. On a single-
+  core machine the last clause fails, exactly as gate 19b's accelerator clause does, and that is
+  the intended behaviour: a machine that cannot show a factor of two cannot certify this claim, and
+  a gate that passes anyway would be certifying nothing. `kept`, with the caveat stated where the
+  gate lives.
+- **R128-08 — adding one fixture crate moved five counters at once.** `examples/parallel` changed
+  `karat check examples vendor` from 19 files to 20, `diff`/`shape`/`census` from 83 files to 84,
+  `agree` from 21 checks to 22, gate 13 from 9/9 to 10/10 by `karatc` — and every one of those
+  numbers is written down in `00 § Canonical` or in a baseline paragraph. Nothing in this
+  repository is "just a demo": a fixture is a measurement, and the documentation face of adding
+  one is larger than the crate. Recorded here because the next crate will cost the same.
+  `kept`.

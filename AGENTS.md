@@ -64,6 +64,7 @@ examples/raytracer/    spheres, a plane, shadows and mirror bounces — P3 on st
 examples/physics/      the figure-eight three-body orbit under RK4: energy drift and closure, measured
 examples/http-demo/    HTTP/1.1 parse + route + serialise over a corpus; no socket, on purpose — every engine compiles it
 examples/http-serve/   the same router behind a real listener: four requests over 127.0.0.1 and ::1, both engines identical
+examples/parallel/     the crate that reads its own two numbers: par_run over cores() chunks, seq vs par, one sum
 vendor/                the vendored slice the examples import — two libraries, three declarations
 vendor/math/           Vec3, Ray, Rng, clamp/lerp/gamma: real code, lowered by both engines
 vendor/cli/            arguments, padded rows, rules, scientific notation: real code, `run` only (`[str]`)
@@ -109,7 +110,7 @@ tests/native.ps1       the eighth gate: for every crate under tests/native, inte
 tools/karat/           the CLI itself (Rust, std only, no dependencies)
   src/lex.rs           tokens: operators, literals, escapes, nested comments (262 lines)
   src/parse.rs         AST + recursive descent + Pratt precedence; skips non-executable items
-  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,613 lines)
+  src/interp.rs        tree-walking evaluator, builtins, methods, the `ui` bridge (1,841 lines)
   src/ui.rs            display list `Cmd`, Win32/GDI host, offscreen renderer (675 lines)
   src/png.rs           PNG writer: CRC-32 + Adler-32 + stored deflate, no crate (92 lines)
   src/native.rs        the direct backend: AST -> x86-64 -> PE32+, with a runtime made of
@@ -2221,3 +2222,43 @@ What rung D still lacks is only the dialect now — `&[u8]`, `?`, `b"…"`, `[..
 subset (rung B) — plus a routable address, a timeout, a non-blocking socket and UDP, which are
 `__ws`'s (`12 § 8.76`). Rung E's `thread::spawn` (the two `__th*` builtins take an address and one
 pointer, not a closure) and rung F are untouched by this version.
+
+## Baseline, re-measured 2026-12-26, after the evaluator got its cores
+
+v1.00 put every core behind `par_run` in the image and left the evaluator a loop, and said so in as
+many words. This version closes that gap: `karat run` now spawns `min(cores(), chunks)` threads with
+a contiguous run of chunks each, every worker a fresh `Interp` over the crate's own `Arc<Program>` —
+the program is immutable after `parse`, so sharing it is the only lock-free way to hand a thread a
+stack — and adds the partial sums after the join. Each worker installs the prelude it needs:
+`prelude()` is a step now, and a version that skipped it made `examples/compute` say `error:
+runtime: undefined name GRID_W`. The same ownership is why a worker may print nothing and may not
+leave a value in a global for the parent to read back — separate globals, separate output — and why
+a `par_run` reached inside a worker runs the sequential loop (`thread_local! IN_WORKER`), the same
+path a single-core host takes: the program is correct everywhere and parallel where the host is.
+
+`examples/parallel` is the fixture that reads both numbers: 1,000,000 elements of a two-term body in
+`cores()` chunks, run once sequentially and once through `par_run`, printing both sums, both clocks
+and `agree` — `cores 12`, `seq 2999997 in 136 ms`, `par 2999997 in 31 ms` (4.4×). Its `work` carries
+`req`/`ens` and two invariants (6 operations proved, 3 checks kept), so the parallel path is
+proof-carrying like every other crate. The compiled binary of the same crate prints the same two
+sums with 1 ms and 2 ms: at a million iterations four thread spawns cost more than the work, and gate
+13 asserts the sum for the compiled engine, not the ratio.
+
+Gates after this version: `check examples vendor --deny-warnings` exit 0 over **20 crates / 20
+files** (the new crate adds one of each); `bootstrap/diff.ps1` **84 files / 173,418 tokens / 0**;
+`bootstrap/shape.ps1` **84 files / 1,200 items / 1 skipped form / 0**; `bootstrap/census.ps1`
+**84 files / 781 functions / 16,513 statements / 0**; `tests/agree.ps1` **22 checks / 0 failures**
+(11 crates inside `karatc`'s subset, 7 refused); `bootstrap/subset.ps1` **10/10 by `karatc` + 2/2 by
+`karat build` + 5 refused**, plus the new assertion — `the evaluator ran par_run on 12 core(s):
+31 ms against 136 ms on one core (4.4x), sum 2999997 (v1.04)`. `bootstrap/karatn.ps1` is unchanged
+at **190/190**: `karatn` is Rust-free and no `.krt` byte under `bootstrap/` moved, so the image it
+writes is the same image — and the same is true of `tests/native.ps1` (26/26 over 328,704 B),
+`tests/proofs.ps1` (12 crates / 114 / 0), `bootstrap/selfhost.ps1` (fixpoint 158,912 B, 4/4),
+`bootstrap/ladder.ps1` (7/7), `bootstrap/gui.ps1` (21/21) and `tests/run.ps1` (6/6). The evaluator
+got faster; every answer it gives is the one it gave before.
+
+What rung E still lacks is `thread::spawn`: the two `__th*` builtins take a function address and one
+pointer, not a closure, so the library cannot yet hand a program a thread that returns a value, and
+`par_run`'s worker is not a place to publish anything but a sum. Nested parallelism is sequential by
+decision. The image's own `par_run` is still the serial loop in `karatn`. Rung F is untouched by
+this version, as it was by the last four.

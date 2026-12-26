@@ -196,7 +196,7 @@ thread's stack owns.
 
 `par_run` is the first thing in the language that uses those two calls on a program's behalf: since
 v1.00 it takes `min(cores(), n)` threads and hands each a contiguous run of the `n` pieces, so a
-crate that asks for "every core" gets them without writing a gate, a cell or a join
+crate that asks for "every core" gets them without writing a gate, a cell or a join, and in `karat run` as well since v1.04 — there each worker gets a fresh interpreter over the same program, its own globals and its own prelude (`12 § 9`)
 (`12 § 8.79`). The contract it puts on `work` is the same one a thread would: it may allocate — the
 arena is locked — and it may not touch anything another piece also touches. `gpu_run` is still the
 serial loop in an image, because there is no `OpenCL.dll` to load.

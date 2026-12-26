@@ -4855,6 +4855,30 @@ own clock, 64,000,000 elements in 4096 chunks: `seq` 750 ms, `par_run` 141 ms, `
 cores, so the two rows are comparable rather than two different experiments. `gpu_run` in an
 image is still the serial loop: there is no `OpenCL.dll` to `LoadLibrary`, no kernel to translate
 and no device to pick, and `gpu_device()` says `none (karatn)` rather than naming one.
+
+**The evaluator path since v1.04.** `karat run` was the last engine still spending one core on
+`par_run`: the same answer by construction, and no parallelism at all, which made "every engine
+lowers the same four calls" true of the answer and false of the machine. The interpreter now does
+what the image and the runtime do — `min(cores(), chunks)` threads, each running a fresh `Interp`
+over the crate's own `Arc<Program>`. The program is immutable, so sharing it is the only lock-free
+way to hand a worker a stack; each worker gets its own globals and its own crate constants, which
+is why `prelude()` runs *inside* each thread rather than once before the spawn (a version that
+skipped it made `examples/compute` say `error: runtime: undefined name GRID_W`), and why a worker
+may print nothing and may not leave a value in a global for the parent to read back. A
+`thread_local! IN_WORKER` makes a `par_run` reached inside a worker sequential: there is no
+scheduler to nest into, and a pool that spawns pools multiplies threads by threads. Chunk
+decomposition, the wrapping `u64` sum and the caller's `chunks` are the same expressions as above
+in this section, so the arithmetic is the program's and not the machine's. Measured by
+`examples/parallel` — a crate that runs the range sequentially and then through `par_run` and
+prints both sums and both clocks — `n = 1,000,000` in `cores()` chunks: `seq` 2999997 in 136 ms,
+`par_run` 2999997 in 31 ms, 4.4×. The ratio moves with the machine — a second run on this box
+while six gates were compiling gave 39 ms, 3.5× — which is why `bootstrap/subset.ps1` asserts that
+the two sums agree and that a factor of two is beaten, on the run it just made, rather than a
+constant written down here. The compiled binary of the same crate prints the same two sums with
+1 ms and 2 ms: at a million iterations the thread spawns cost more than the work, which is a
+property of the size of the job and not of the lowering, so that row is deliberately **not**
+asserted — a ratio that flips sign below a million elements is a measurement of the job, not a
+defect in the engine.
 ## 10. Speed: the requirements, not the wish list
 
 `00 § AI compute` says which workloads decide whether this language is worth writing: the ones

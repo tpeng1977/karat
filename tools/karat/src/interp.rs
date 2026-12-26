@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::parse::{Block, Expr, FnDecl, Pat, Program, Stmt};
@@ -24,6 +25,13 @@ pub enum Ctl {
 }
 
 pub type R<T> = Result<T, Ctl>;
+
+thread_local! {
+    /// Set in a `par_run` worker: a chunk that itself calls `par_run` runs its own chunks in
+    /// order rather than spawning threads from a thread. One level of nesting is the shape the
+    /// language offers, and a worker that spawned workers would be a thread pool nobody asked for.
+    static IN_WORKER: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
 
 fn err<T>(msg: impl Into<String>) -> R<T> {
     Err(Ctl::Err(msg.into()))
@@ -276,10 +284,13 @@ pub struct Interp {
     pub argv: Vec<String>,
     /// Open sockets, by handle (`docs/12 § 8.81`).
     net: NetTable,
+    /// The parsed program, kept so that `par_run` can hand a worker thread its own evaluator
+    /// over the same tree (`docs/12 § 9`: every core, in the evaluator too).
+    prog: Arc<Program>,
 }
 
 impl Interp {
-    pub fn new(prog: &Program, ui_opts: UiOpts) -> Interp {
+    pub fn new(prog: Arc<Program>, ui_opts: UiOpts) -> Interp {
         let mut it = Interp {
             fns: HashMap::new(),
             methods: HashMap::new(),
@@ -292,6 +303,7 @@ impl Interp {
             argv: Vec::new(),
             ui_opts,
             net: NetTable { next: 1, slots: HashMap::new() },
+            prog: prog.clone(),
         };
         for f in &prog.fns {
             it.fns.insert(f.name.clone(), Rc::new(f.clone()));
@@ -308,10 +320,15 @@ impl Interp {
         it
     }
 
-    pub fn run(&mut self, prog: &Program) -> Result<(), String> {
+    /// The crate's constants, evaluated into this evaluator. `run` does this before `main`, and a
+    /// `par_run` worker needs the same prelude: without it every `const` in the crate is an
+    /// undefined name inside a chunk (`12 § 9`). `examples/compute` is the crate that found it —
+    /// `GRID_W` is a `const`, and `par_run` had never been asked to read one from a worker.
+    fn prelude(&mut self) -> R<()> {
+        let prog = self.prog.clone();
         let globals = self.globals.clone();
         for (name, e) in &prog.consts {
-            let v = self.eval(e, &globals).map_err(|c| self.describe(c))?;
+            let v = self.eval(e, &globals)?;
             self.consts.insert(name.clone(), v);
         }
         // An associated constant is a crate constant whose key carries the type it belongs to:
@@ -321,10 +338,15 @@ impl Interp {
         // imports `ui` without carrying `vendor/ui`'s text; this is the general form of it.
         for imp in &prog.impls {
             for (name, e) in &imp.consts {
-                let v = self.eval(e, &globals).map_err(|c| self.describe(c))?;
+                let v = self.eval(e, &globals)?;
                 self.consts.insert(format!("{}::{}", imp.ty, name), v);
             }
         }
+        Ok(())
+    }
+
+    pub fn run(&mut self, _prog: &Program) -> Result<(), String> {
+        self.prelude().map_err(|c| self.describe(c))?;
         let Some(main) = self.fns.get("main").cloned() else {
             return Err("no `fn main()` in this crate".to_string());
         };
@@ -417,6 +439,57 @@ impl Interp {
         // with the compiled binary about which programs exist (`12 § 9`).
         if f.params.len() != 2 {
             return err(format!("`{name}` must take (chunk_lo, chunk_hi): two `i64` parameters"));
+        }
+        // Every core, in the evaluator too (`12 § 9`). Until v1.04 this loop ran the chunks in
+        // order, which made `par_run` mean "the same answer, slower" in `karat run` and "the same
+        // answer, in parallel" in the compiled binary — the one thing a parity claim cannot have.
+        // A worker gets its own `Interp` over the same `Arc<Program>`, because the evaluator's
+        // environment is `Rc`/`RefCell` and cannot be shared across threads; the sum is a
+        // wrapping add, so the order the chunks finish in cannot change the answer.
+        if which == "par_run" && n > 1 && !IN_WORKER.with(|b| b.get()) {
+            let cores = std::thread::available_parallelism().map(|c| c.get() as i64).unwrap_or(1);
+            if cores > 1 {
+                let threads = n.min(cores);
+                let mut handles = Vec::new();
+                for t in 0..threads {
+                    let prog = self.prog.clone();
+                    let opts = self.ui_opts.clone();
+                    let name = name.clone();
+                    handles.push(std::thread::spawn(move || -> Result<i64, String> {
+                        IN_WORKER.with(|b| b.set(true));
+                        let mut it = Interp::new(prog, opts);
+                        if let Err(c) = it.prelude() {
+                            return Err(it.describe(c));
+                        }
+                        let Some(f) = it.fns.get(&name).cloned() else {
+                            return Err(format!("`par_run` names `{name}`, which this crate does not define"));
+                        };
+                        let mut part: u64 = 0;
+                        let mut i = t;
+                        while i < n {
+                            let (a, b) = chunk_bounds(lo, hi, n, i);
+                            match it.call_decl(&f, vec![Value::Int(a), Value::Int(b)], None) {
+                                Ok(v) => match v.as_int() {
+                                    Ok(x) => part = part.wrapping_add(x as u64),
+                                    Err(e) => return Err(it.describe(e)),
+                                },
+                                Err(c) => return Err(it.describe(c)),
+                            }
+                            i += threads;
+                        }
+                        Ok(part as i64)
+                    }));
+                }
+                let mut total: u64 = 0;
+                for h in handles {
+                    match h.join() {
+                        Ok(Ok(v)) => total = total.wrapping_add(v as u64),
+                        Ok(Err(m)) => return err(m),
+                        Err(_) => return err("a `par_run` worker thread panicked"),
+                    }
+                }
+                return Ok(Value::Int(total as i64));
+            }
         }
         let mut total: u64 = 0;
         for i in 0..n {

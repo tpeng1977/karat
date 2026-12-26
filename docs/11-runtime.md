@@ -27,7 +27,7 @@ crate dir ─▶ Karat.toml ─▶ .krt files ─▶ lex ─▶ parse ─▶ Pro
 |---|---|---|
 | `src/lex.rs` | 253 | tokens: multi-char operators, `0x`/`0b`/`0o`, `_`, exponents, suffixes, escapes, nested `/* */` |
 | `src/parse.rs` | 1,142 | AST + recursive descent + Pratt precedence; skips items it does not execute; keeps the types the backend needs |
-| `src/interp.rs` | 1,768 | values, environments, statements, calls, builtins, methods, `ui` bridge |
+| `src/interp.rs` | 1,841 | values, environments, statements, calls, builtins, methods, `ui` bridge |
 | `src/ui.rs` | 634 | display list `Cmd`, Win32/GDI host, offscreen renderer |
 | `src/png.rs` | 84 | PNG encoder: CRC-32, Adler-32, stored deflate — no crate for it |
 | `src/cgen.rs` | 6,044 | the `c` backend (`12`): AST to C, C runtime inline, and the interval/trip-count analysis that deletes the checks it can prove — no crate for it |
@@ -151,14 +151,18 @@ not one of them. Until `12 § 8.11` gave `karatn` a driver, the direct backend c
 `bootstrap/karatn/examples/args-file.krt` is the fixture that would have caught it, and the gate
 runs it now.
 
-The evaluator runs all three engines **sequentially and in the same order**, using the same
-128-bit chunk expression the compiled runtime uses, and `gpu_device()` answers
-`none (interpreter)`. That is not a limitation to fix: it is what makes the interpreter the
-reference for the compiled program. If `karat run` parallelised differently, "the two runtimes
-agree" would stop being a statement about the language and become a statement about scheduling.
-`gpu_run` under `karat run` therefore costs the same as `par_run` — the interpreter has no
-device — and the number a program prints is identical in all three cases, which is exactly the
-property `examples/accel` is built to demonstrate.
+The evaluator runs `par_run` on **every core too since v1.04** — `min(cores(), chunks)` threads, a
+fresh `Interp` per worker over the crate's own `Arc<Program>`, each worker installing the crate's
+constants through `prelude()` — using the same 128-bit chunk expression the compiled runtime uses,
+which is what keeps "the two runtimes agree" a statement about the language rather than about
+scheduling: the decomposition is the program's, and the sum is a wrapping sum, so finishing order
+cannot change the answer. A `par_run` reached inside a worker, and a single-core host, take the
+sequential path (`thread_local! IN_WORKER`); the parts a worker owns are its frames, its globals and
+its output, so a chunk may print nothing and may not leave a value in a global (`12 § 9`).
+`gpu_device()` answers `none (interpreter)` and `gpu_run` under `karat run` costs the same as
+`par_run` — the interpreter has no device — and the number a program prints is identical in all
+three cases, which is exactly the property `examples/accel` and `examples/parallel` are built to
+demonstrate.
 
 ## 5. The window, in two hosts
 

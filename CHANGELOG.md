@@ -1,3 +1,50 @@
+## v1.04 — every core in `karat run`: `par_run` stops being a loop
+
+v1.00 gave the image its cores and named what it left behind: `par_run` in `karat run` was a
+sequential loop. Same answer, no parallelism. That belonged in a parity claim, and it was false of
+the machine — the one place in the toolchain where "every engine lowers the same four calls" meant
+"the same result after a different amount of waiting". The evaluator now spawns.
+
+The shape is the image's and the runtime's: `min(cores(), chunks)` threads, each with a contiguous
+run of chunks, each with its own slice, and the partial sums added after the join. What an
+interpreter needs that compiled code does not is a stack and globals, so each worker builds a fresh
+`Interp` over the crate's own `Arc<Program>` — promoted to `Arc` because the program is immutable
+after `parse` and sharing it is the only lock-free way to hand a thread a thousand parsed items —
+and each worker therefore owns its frames, its globals and its constants. The constants were the
+trap: `run()` used to install the prelude once and then execute `main`, so spawning straight into
+the body left `examples/compute` saying `error: runtime: undefined name GRID_W`. `prelude()` is a
+step now, run inside every worker, and the failure is written down in `12 § 9` instead of being
+rediscovered. Two consequences are named rather than fixed: a worker may print nothing and may not
+leave a value in a global for the parent to read back. A `par_run` reached *inside* a worker stays
+sequential, through a `thread_local! IN_WORKER`, because a pool that spawns pools multiplies threads
+by threads and there is no scheduler to nest into; a single-core host takes the same sequential
+path, so the program is correct everywhere and parallel where the host is.
+
+`examples/parallel` is the crate that reads both numbers: 1,000,000 elements of a two-term body in
+`cores()` chunks, once sequentially and once through `par_run`, printing both sums and both clocks
+and `agree`. `seq 2999997 in 136 ms`, `par 2999997 in 31 ms`, `cores 12` — 4.4×, same sum. Its body
+carries `req`/`ens` and two invariants, so it is proof-carrying like every other crate (6 operations
+proved, 3 checks kept). `bootstrap/subset.ps1` grew one `$cases` row and one assertion, and the
+assertion reads the log rather than a constant: `the evaluator ran par_run on 12 core(s): 31 ms
+against 136 ms on one core (4.4x), sum 2999997 (v1.04)`. That is the first gate in this repository
+that measures the *interpreter's* parallelism — until now it was assumed by the parity argument.
+
+The compiled binary of the same crate prints 1 ms against 2 ms. That is not a defect in the lowering
+and it is deliberately not asserted: at a million iterations four thread spawns cost more than the
+work, so a ratio that flips sign below a million elements is a measurement of the job. What is
+asserted is the answer, and all three engines answer `2999997`.
+
+Gates: `karat check examples vendor --deny-warnings` 20 crates / 20 files / 0 warning;
+`bootstrap/subset.ps1` 10/10 by `karatc` + 2/2 by `karat build` + 5 refused + the new assertion;
+`tests/run.ps1` 6/6; `tests/native.ps1` 26/26 over 328,704 B; `tests/proofs.ps1` 12 crates /
+114 comparisons / 0; `tests/agree.ps1` 22 checks / 0 failures (11 crates inside `karatc`'s subset,
+7 refused by name); `bootstrap/diff.ps1` 84 files / 173,418 tokens / 0; `bootstrap/shape.ps1`
+84 files / 1,200 items / 1 skipped form / 0; `bootstrap/census.ps1` 84 files / 781 functions /
+16,513 statements / 0; `bootstrap/karatn.ps1` 190/190; `bootstrap/gui.ps1` 21/21.
+
+Still open on rung E: `thread::spawn` — the two `__th*` builtins take a function address and one
+pointer, not a closure, so the library still cannot offer a thread to a program; the image's
+`par_run` in `karatn` is still the serial loop; and nested parallelism is sequential by decision.
 ## v1.03 — the serving half: a router over bytes, off a real socket
 
 v1.02 made a socket a number in the language. It left one thing undone, and it named it: `examples/
