@@ -118,6 +118,10 @@ $built = @(
     # reads the length and the sum back through the handle, so `heap_new`/`heap_push`/`heap_len`/
     # `heap_at` are measured in the `c` backend — the block only counts both if the lock is real.
     @{ name = 'shared-heap'; args = @() }
+    # v1.10 adds the seventh: `sched` hands 201 jobs to a scheduler of four workers and reads the
+    # results back through a shared heap, so `sched_new`/`sched_submit`/`sched_wait`/`sched_stop`
+    # are measured in the `c` backend — the counts only line up if the queue and the joins are real.
+    @{ name = 'sched'; args = @() }
 )
 
 
@@ -135,6 +139,7 @@ $refused = @(
     @{ name = 'channels' }
     @{ name = 'tls' }
     @{ name = 'shared-heap' }
+    @{ name = 'sched' }
 )
 
 

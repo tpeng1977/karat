@@ -290,6 +290,15 @@ struct Chan {
 /// anything two evaluators must share has to be cloned into the worker.
 type HeapRef = Arc<Mutex<Vec<i64>>>;
 
+/// One scheduler (docs/12 § 8.87): a queue of (function name, argument) jobs a program hands to
+/// threads it did not start. The evaluator cannot hand a job to another evaluator — an Interp is
+/// Rc/RefCell — so sched_wait runs the queued jobs on the calling thread, one after another.
+/// The values agree with the compiled engine; the clock is not the claim.
+struct Sched {
+    q: Mutex<VecDeque<(String, i64)>>,
+}
+type SchedRef = Arc<Sched>;
+
 thread_local! {
     /// One `Vec<i64>` per OS thread: the values of the thread-local slots this thread has written
     /// (`docs/12 § 8.85`). The slot count is process-wide; the storage is not.
@@ -324,6 +333,9 @@ pub struct Interp {
     /// Shared heaps this program named, by handle, shared with every thread it starts
     /// (`docs/12 § 8.86`). The handle is an index and no index is ever reused.
     heaps: Arc<Mutex<Vec<HeapRef>>>,
+    /// Schedulers this program made, by handle, shared with every thread it starts
+    /// (docs/12 § 8.87).
+    scheds: Arc<Mutex<Vec<SchedRef>>>,
 }
 
 
@@ -346,6 +358,7 @@ impl Interp {
             chans: Arc::new(Mutex::new(Vec::new())),
             tls_slots: Arc::new(AtomicUsize::new(0)),
             heaps: Arc::new(Mutex::new(Vec::new())),
+            scheds: Arc::new(Mutex::new(Vec::new())),
         };
 
         for f in &prog.fns {
@@ -514,12 +527,14 @@ impl Interp {
                     let chans = self.chans.clone();
                     let tls_slots = self.tls_slots.clone();
                     let heaps = self.heaps.clone();
+                    let scheds = self.scheds.clone();
                     handles.push(std::thread::spawn(move || -> Result<i64, String> {
                         IN_WORKER.with(|b| b.set(true));
                         let mut it = Interp::new(prog, opts);
                         it.chans = chans;
                         it.tls_slots = tls_slots;
                         it.heaps = heaps;
+                        it.scheds = scheds;
                         if let Err(c) = it.prelude() {
                             return Err(it.describe(c));
                         }
@@ -573,6 +588,45 @@ impl Interp {
     /// already busy to its core count, and a chunk that spawned more would multiply it. A thread
     /// this program started may itself ask for `par_run`'s cores — that is the program's decision,
     /// and the language does not parenthesise it.
+    /// The scheduler a handle names (docs/12 § 8.87).
+    fn sched_of(&self, h: i64) -> R<SchedRef> {
+        let t = match self.scheds.lock() {
+            Ok(g) => g,
+            Err(_) => return err("a scheduler lock was poisoned"),
+        };
+        if h < 1 || h as usize > t.len() {
+            return err(format!("unknown scheduler handle {h}"));
+        }
+        Ok(t[h as usize - 1].clone())
+    }
+
+    /// sched_submit(sched, work, arg): append one job. The job is a path, resolved here, because
+    /// a function is not a value this language carries (12 § 8.87).
+    fn sched_submit(&mut self, args: &[Expr], env: &Env) -> R<Value> {
+        if args.len() != 3 {
+            return err("sched_submit takes (scheduler, work, arg)");
+        }
+        let name = match &args[1] {
+            Expr::Path(p) if p.len() == 1 => p[0].clone(),
+            _ => return err("the second argument of sched_submit must be a function name"),
+        };
+        let Some(f) = self.fns.get(&name).cloned() else {
+            return err(format!("sched_submit names {name}, which this crate does not define"));
+        };
+        if f.params.len() != 1 {
+            return err(format!("{name} must take one i64: a job is handed one argument"));
+        }
+        let h = self.eval(&args[0], env)?.as_int()?;
+        let a = self.eval(&args[2], env)?.as_int()?;
+        let s = self.sched_of(h)?;
+        let mut q = match s.q.lock() {
+            Ok(g) => g,
+            Err(_) => return err("a scheduler lock was poisoned"),
+        };
+        q.push_back((name, a));
+        Ok(Value::Int(0))
+    }
+
     fn thread_start(&mut self, args: &[Expr], env: &Env) -> R<Value> {
         if args.len() != 2 {
             return err("`thread_start` takes (work, arg)");
@@ -598,6 +652,7 @@ impl Interp {
         let chans = self.chans.clone();
         let tls_slots = self.tls_slots.clone();
         let heaps = self.heaps.clone();
+        let scheds = self.scheds.clone();
         let body = std::thread::spawn(move || -> Result<i64, String> {
             // A thread the program started is not a `par_run` chunk: it may ask for the cores
             // itself, which is exactly what clearing this flag says.
@@ -606,6 +661,7 @@ impl Interp {
             it.chans = chans;
             it.tls_slots = tls_slots;
             it.heaps = heaps;
+            it.scheds = scheds;
             if let Err(c) = it.prelude() {
                 return Err(it.describe(c));
             }
@@ -1041,6 +1097,53 @@ impl Interp {
                     Err(_) => return err("a heap lock was poisoned"),
                 };
                 Ok(Value::Int(v))
+            }
+            // ---- a scheduler (`docs/12 § 8.87`) -----------------------------------------
+            // `sched_new` names a queue, `sched_submit` (special-cased above) appends a job,
+            // `sched_wait` runs them on this thread and answers how many ran, and `sched_stop`
+            // answers 0 because an evaluator has no workers to stop.
+            "sched_new" => {
+                if args.len() != 1 {
+                    return err("`sched_new` takes (workers)");
+                }
+                let mut t = match self.scheds.lock() {
+                    Ok(g) => g,
+                    Err(_) => return err("a scheduler lock was poisoned"),
+                };
+                t.push(Arc::new(Sched { q: Mutex::new(VecDeque::new()) }));
+                Ok(Value::Int(t.len() as i64))
+            }
+            "sched_wait" => {
+                if args.len() != 1 {
+                    return err("`sched_wait` takes (scheduler)");
+                }
+                let s = self.sched_of(a0.as_int()?)?;
+                let mut jobs: Vec<(String, i64)> = Vec::new();
+                {
+                    let mut q = match s.q.lock() {
+                        Ok(g) => g,
+                        Err(_) => return err("a scheduler lock was poisoned"),
+                    };
+                    while let Some(j) = q.pop_front() {
+                        jobs.push(j);
+                    }
+                }
+                let mut n = 0;
+                for (name, a) in jobs {
+                    let Some(f) = self.fns.get(&name).cloned() else {
+                        return err(format!("`sched_submit` named `{name}`, which this crate does not define"));
+                    };
+                    self.call_decl(&f, vec![Value::Int(a)], None)?;
+                    n += 1;
+                }
+                Ok(Value::Int(n))
+            }
+            "sched_stop" => {
+                if args.len() != 1 {
+                    return err("`sched_stop` takes (scheduler)");
+                }
+                self.sched_of(a0.as_int()?)?;
+                Ok(Value::Int(0))
             }
             "cores" => Ok(Value::Int(
                 std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1),
@@ -1571,6 +1674,10 @@ impl Interp {
                     // still has no first-class functions (`12 § 8.83`).
                     if path.len() == 1 && path[0] == "thread_start" {
                         return self.thread_start(args, env);
+                    }
+                    // sched_submit takes a path for the same reason (12 § 8.87).
+                    if path.len() == 1 && path[0] == "sched_submit" {
+                        return self.sched_submit(args, env);
                     }
                 }
                 let mut argv = Vec::with_capacity(args.len());

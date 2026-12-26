@@ -3618,3 +3618,41 @@ had measured and a gate that had been silently unable to finish.
   the header was regenerated (the out-of-range fix) and the header did not change at all, because
   the header is `cgen.rs`'s text and only `cgen.rs` moved the first time. Checking with `Get-FileHash`
   before re-running `selfhost` is cheaper than discovering it in `selfhost §1`. `kept`.
+
+## Pass 134 — v1.10, a queue of jobs a program hands over
+
+- **R134-01 — the fourth shape was the one every earlier demo could have used.** `thread_start`,
+  `chan_*`, `tls_*` and `heap_*` all require the program to start a thread and to keep its join
+  handle; a scheduler asks the program for work and keeps the threads itself. Writing it last was
+  right: `sched_submit` needs a heap handle to write an answer into (`v1.09`) and a channel if it
+  wants a stream (`v1.07`), so the scheduler is the piece that *uses* the other three rather than
+  a fourth alternative to them. `kept`.
+- **R134-02 — a job's return value is discarded, deliberately.** The easy shape was to collect
+  results per job, which would have needed a future or a handle per submission — a new type in a
+  language that has one integer. Discarding the value and pointing at the heap is the same answer
+  `v1.07` gave for messages, and it keeps the promise small enough to state: nothing is promised
+  before `sched_wait` returns. `kept`.
+- **R134-03 — one condition variable would have woken the wrong waiters.** Workers wait for work,
+  the waiter waits for emptiness; a single `cv` means a broadcast wakes both kinds, and the
+  program either spins or misses. Two variables, `job_cv` and `idle_cv`, plus `live` counted under
+  the queue's own lock so "queue empty" and "no job in flight" are the same fact. `kept`.
+- **R134-04 — `sched_stop` drains, and the demo shows the consequence.** The first cut set `stop`
+  and returned, which loses queued jobs — a "stop" that silently drops 200 submissions is a
+  scheduler that cannot be stopped safely at the end of a program. The loop condition became
+  `count == 0 && stop`, the workers drain, and the demo then submits once more to show the inline
+  rule from the other side. `kept`.
+- **R134-05 — the evaluator runs the jobs on the calling thread, and that is a value claim only.**
+  An `Interp` is `Rc`/`RefCell` and cannot cross a thread, so `sched_wait` pops and calls on this
+  thread. The temptation was to fake timing or to skip the queue entirely and answer 200 without
+  running anything — both would have made the demo's sum untestable in the evaluator. The counts
+  and the sums are real in both engines; the wall clock is not claimed anywhere. `kept`.
+- **R134-06 — the demo prints no scheduling fact.** 200 jobs into a block: the wait answers a
+  count, the heap answers a length, and the sum is a sum. Nothing prints which worker took which
+  job, the worker count, or the return value of a `heap_push`. Five runs of the binary were
+  byte-identical before the gate chain started, which is the check that the demo measures the
+  feature and not the schedule. `kept`.
+- **R134-07 — a two-line anchor cost one failed edit, and the lesson is mechanical.**
+  `[regex]::Escape` matches a substring, so `        let heaps = self.heaps.clone();` with no
+  leading newline also matched the twenty-space copy in `par_run` — the evaluator then would have
+  had a `scheds` cloned in one worker shape and not the other. Every anchor now carries a leading
+  newline or its neighbour line, and a `count != 1` throw before any write. `kept`.

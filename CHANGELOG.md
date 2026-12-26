@@ -1,3 +1,67 @@
+## v1.10 — a scheduler: jobs a program hands to threads it did not start
+
+`v1.07`, `v1.08` and `v1.09` gave two threads a queue, a private name and a shared block — three
+pieces of furniture, each of which requires the program to start the thread and to join it. The
+fourth, and the last piece of rung E, is the other shape: workers started once, a queue of work a
+program appends to, and one call that says everything handed over has run. Four builtins:
+`sched_new(n)` starts `n` workers (`n <= 0` takes one per core) and answers a handle,
+`sched_submit(s, work, arg)` appends the job `work(arg)` and answers `0`, `sched_wait(s)` waits
+for the queue to empty and answers how many jobs finished since the last wait, `sched_stop(s)`
+drains the queue, joins every worker and answers `0`.
+
+A job is a name, not a value: this language does not carry a function as a value, so
+`sched_submit` takes the path of a function that takes one `i64` and answers `i64` — the same
+reading `thread_start` gets, special-cased in the evaluator for the same reason. And a job's
+answer is not the scheduler's to keep: the return value is discarded, so a job that wants to be
+read writes into a heap handle (`v1.09`) or a channel (`v1.07`). That is the division of labour
+the three features were built for — **the scheduler decides which thread runs the work, the heap
+decides where the result lands** — and it is the one contract this version adds: what a job wrote
+may be visible at any moment between `sched_submit` returning and `sched_wait` returning, and
+nothing is promised before the wait.
+
+Two condition variables, because one cannot do both jobs: workers wait on `job_cv` for work, the
+thread inside `sched_wait` waits on `idle_cv` for `live` to reach zero. `live` is incremented under
+the lock that appends a job and decremented under the lock that pops one, so zero means every
+appended job finished — not that the queue happens to be empty while a worker still holds one. The
+queue (`fns`/`args`) starts at 64 entries and doubles under the lock, the same capacity rule 10
+answer `v1.09` gave a block; the worker array is allocated once and holds only the workers the OS
+actually created, so a stop joins a compact list.
+
+Two rules carried over from what already worked. If the OS refuses every thread, the submitting
+thread runs the job itself, the rule `par_run` uses — a scheduler that answered "nothing ran"
+because the OS said no would turn a resource shortage into a wrong answer. And `sched_stop` drains
+before it exits (`count == 0 && stop`), because "stop" means stop accepting, not discard; after a
+stop there is no worker left, so a later submission takes the inline path, which is the demo's
+last line.
+
+The evaluator cannot hand a job to another evaluator (an `Interp` is `Rc`/`RefCell`), so
+`Sched { q: Mutex<VecDeque<(String, i64)>> }` holds the same queue and `sched_wait` pops every
+pending job and runs it on the calling thread, answering how many it ran. The counts and sums are
+the compiled engine's; the clock is not the claim — and neither engine claims one.
+
+Measured (`examples/sched`, new): `main` makes a block and a scheduler of four workers, submits
+`job(i)` for `i` in `0..199`, and waits. 200 jobs finished, the block holds 200 elements, and the
+sum read back through `heap_at` is 39800 — twice the sum of 0..199. A second wait with nothing new
+answers 0, which is what makes the count "since the last wait"; then `sched_stop`, one more
+submission (the inline path) and one wait answering 1. Both engines print the same four lines
+(204 bytes, identical on five runs), `karat run examples/sched` and a binary of **265 KB** out of
+the same C; `karat check` counts 3 functions, 6 goals, no warnings.
+
+Gates, all fourteen green on the final binary (`shape` re-run alone after the chain, because it and
+`census` build the same `bootstrap/lexer` binary and collide): `check` 24 crates / 24 files /
+0 warnings; `agree` 27 checks / 0 (11 crate(s) inside `karatc`'s subset, 12 refused — `sched` is
+the new one); `subset` 10/10 + 7/7 + 10 refused; `proofs` 19 crates / 131 comparisons / 0; `gui`
+21/21; `ladder` 7/7; `native` 26/26, 328,704 B; `run` 6/6; `diff` 89 files / 175,178 tokens / 0;
+`shape` 89 files / 1,215 items / 0; `census` 89 files / 796 functions / 16,672 statements / 0;
+`karatn` 190/190; `selfhost` fixpoint 158,912 B (`1DC04031E6BEE7B9`), 4/4, with
+`bootstrap/karatc/krt_runtime.h` regenerated to **91,146 B / 2,387 lines**. `tools/karat` is
+**17,071 lines, 11 files** (`cgen.rs` 6,708, `interp.rs` 2,249).
+
+`karatc` and `karatn` refuse the four builtins by name like they refuse the three channel ones, the
+three thread-local ones and the four heap ones, and the direct backend lowers none of them yet.
+Rung E is complete with this version; what it still lacks is a clock (`sleep`, a timeout) — and
+rung F, the freestanding target, is the next rung.
+
 ## v1.09 — a heap two threads can name: one block, one lock, one length
 
 Rung E had three pieces of thread furniture and `v1.07`/`v1.08` landed two of them: a queue two

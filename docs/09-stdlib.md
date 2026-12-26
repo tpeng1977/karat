@@ -233,3 +233,11 @@ made it, so two threads hold two arrays; a handle is a number, so both threads r
 Each block carries its own lock and doubles from 8, so neither the number of blocks nor the number
 of elements is a capacity a program can run out of.
 
+A scheduler is the fourth shape and the one that removes the join (`12 § 8.87`): `sched_new(n)`
+starts *n* workers once (`n <= 0` takes one per core) and answers a handle,
+`sched_submit(s, work, arg)` appends the job `work(arg)`, `sched_wait(s)` waits for the queue to
+empty and answers how many jobs finished since the last wait, and `sched_stop(s)` drains and
+joins. A job is handed one `i64` and its return value is discarded — what a program reads is what
+the job wrote into a heap handle — so `examples/sched` submits 200 jobs into a block from four
+workers, the wait answers 200, the length is 200 and the sum is 39800, 204 bytes identical from
+both engines. `karatc` and `karatn` refuse the four names like the ten before them.

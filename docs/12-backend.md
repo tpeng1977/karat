@@ -5086,6 +5086,98 @@ functions, 6 goals, no warnings.
 **What it is not.** No pop, no insert, no free, no element type but `i64`, and no iteration callback
 — a program walks `heap_at` under its own loop and its own measures. A block is a length, a buffer
 and a lock; anything a container library would add on top is a library's job, not the runtime's.
+
+### 8.87 A scheduler: jobs a program hands to threads it did not start
+
+`§ 8.84`–`§ 8.86` give two threads a queue, a private name and a shared block — but every one of
+those requires the program to *start* the thread and to *join* it, which is one thread per
+handshake and a join the program has to keep around. The last piece of rung E is the other shape:
+workers started once, a queue of work a program appends to, and one call that says "everything I
+handed you has run".
+
+| call | meaning |
+|---|---|
+| `sched_new(n) -> i64` | starts `n` workers (`n <= 0` is one per core); answers a handle `>= 1` |
+| `sched_submit(s, work, arg) -> i64` | appends the job `work(arg)`; answers `0` |
+| `sched_wait(s) -> i64` | waits for the queue to empty; answers jobs done since the last wait |
+| `sched_stop(s) -> i64` | drains the queue, joins every worker; answers `0` |
+
+**A job is a name, not a value.** This language does not carry a function as a value, so
+`sched_submit` takes the *path* of a function that takes one `i64` and answers `i64` — the same
+reading `thread_start` gets (`§ 8.24`), special-cased in the evaluator for the same reason. The
+argument is an `i64` because a job that needs more is a job that writes into a heap handle
+(`§ 8.86`) or a channel (`§ 8.84`), and that is the division of labour the three features were
+built for: **the scheduler decides which thread runs the work, the heap decides where the result
+lands.**
+
+**The answer is not the scheduler's.** A worker's return value is discarded — a job that answers
+into thin air is a job whose answer nobody promised to keep. What a program reads is what the job
+wrote into shared memory, and it may be there at any moment between `sched_submit` returning and
+`sched_wait` returning; nothing is promised before the wait. That is the one contract this section
+adds, and the demo is written to it: `sched_wait`'s answer is a count (200), `heap_len` is a count
+(200) and the sum is a sum (39800) — none of them is the number a particular worker computed, so
+neither engine's ordering can change a printed byte.
+
+**Two condition variables, two directions.** A worker waits on `job_cv` for work; the thread
+inside `sched_wait` waits on `idle_cv` for `live` to reach zero. One variable cannot do both:
+broadcasting "there is work" would wake the waiters that want the queue empty, and broadcasting
+"the queue is empty" would wake workers that want it full. The counter `live` is incremented under
+the same lock that appends the job and decremented under the same lock that pops it, so a `live`
+of zero means every appended job has finished — not that the queue happens to be empty while a
+worker still holds one.
+
+**The queue grows; the workers do not.** `fns`/`args` start at 64 entries and double under the
+lock, exactly as the block in `§ 8.86` does — a ceiling on submissions is the capacity rule 10
+forbids. The worker *array* is allocated once from `n`, and only the workers the OS actually
+created are stored, so `sched_stop` joins a compact list rather than skipping holes.
+
+**When the OS refuses a thread, the submitting thread is the worker.** The rule `par_run` already
+uses (`§ 9`): if `sched_new` got zero threads, `sched_submit` runs the job itself, inline, and
+`sched_wait` still counts it. A scheduler that answered "nothing ran" because the OS said no would
+be a scheduler that turns a resource shortage into a wrong answer; a `sched_new` that got two of
+four workers runs the other jobs on the two it has.
+
+**`sched_stop` drains before it exits.** Its loop condition is `count == 0 && stop`, so a stop
+issued with 200 jobs still queued runs all 200 before the workers retire — "stop" means stop
+accepting, not discard. After the stop there is no worker left, so a later `sched_submit` follows
+the refusal rule above and runs inline; the demo's last line is that path, and it is why the line
+can be printed at all.
+
+**The evaluator: `sched_wait` is the worker.** An `Interp` is `Rc`/`RefCell` and cannot be handed
+to a thread, so `Sched { q: Mutex<VecDeque<(String, i64)>> }` holds the same queue and
+`sched_wait` pops every pending job and runs it on the calling thread, answering how many it ran.
+The counts and the sums are the compiled engine's; the *clock* is not the claim, and neither engine
+claims one — the values a program can observe through a heap handle are the same, which is what
+`tests/agree.ps1` and `tests/run.ps1` compare. `sched_new` answers the same handle numbering
+(1, 2, …) and `sched_stop` checks the handle and answers `0`.
+
+**Failure.** An unknown handle is `unknown scheduler handle` / `unknown scheduler handle {h}` in
+both engines, and a second argument that is not a one-name path is refused by name — in both
+engines, before any job runs. A worker that dies takes the process with it, exactly as a
+`thread_start` thread does (`§ 8.24`).
+
+**Measured, both engines, byte for byte.** `examples/sched`, 204 bytes, identical on five runs:
+
+```
+  karat scheduler · 200 jobs, four workers, one block (`12 § 8.87`)
+  done 200 len 200 sum 39800 want 39800 agree true
+  second wait answers 0 agree true
+  after stop one job answers 1 agree true
+```
+
+`main` makes a block (handle 1) and a scheduler of four workers, submits `job(i)` for `i` in
+`0..199`, and waits: 200 jobs finished, the block holds 200 elements, and their sum read back
+through `heap_at` is 39800 — twice the sum of 0..199, which is what `job` pushes. A second wait
+with nothing new answers `0`, which is what makes the count "since the last wait" rather than
+"since the scheduler was made". Then `sched_stop`, one more submission (the inline path), one wait
+answering `1`. `karat check` counts 3 functions, 6 goals, no warnings; the binary is 265 KB and
+gate 13 builds it as the seventh row of its second table.
+
+**What it is not.** No priority, no cancellation of a queued job, no future, no result channel,
+no promise about a job that submits another job (the second is appended and runs later, and
+`sched_wait` counts it like any other), and no fairness promise — which worker takes which job is
+the OS's decision, and the demo never prints it.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

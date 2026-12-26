@@ -323,6 +323,7 @@ static void krt_lock_leave(krt_lock* l) { LeaveCriticalSection(l); }
 static void krt_cv_init(krt_cv* c) { InitializeConditionVariable(c); }
 static void krt_cv_wait(krt_cv* c, krt_lock* l) { SleepConditionVariableCS(c, l, INFINITE); }
 static void krt_cv_wake(krt_cv* c) { WakeConditionVariable(c); }
+static void krt_cv_wake_all(krt_cv* c) { WakeAllConditionVariable(c); }
 #else
 typedef pthread_mutex_t krt_lock;
 typedef pthread_cond_t krt_cv;
@@ -332,6 +333,7 @@ static void krt_lock_leave(krt_lock* l) { pthread_mutex_unlock(l); }
 static void krt_cv_init(krt_cv* c) { pthread_cond_init(c, NULL); }
 static void krt_cv_wait(krt_cv* c, krt_lock* l) { pthread_cond_wait(c, l); }
 static void krt_cv_wake(krt_cv* c) { pthread_cond_signal(c); }
+static void krt_cv_wake_all(krt_cv* c) { pthread_cond_broadcast(c); }
 #endif
 
 typedef struct {
@@ -452,21 +454,23 @@ typedef struct { krt_lock lock; int64_t* buf; int64_t len; int64_t cap; } krt_he
 static krt_heap** krt_heaps;
 static int64_t krt_heap_cap;
 static int64_t krt_heap_n;
-static volatile int64_t krt_heap_guard;
+/* One spin word for both handle tables (heaps and schedulers): they are touched only while a
+   handle is being created, so a word is enough and a lock would be a lock nothing contends for. */
+static volatile int64_t krt_tab_guard;
 
-static void krt_heap_guard_take(void) {
+static void krt_tab_take(void) {
 #ifdef _WIN32
-    while (InterlockedCompareExchange64((volatile LONG64*)&krt_heap_guard, 1, 0) != 0) { }
+    while (InterlockedCompareExchange64((volatile LONG64*)&krt_tab_guard, 1, 0) != 0) { }
 #else
-    while (__sync_lock_test_and_set(&krt_heap_guard, 1)) { }
+    while (__sync_lock_test_and_set(&krt_tab_guard, 1)) { }
 #endif
 }
 
-static void krt_heap_guard_drop(void) {
+static void krt_tab_drop(void) {
 #ifdef _WIN32
-    InterlockedExchange64((volatile LONG64*)&krt_heap_guard, 0);
+    InterlockedExchange64((volatile LONG64*)&krt_tab_guard, 0);
 #else
-    __sync_lock_release(&krt_heap_guard);
+    __sync_lock_release(&krt_tab_guard);
 #endif
 }
 
@@ -476,7 +480,7 @@ static krt_heap* krt_heap_of(int64_t h) {
 }
 
 static int64_t krt_heap_new(void) {
-    krt_heap_guard_take();
+    krt_tab_take();
     if (krt_heap_n == krt_heap_cap) {
         int64_t cap = krt_heap_cap ? krt_heap_cap : 8;
         while (cap <= krt_heap_n) cap *= 2;
@@ -494,7 +498,7 @@ static int64_t krt_heap_new(void) {
     krt_heaps[krt_heap_n] = b;
     krt_heap_n += 1;
     int64_t h = krt_heap_n;
-    krt_heap_guard_drop();
+    krt_tab_drop();
     return h;
 }
 
@@ -534,6 +538,180 @@ static int64_t krt_heap_get(int64_t h, int64_t i) {
     int64_t v = b->buf[i];
     krt_lock_leave(&b->lock);
     return v;
+}
+/* ---- a scheduler: jobs a program hands to threads it did not start (`12 § 8.87`) ----
+   `sched_new(n)` starts `n` worker threads (`n <= 0` means this machine's cores), `sched_submit`
+   appends one (function, argument) pair, `sched_wait` waits until every submitted job has finished
+   and answers how many finished since the last wait, and `sched_stop` drains the queue and joins
+   the workers. The queue doubles from 64 under the scheduler's own lock, and the length of the
+   queue is the only thing the lock is for — rule 10, once more. A job's answer is not the
+   scheduler's to keep: a program that wants one writes it into a heap handle (`§ 8.86`) or a
+   channel (`§ 8.84`), which is what those two are for. */
+typedef int64_t (*krt_job_fn)(int64_t);
+
+typedef struct {
+    krt_lock lock;
+    krt_cv job_cv;     /* the workers wait here for work */
+    krt_cv idle_cv;    /* `sched_wait` waits here for the last job to finish */
+    krt_job_fn* fns;
+    int64_t* args;
+    int64_t cap, head, count;
+    int64_t live;      /* submitted and not yet finished */
+    int64_t done;      /* finished since the last `sched_wait` */
+    int64_t stop;
+    int64_t workers;
+#ifdef _WIN32
+    HANDLE* th;
+#else
+    pthread_t* th;
+#endif
+} krt_sched;
+
+static krt_sched** krt_scheds;
+static int64_t krt_sched_cap;
+static int64_t krt_sched_n;
+
+static krt_sched* krt_sched_of(int64_t h) {
+    if (h < 1 || h > krt_sched_n) krt_fatal("unknown scheduler handle");
+    return krt_scheds[h - 1];
+}
+
+static void krt_sched_work(krt_sched* s) {
+    for (;;) {
+        krt_lock_enter(&s->lock);
+        while (s->count == 0 && !s->stop) krt_cv_wait(&s->job_cv, &s->lock);
+        if (s->count == 0) { krt_lock_leave(&s->lock); return; }
+        int64_t i = s->head;
+        krt_job_fn f = s->fns[i];
+        int64_t a = s->args[i];
+        s->head = (s->head + 1) % s->cap;
+        s->count -= 1;
+        krt_lock_leave(&s->lock);
+        f(a);
+        krt_lock_enter(&s->lock);
+        s->live -= 1;
+        s->done += 1;
+        if (s->live == 0) krt_cv_wake_all(&s->idle_cv);
+        krt_lock_leave(&s->lock);
+    }
+}
+
+#ifdef _WIN32
+static DWORD WINAPI krt_sched_thread(LPVOID p) { krt_sched_work((krt_sched*)p); return 0; }
+#else
+static void* krt_sched_thread(void* p) { krt_sched_work((krt_sched*)p); return NULL; }
+#endif
+
+static int64_t krt_sched_new(int64_t n) {
+    if (n <= 0) n = krt_cores();
+    krt_sched* s = (krt_sched*)krt_alloc((int64_t)sizeof(krt_sched));
+    krt_lock_init(&s->lock);
+    krt_cv_init(&s->job_cv);
+    krt_cv_init(&s->idle_cv);
+    s->cap = 64;
+    s->head = 0; s->count = 0; s->live = 0; s->done = 0; s->stop = 0; s->workers = 0;
+    s->fns = (krt_job_fn*)krt_alloc((size_t)s->cap * sizeof(krt_job_fn));
+    s->args = (int64_t*)krt_alloc((size_t)s->cap * sizeof(int64_t));
+    for (int64_t i = 0; i < s->cap; i++) { s->fns[i] = NULL; s->args[i] = 0; }
+#ifdef _WIN32
+    s->th = (HANDLE*)krt_alloc((size_t)n * sizeof(HANDLE));
+#else
+    s->th = (pthread_t*)krt_alloc((size_t)n * sizeof(pthread_t));
+#endif
+    for (int64_t i = 0; i < n; i++) {
+#ifdef _WIN32
+        HANDLE h = CreateThread(NULL, 0, krt_sched_thread, s, 0, NULL);
+        if (h) { s->th[s->workers] = h; s->workers += 1; }
+#else
+        pthread_t t;
+        if (pthread_create(&t, NULL, krt_sched_thread, s) == 0) { s->th[s->workers] = t; s->workers += 1; }
+#endif
+    }
+    /* A worker the OS refused is a job the submitting thread runs itself — the rule `krt_par_run`
+       already uses — so `workers` counts the threads that really exist, and zero is a legal count. */
+    krt_tab_take();
+    if (krt_sched_n == krt_sched_cap) {
+        int64_t cap = krt_sched_cap ? krt_sched_cap : 8;
+        while (cap <= krt_sched_n) cap *= 2;
+        krt_sched** t = (krt_sched**)krt_alloc((size_t)cap * (int64_t)sizeof(krt_sched*));
+        for (int64_t i = 0; i < cap; i++) t[i] = NULL;
+        for (int64_t i = 0; i < krt_sched_n; i++) t[i] = krt_scheds[i];
+        if (krt_scheds) free(krt_scheds);
+        krt_scheds = t; krt_sched_cap = cap;
+    }
+    krt_scheds[krt_sched_n] = s;
+    krt_sched_n += 1;
+    int64_t h = krt_sched_n;
+    krt_tab_drop();
+    return h;
+}
+
+static int64_t krt_sched_submit(int64_t h, krt_job_fn f, int64_t a) {
+    krt_sched* s = krt_sched_of(h);
+    krt_lock_enter(&s->lock);
+    if (s->count == s->cap) {
+        int64_t cap = s->cap * 2;
+        krt_job_fn* nf = (krt_job_fn*)krt_alloc((size_t)cap * sizeof(krt_job_fn));
+        int64_t* na = (int64_t*)krt_alloc((size_t)cap * sizeof(int64_t));
+        for (int64_t i = 0; i < cap; i++) { nf[i] = NULL; na[i] = 0; }
+        for (int64_t i = 0; i < s->count; i++) {
+            int64_t j = (s->head + i) % s->cap;
+            nf[i] = s->fns[j];
+            na[i] = s->args[j];
+        }
+        free(s->fns); free(s->args);
+        s->fns = nf; s->args = na; s->cap = cap; s->head = 0;
+    }
+    int64_t i = (s->head + s->count) % s->cap;
+    s->fns[i] = f; s->args[i] = a;
+    s->count += 1;
+    s->live += 1;
+    int64_t alone = s->workers == 0;
+    krt_lock_leave(&s->lock);
+    if (!alone) { krt_cv_wake(&s->job_cv); return 0; }
+    /* No worker exists: this thread is the worker. */
+    krt_lock_enter(&s->lock);
+    int64_t j = s->head;
+    krt_job_fn g = s->fns[j];
+    int64_t b = s->args[j];
+    s->head = (s->head + 1) % s->cap;
+    s->count -= 1;
+    krt_lock_leave(&s->lock);
+    g(b);
+    krt_lock_enter(&s->lock);
+    s->live -= 1;
+    s->done += 1;
+    if (s->live == 0) krt_cv_wake_all(&s->idle_cv);
+    krt_lock_leave(&s->lock);
+    return 0;
+}
+
+static int64_t krt_sched_wait(int64_t h) {
+    krt_sched* s = krt_sched_of(h);
+    krt_lock_enter(&s->lock);
+    while (s->live != 0) krt_cv_wait(&s->idle_cv, &s->lock);
+    int64_t n = s->done;
+    s->done = 0;
+    krt_lock_leave(&s->lock);
+    return n;
+}
+
+static int64_t krt_sched_stop(int64_t h) {
+    krt_sched* s = krt_sched_of(h);
+    krt_lock_enter(&s->lock);
+    s->stop = 1;
+    krt_lock_leave(&s->lock);
+    krt_cv_wake_all(&s->job_cv);
+    for (int64_t k = 0; k < s->workers; k++) {
+#ifdef _WIN32
+        if (s->th[k]) { WaitForSingleObject(s->th[k], INFINITE); CloseHandle(s->th[k]); }
+#else
+        if (s->th[k]) pthread_join(s->th[k], NULL);
+#endif
+        s->th[k] = 0;
+    }
+    s->workers = 0;
+    return 0;
 }
 /* ---- the OpenCL device, when there is one ----
    Loaded at run time, so an executable built here still starts on a machine with no driver.

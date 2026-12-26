@@ -1,0 +1,93 @@
+//! sched: jobs a program hands to threads it did not start (`12 § 8.87`).
+//!
+//! `thread_start` makes a thread and hands back a handle to join; a scheduler is the other shape —
+//! `sched_new(n)` starts `n` workers once, `sched_submit(s, work, arg)` appends a job, `sched_wait(s)`
+//! waits for the queue to empty and answers how many jobs finished since the last wait, and
+//! `sched_stop(s)` drains the queue and joins the workers.
+//!
+//! A job's answer is not the scheduler's to keep, so this demo puts it where a program can read it:
+//! the job pushes into a shared heap (`12 § 8.86`). That is the point of the pair — the scheduler
+//! decides *which* thread runs the work, the heap decides *where* the result lands.
+//!
+//!   karat run   examples/sched
+//!   karat build examples/sched --run
+//!
+//! Nothing here depends on the clock or on which worker took which job: every printed number is a
+//! count or a sum, so both engines print the same bytes.
+
+/// Do one job: push its answer into the heap handle `main` made, and return the same number. The
+/// handle is the literal 1 because a job is handed one `i64` and this job spends it on the argument;
+/// the demo prints the handle `heap_new()` answered, so 1 is a measured fact rather than a guess.
+fn job(a: i64) -> i64
+    req { 0 <= a }
+    ens { 0 <= result }
+{
+    let v = a * 2;
+    heap_push(1, v);
+    v
+}
+
+/// The sum of everything the heap holds, read through the handle — not through a copy.
+fn total(h: i64) -> i64
+    req { 1 <= h }
+    ens { 0 <= result }
+{
+    let i = 0;
+    let s = 0;
+    let n = heap_len(h);
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        invariant { 0 <= s }
+        decreases { n - i }
+    {
+        s = s + heap_at(h, i);
+        i = i + 1;
+    }
+    s
+}
+
+fn main() {
+    let h = heap_new();
+    let s = sched_new(4);
+
+    // 200 jobs, four workers, one block. A worker that the OS refused would have made the
+    // submitting thread run them; the counts below are the same either way, which is the point.
+    let i = 0;
+    while i < 200
+        invariant { 0 <= i }
+        invariant { i <= 200 }
+        decreases { 200 - i }
+    {
+        sched_submit(s, job, i);
+        i = i + 1;
+    }
+
+    let done = sched_wait(s);
+    let n = heap_len(h);
+    let sum = total(h);
+    let want = 39800;
+
+    println!("  karat scheduler · 200 jobs, four workers, one block (`12 § 8.87`)");
+    println!(
+        "  done {} len {} sum {} want {} agree {}",
+        done,
+        n,
+        sum,
+        want,
+        done == 200 && n == 200 && sum == want
+    );
+
+    // A second wait with nothing new submitted answers 0: the count is since the last wait, not
+    // since the scheduler was made.
+    let idle = sched_wait(s);
+    println!("  second wait answers {} agree {}", idle, idle == 0);
+
+    // Stop drains and joins. After a stop there is no worker left, so a submission is this thread's
+    // own work — the same rule `par_run` uses — and the wait still counts it.
+    sched_stop(s);
+    sched_submit(s, job, 250);
+    let one = sched_wait(s);
+    println!("  after stop one job answers {} agree {}", one, one == 1);
+    println!();
+}

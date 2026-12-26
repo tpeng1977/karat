@@ -208,6 +208,15 @@ buffer that doubles from 8 under that lock, and guards only the handle table wit
 copies under the lock, so two threads that both need a bigger block cannot both win — the demo's
 1,000 pushes from two threads land in one block and the sum is read back through the handle.
 
+A scheduler (`12 § 8.87`) is the last shape, and the one this engine has to answer differently:
+`Sched { q: Mutex<VecDeque<(String, i64)>> }` in `scheds: Arc<Mutex<Vec<SchedRef>>>`, cloned into
+both worker shapes like the tables above. A job is a *name* — `sched_submit` is special-cased before
+the ordinary call path, exactly as `thread_start` is, because a path is not a value here — and the
+evaluator has no second evaluator to hand it to (an `Interp` is `Rc`/`RefCell`), so `sched_wait`
+pops the pending jobs and runs them on the calling thread, answering how many it ran. The compiled
+runtime starts real workers on two condition variables (`job_cv` for work, `idle_cv` for `live ==
+0`); the counts and sums are the same, and the clock is claimed by neither engine.
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs

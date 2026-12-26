@@ -2450,3 +2450,29 @@ Fourteen gates, one binary, in chain order (all green; `shape` re-run alone afte
 
 `tools/karat` is 16,734 lines in 11 files (`cgen.rs` 6,478, `interp.rs` 2,142). Examples are 19
 crates, 15 of which also build and run natively; `examples/shared-heap` is the 19th and the new one.
+
+## Baseline, re-measured 2026-12-26, after the scheduler landed in both engines
+
+Fourteen gates, one binary, in chain order (all green; `shape` re-run alone after the chain, since
+`shape` and `census` build the same `bootstrap/lexer` binary and collide when they overlap):
+
+- `karat check examples vendor --deny-warnings` — 25 crates, 25 files, 0 errors, 0 warnings.
+- `tests/agree.ps1` — 27 checks, 0 failures: 11 crates inside `karatc`'s subset, 12 refused with a
+  named sentence, 0 known defects reproduced.
+- `bootstrap/subset.ps1` — 10/10 through `karatc`, 7/7 through `karat build`, 10 refused by name
+  (`sched` the new one).
+- `bootstrap/selfhost.ps1` — `stage1.c` 158,912 B, FNV-1a `1DC04031E6BEE7B9`, `stage2.c` byte for
+  byte, 4/4 test programs, header 91,146 B / 2,387 lines.
+- `bootstrap/karatn.ps1` — 190/190.
+- `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
+- `tests/native.ps1` — 26/26 fixtures, 328,704 B of image.
+- `tests/proofs.ps1` — 19 crates, 131 comparisons, 0 failures.
+- `bootstrap/diff.ps1` — 89 files, 175,178 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 89 files, 1,215 items, 1 declaration form outside the census, 0
+  mismatches.
+- `bootstrap/census.ps1` — 89 files, 796 functions, 16,672 statements, 0 mismatches.
+- `bootstrap/gui.ps1` — 21/21.
+- `bootstrap/ladder.ps1` — 7/7.
+
+`tools/karat` is 17,071 lines in 11 files (`cgen.rs` 6,708, `interp.rs` 2,249). Examples are 20
+crates, 16 of which also build and run natively; `examples/sched` is the 20th and the new one.
