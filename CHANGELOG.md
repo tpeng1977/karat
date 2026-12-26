@@ -1,3 +1,74 @@
+## v1.13 — an image with no operating system, written by a compiler that was itself bootstrapped
+
+v1.12 closed the parse side of one defect: a name with nothing behind it. This version closes the
+emission side of the same defect, which v1.12's own sentence had left standing — `--bare` skipped
+`emit_runtime` wholesale, so a bare image could only be a program that reached no runtime label at
+all. `examples/bare.krt` (`1 + 2 + … + 99`) qualified; `examples/no-os` did not, because it calls
+`byte_at`, and `byte_at` is a label nobody had marked. The label's offset stayed 0, the fixup wrote
+a `call` to it, and the image called its own first instruction:
+
+```
+1400010ce: e8 2d ff ff ff   call 0x140001000
+```
+
+Nothing in the file says so — the headers are right, `.rdata` holds `[len 2]["ab"]`, the code
+around the call is correct. What found it was mapping the image in a process and calling its entry
+point: a stack overflow, then `objdump` on the same image showing that one instruction.
+
+`emit_runtime` under `S_BARE` now emits the three labels a freestanding image can carry — `byte_at`
+(total: 0 outside the buffer), the index check, and the `ud2` an index off the end becomes — and
+`call_l` refuses every other runtime label *before it writes the call*, by name, at the site that
+asks for it: `karatn: bare: this program needs <feature>, and a bare image has no import table
+(12 § 8.90)`, exit 65. The feature is named where the language has a name for it (`a print
+(WriteFile)`, `an allocator (VirtualAlloc)`, `zeros`, `bytes`, `read_file`, `read_stdin`, `arg`,
+`set_byte`, `write_bytes`, `a number written as text`), and labels above `LBL_FIRST` are this
+program's own functions, which are always present. `--no-os` is accepted as the same flag under
+the Rust backend's name, and gate 15 asserts the two spellings write the same bytes.
+
+`bootstrap/no-os.ps1` is now the gate for both images and one answer. It builds `karatn`, builds
+`karat native examples/no-os --no-os`, and for each image reads the DOS and `PE32+` headers,
+asserts the import directory is `(0, 0)` and `kernel32` is absent, maps it at its preferred base
+`0x140000000`, maps a 1 MiB window at `0x200000000000`, calls the entry point, and reads the window
+back:
+
+```
+no-os: 2 image(s), 4,608 B and 8,704 B, both mapped at 140000000, entries 1000 and 10DA into '.text', 24 byte(s) agreed
+the compiler written in Karat writes the same 24 bytes as the Rust backend; 1 exit syscall turned into NOPs
+```
+
+The one patched byte pair is named: a bare image ends in `NtTerminateProcess(0, status)` by
+`syscall` because a bare image *is* the process; here the entry point is a *call*, so the gate turns
+`0F 05` into two `NOP`s, asserts exactly one such site, and leaves the rest of the image alone. It
+also asserts the boundary from the other side: `karat build` refuses this crate naming `__store8`,
+`karat native` without `--no-os` refuses it saying an operating system is the reason, `karatn`
+without the flag says the same thing in the same words, a `--bare` program that prints is refused
+by name and writes no image, and `--no-os` writes the same 8,704 bytes as `--bare`.
+
+Measured: `karatn` is 330 functions / 162 goals (was 326 / 162) and 14,963 lines; `karat build
+bootstrap/karatn` writes a **816,876 B** `karatn.exe` (was 813,195) and `karat native
+bootstrap/karatn` **804,352 B** (was 798,208); `karatn` writes a **1,033,728 B** `PE32+` from its own
+source (was 1,026,048) and the compiler built from that image writes the same 1,033,728 bytes; it
+writes a **524,821 B** C for itself (was 520,091); `karatc` is untouched, so `stage1.c` is still
+**159,399 B** with FNV-1a `D53FB452B7EE1D43` and stage 2 still 353,074 B — the fixpoint that did not
+move is as much a measurement as the one that did.
+
+Fifteen gates: `karat check` 29 crates / 31 files / 0 errors / 4 warnings (the four `W-0501`/`W-0502`
+pairs in `bootstrap/karatn/src/main.krt`, unchanged from v1.12 and not silenced — rule 1); `run`
+6/6; `native` 26/26 (328,704 B); `proofs` 19 crates / 121 comparisons (at `-Fuzz 30`), 0 failures;
+`bench` inside its ceilings; `agree` 28 checks, 9 within `karatc`'s subset and 15 refused, 0 known
+defect; `subset` 10/10, 7/7, 10 refused by name; `selfhost` 159,399 B / `D53FB452B7EE1D43`, 4/4;
+`diff` 90 files / 176,561 tokens; `shape` 90 files / 1,226 items; `census` 90 files / 806 functions
+/ 16,825 statements; `gui` 21/21; `no-os` 2 images / 24 bytes / 1 patched syscall; `karatn` 190/190
+(stage 0 804,352 B, the fixpoint 1,033,728 B, `gui-demo`'s eight frames identical, the bare image
+5,632 B and exit status 4950); `ladder` 7/7 (422,838 → 524,821 → 539,793 → 1,033,728 → 341,504, no
+Rust after stage 0).
+
+What rung F still does not have, said plainly: a heap the program supplies itself (`VirtualAlloc` is
+the import a bare image refuses, so `__store8` writes memory a harness mapped), an entry point the
+caller names, an image format this repository defines rather than one it borrows, and the dialect
+`examples/hello-os` is written in — frames, `hlt`, its own `ud2`. `examples/hello-os` is still
+refused by name by every compiler here.
+
 ## v1.12 — an unknown name is refused by name: the hole v1.11 named, and a `const` that reads `0x…`
 
 v1.11 ended with a sentence about the two compilers in `bootstrap/`: they type what they are given

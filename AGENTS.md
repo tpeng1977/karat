@@ -2483,35 +2483,46 @@ Examples are 21 crates, 16 of which also build and run natively; `examples/no-os
 the new one, and it is the first crate whose product is an image that imports nothing and returns
 to whatever mapped it.
 
-## Baseline, re-measured 2026-12-26, after an unknown name became an error
+## Baseline, re-measured 2026-12-26, after a bootstrapped compiler wrote a freestanding image
+
+v1.12 closed the parse side of the "name with nothing behind it" defect; v1.13 closes the emission
+side, which is why the block below carries both: `--bare` used to emit no runtime at all, so a bare
+program that called `byte_at` called the image's first instruction. `emit_runtime` now emits
+`byte_at`, the index check and a `ud2` fault under `S_BARE`, and `call_l` refuses every other
+runtime label by name at the site that asks for it (`12 § 8.90`).
 
 Fifteen gates, one binary, in chain order (all green; `diff`, `shape` and `census` build the same
 `bootstrap/lexer` binary and run one after another rather than in parallel):
 
 - `karat check` — 29 crates, 31 files, 0 errors, 4 warnings (all `W-0501`/`W-0502` in
-  `bootstrap/karatn`).
+  `bootstrap/karatn`; unchanged from v1.12 and not silenced, so `--deny-warnings` exits 2 on them).
 - `tests/agree.ps1` — 28 checks, 0 failures: 9 crates inside `karatc`'s subset, 15 refused with a
-  named sentence, 0 known defects (`no-os` is the 28th and now reads "both say refused, exit 65" —
+  named sentence, 0 known defects (`no-os` is the 28th and reads "both say refused, exit 65" —
   the hole `12 § 8.88` named in v1.11, closed in `12 § 8.89`).
 - `bootstrap/subset.ps1` — 10/10 through `karatc`, 7/7 through `karat build`, 10 refused by name.
 - `bootstrap/selfhost.ps1` — `stage1.c` 159,399 B, FNV-1a `D53FB452B7EE1D43`, `stage2.c` byte for
-  byte, 4/4 test programs, header 91,146 B / 2,387 lines (the C emitter did not change).
-- `bootstrap/karatn.ps1` — 190/190.
+  byte, 4/4 test programs, header 91,146 B / 2,387 lines (`karatc` did not change in v1.13).
+- `bootstrap/karatn.ps1` — 190/190 (stage 0 804,352 B, its own image 1,033,728 B, `gui-demo`'s
+  eight frames identical, the bare image 5,632 B and exit status 4950).
 - `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
 - `tests/native.ps1` — 26/26 fixtures, 328,704 B of image.
-- `tests/proofs.ps1` — 19 crates, 131 comparisons, 0 failures.
-- `bootstrap/no-os.ps1` — 1 image, 4,608 B, `.text` 2,651 B, 3 functions, 1 string; mapped at
-  `140000000`, entry `1000` inside `'.text'`, import directory `(0,0)`, 24 bytes read back
-  identical to `examples/no-os/expected`.
-- `bootstrap/diff.ps1` — 90 files, 175,863 tokens, 0 mismatches.
-- `bootstrap/shape.ps1` — 90 files, 1,221 items, 1 declaration form outside the census, 0
+- `tests/proofs.ps1` — 19 crates, 121 comparisons at `-Fuzz 30`, 0 failures.
+- `bootstrap/no-os.ps1` — **2 images, one answer**: the Rust backend's 4,608 B and
+  `bootstrap/karatn --bare`'s 8,704 B, both mapped at `140000000` (entries `1000` and `10DA`), both
+  reading the same 24 bytes back into the same 1 MiB window; one exit syscall turned into two
+  `NOP`s, because here the entry point is a call and not a process (`12 § 8.90`).
+- `bootstrap/diff.ps1` — 90 files, 176,561 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 90 files, 1,226 items, 1 declaration form outside the census, 0
   mismatches.
-- `bootstrap/census.ps1` — 90 files, 801 functions, 16,743 statements, 0 mismatches.
+- `bootstrap/census.ps1` — 90 files, 806 functions, 16,825 statements, 0 mismatches.
 - `bootstrap/gui.ps1` — 21/21.
-- `bootstrap/ladder.ps1` — 7/7.
+- `bootstrap/ladder.ps1` — 7/7 (422,838 → 524,821 → 539,793 → 1,033,728 → 341,504, no Rust after
+  stage 0).
 
 `tools/karat` is 17,229 lines in 11 files (`cgen.rs` 6,708, `interp.rs` 2,285, `native.rs` 3,467)
-and none of them changed in this version: v1.12 touched only the two Karat compilers.
+and none of them changed in this version either: v1.13 also touched only the Karat compilers (and
+the gate that maps them).
 `bootstrap/karatc/src/main.krt` is 4,565 lines, 137 fn, 79 goals; `bootstrap/karatn/src/main.krt`
-is 14,805 lines, 325 fn, 162 goals (measured, `karat check bootstrap`). Examples are 21 crates, 16
-of which also build and run natively, and the freestanding image is still the Rust backend's.
+is 14,963 lines, 330 fn, 162 goals (measured, `karat check bootstrap`). Examples are 21 crates, 16
+of which also build and run natively, and the freestanding image is now written by **both** backends: the
+Rust one (4,608 B) and the compiler that was itself bootstrapped (8,704 B).

@@ -4103,10 +4103,11 @@ rather than made to write past the end of a block that is no longer there.
 is the honest answer — a call site into an import directory that is not there is a crash, not a
 program. The window prelude is not prepended either, because it is Karat source whose bodies end
 in `CreateDIBSection`, `RegisterClassExW` and `WriteFile`; a bare program that names `Canvas`
-therefore fails on "no such struct" instead of on a dead call. And the runtime is not emitted: each
-of its thirty-eight routines ends in an import, so `emit_runtime` returns before the first of them
-(`LBL_FIRST` then numbers from an empty label table, which is what keeps the two stages byte
-identical).
+therefore fails on "no such struct" instead of on a dead call. And the runtime is emitted as a
+whitelist: thirty-five of its routines end in an import and are not emitted, while the three a
+freestanding program can reach — `byte_at`, the index check, and the `ud2` an index off the end
+becomes — are (`§ 8.90`). Until v1.13 the list was empty, and a program that called `byte_at`
+called the image's first instruction instead.
 
 **How it ends, and why not by returning.** Measured on this box: an image whose `main` was
 `return 7;` and whose epilogue was `leave; ret` outlived its return, with four threads waiting.
@@ -5273,7 +5274,9 @@ The 24 bytes the window holds are the demo's whole output, and the program compu
 than wrote them: `no os, one image` one byte at a time through `__store8`, a space, the four
 decimal digits of the byte sum (`1424`), and ` ok` if the read-back agreed — `bad` if it did not,
 also three bytes, so the window has one length whatever happened. `karat check` counts 3 functions,
-3 goals, no warnings.
+3 goals, no warnings. Since v1.13 that gate maps a second image as well — the 8,704-byte one
+`bootstrap/karatn --bare` writes from the same crate — and reads the same 24 bytes out of it at the
+same base (`12 § 8.90`).
 
 **What it is not.** No page tables, no interrupt handlers, no scheduler, no allocator, no console,
 no exit status: this is an image with no operating system, not an operating system. It is the
@@ -5328,7 +5331,73 @@ the refusal that follows is the one about the name.
 158,912 B / `1DC04031E6BEE7B9`), `karatn`'s own image is 798,208 B, and both are still reproduced
 byte for byte by the compiler they build: `selfhost` 4/4, `karatn` **190/190**, `ladder` 7/7.
 
+### 8.90 A compiler built by a compiler writes an image with no operating system
+
+Rung F's bottom rung was measured twice (`12 § 8.88`, `12 § 8.70`): the Rust backend's
+`--no-os` image and `karatn`'s `--bare` one. Only the first was ever *run into* a machine window,
+and the reason is the one this section is about: `--bare` skipped `emit_runtime` wholesale, so a
+bare image could only be a program that reached no runtime label at all. `examples/bare.krt`
+(`1 + 2 + … + 99`, `§ 8.70`) qualifies. `examples/no-os` does not: it calls `byte_at`, and
+`byte_at` is `LBL_BAT`, a routine that was never marked. The label's offset stayed 0, the fixup
+wrote a `call` to it, and the image called its own first instruction:
+
+```
+1400010ce: e8 2d ff ff ff   call 0x140001000      ; … which is where this program begins
+```
+
+Mapping that image in a process and calling its entry point is a stack overflow, and nothing in
+the file says so: the headers are right, `.rdata` holds the object `[len 2]["ab"]`, the code around
+the call is correct. A call to a label nobody emitted is the last shape of v1.12's defect — a name
+written as an address — seen from the emission side rather than the parse side.
+
+v1.13 gives a bare image the runtime it *can* have, and refuses the rest by name:
+
+- **three labels, not none.** `emit_runtime` under `S_BARE` emits `LBL_BAT` (total: 0 outside the
+  buffer, `01 § 19`), `LBL_ICHK` (`0 <= index < length`), and `LBL_OOB` — which is two bytes of
+  `ud2`, because a fault is the one sentence a freestanding image can still say, exactly as the
+  Rust backend's trap is `ud2` under `--no-os` (`12 § 8.9`).
+- **a whitelist, and the reason at the site that asks.** `call_l` refuses any runtime label outside
+  `{LBL_BAT, LBL_ICHK, LBL_OOB}` when `S_BARE` is set, before it writes the `call`:
+  `karatn: bare: this program needs <feature>, and a bare image has no import table (12 § 8.90)`
+  and exit 65. The feature is named where the language has a name for it — `a print (WriteFile)`,
+  `an allocator (VirtualAlloc)`, `zeros`, `bytes`, `read_file`, `read_stdin`, `arg`, `set_byte`,
+  `write_bytes`, `a number written as text` — and labels above `LBL_FIRST` are this program's own
+  functions, which are always present. Labels that would have been offset 0 are now impossible to
+  write.
+- **one flag, two names.** `--no-os` is the same construct as `--bare`, under the name the Rust
+  backend uses for it, so a crate's build line does not have to know which compiler builds it. The
+  0a check in the gate asserts the two spellings write the same bytes.
+
+**Measured.** `karatn --bare examples/no-os/src/main.krt out.exe` writes **8,704 B** of `PE32+`
+(base `0x140000000`, `sizeOfImage` `0x4000`, two sections, import directory `(0, 0)`, subsystem 3,
+entry RVA `0x10DA` inside `.text`), and `bootstrap/no-os.ps1` now maps **both** images — the Rust
+backend's 4,608 B and this compiler's 8,704 B — at `0x140000000`, maps the 1 MiB window at
+`0x0000_2000_0000_0000` for each, calls each entry point, and reads back the same 24 bytes:
+
+```
+no-os: 2 image(s), 4,608 B and 8,704 B, both mapped at 140000000, entries 1000 and 10DA into '.text', 24 byte(s) agreed
+the compiler written in Karat writes the same 24 bytes as the Rust backend; 1 exit syscall turned into NOPs
+```
+
+**The one patched site, named.** `--bare`'s epilogue is `NtTerminateProcess(0, status)` by
+`syscall` (`§ 8.70`) because a bare image *is* the process and ends itself. Here the entry point is
+a *call*, so the gate turns those two bytes (`0F 05` before `leave; ret`) into two `NOP`s and
+asserts that exactly one such site exists; nothing else in the image is touched. That is the
+honest form of the difference: the same image, run as a process, exits with `main`'s status — and
+run as a call, returns to its caller — and this compiler writes both without an import table
+either way.
+
+**What this opens, and what it does not.** The Karat-written compiler can now be the one that
+produces the freestanding image, which is what "the language it accepts is the language it is
+written in" (`12 § 8.11`) means one rung further up: the last gate's chain no longer has to go
+through the Rust binary to reach a machine image. What it still does not have is a heap of its own
+(`__store8` addresses memory the harness mapped; `VirtualAlloc` is the imported thing it refuses),
+a console, an exit status *as a program* (the epilogue is the only status), and a caller-named
+entry — the four things `§ 8.70` already listed as rung F's remainder.
+
 ## 9. Every core, and the device when there is one
+
+
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and
 they are part of the language surface the backend lowers rather than a library:

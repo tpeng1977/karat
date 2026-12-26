@@ -3752,3 +3752,43 @@ had measured and a gate that had been silently unable to finish.
   was 14,221 lines (it was 14,763 before this pass) and 309 functions (it was 324), and the
   document line count said 8,574 (10,885 is measured). Stale numbers are not "close enough": they
   are the reason the measurement, not the paragraph, is the authority. `fixed`.
+## Pass 137 — v1.13, the image that called its own first instruction
+
+- **R137-01 — the empty runtime was a call to offset 0, and only a mapping could see it.** `--bare`
+  skipped `emit_runtime` wholesale (`12 § 8.70`), so any program that reached a runtime label got a
+  `call` to a label nobody had marked — offset 0, the image's first instruction. The headers were
+  right, `.rdata` held the object, the code around the call was correct, and the file's own bytes
+  said nothing about it: what found it was mapping `examples/no-os` and calling its entry point
+  (stack overflow, then `objdump` showing `call 0x140001000`). A defect whose evidence is a machine
+  instruction the compiler wrote is not found by re-reading the compiler. `fixed`.
+- **R137-02 — the whitelist has to include this program's own functions.** The first guard refused
+  every label `bare_carries` did not name, and user functions are labels too — they start at
+  `LBL_FIRST` (230) and are marked by the program's own emission rather than by `emit_runtime`.
+  Caught by reading the four `call_l` sites that take a variable label (7319, 7596, 7757, 9865)
+  before a byte existed: a guard that had shipped as first written would have refused every
+  function call in every bare image. `fixed`.
+- **R137-03 — one patched site, and it is named in the gate.** A bare image's epilogue is
+  `NtTerminateProcess` by `syscall`, which is right when the image *is* the process and wrong when
+  the entry point is a call from a harness. The gate turns those two bytes (`0F 05` before
+  `leave; ret`) into two `NOP`s, asserts exactly one such site, and says so in its header and in
+  `12 § 8.90`. Running the image as a process instead would leave the window in another address
+  space; changing the compiler's epilogue would trade a real behaviour for a test's convenience.
+  `kept`.
+- **R137-04 — the new sentence follows the old one, and the flag has two names.** The print refusal
+  already read `karatn: bare: a print needs WriteFile, and a bare image has no import table`; the
+  new refusals read `karatn: bare: this program needs <feature>, and a bare image has no import
+  table (12 § 8.90)` rather than inventing a second shape for the same fact. And because the Rust
+  backend calls this construct `--no-os`, `karatn` accepts that spelling too — the gate asserts the
+  two spellings write the same bytes, so a crate's build line does not have to know which compiler
+  builds it. `fixed`.
+- **R137-05 — the fixpoint did not move, and that is the interesting part.** `karatc` is untouched
+  this version, so `stage1.c` is still 159,399 B with FNV-1a `D53FB452B7EE1D43` and stage 2 still
+  353,074 B — while `karatn`'s own image moved 1,026,048 → **1,033,728 B** and its C route
+  813,195 → **816,876 B**. Two fixpoints, two compilers: the one that changed moved, the one that
+  did not change did not. `fixed`.
+- **R137-06 — the four warnings are still there, and were not silenced to make a gate green.**
+  `karat check examples vendor bootstrap --deny-warnings` reports 0 errors and the same four
+  `W-0501`/`W-0502` pairs in `bootstrap/karatn/src/main.krt` that v1.12 reported (two loops without
+  an `invariant`/`decreases` measure), so the flag exits 2 on them. Rule 1 forbids the short route:
+  the loops stay as they are, the count is written down here and in `00 § Canonical numbers`, and
+  the tree is reported as "0 errors, 4 warnings" exactly as v1.12 reported it. `kept`.

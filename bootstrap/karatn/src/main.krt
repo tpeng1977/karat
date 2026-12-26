@@ -1343,6 +1343,14 @@ fn mark(S: [i64], lbl: i64) {
 }
 
 fn call_l(S: [i64], C: [i64], lbl: i64) {
+    // A bare image has no import table, so the runtime it carries is a whitelist, and a call to a
+    // routine outside it would be a call to offset 0 — the label is never marked, so the fixup
+    // writes the image's own first byte. Refusing here names the feature at the site that needs
+    // it, which is the same rule `12 § 8.8` states for the two full engines: a program either
+    // runs, or one line says why it will not (`12 § 8.90`).
+    if S[S_BARE] == 1 && !bare_carries(lbl) {
+        fail_bare(lbl);
+    }
     tb(S, C, 232);
     let site = S[S_CODE];
     t32(S, C, 0);
@@ -5146,6 +5154,16 @@ fn emit_koob(S: [i64], C: [i64]) {
     call_iat(S, C, 2);               // ExitProcess(70)
 }
 
+/// `LBL_OOB` in an image with no import table: two bytes of `ud2`, which is the whole message —
+/// a fault is the one sentence a freestanding image can still say, and the Rust backend makes the
+/// same choice for `--no-os` (`12 § 8.9`). The index and the length are already in `rcx`/`rdx` and
+/// they reach no printer, so nothing is assembled.
+fn emit_boob(S: [i64], C: [i64]) {
+    mark(S, LBL_OOB);
+    tb(S, C, 15);
+    tb(S, C, 11);                    // ud2
+}
+
 /// `rcx` = object, `rdx` = index: the byte, in `rax`, and **0 when the index is outside** — the
 /// answer `docs/01 § 19` specifies for `byte_at`, which is what lets a scanner look for the end of
 /// its data without testing first. Both ends are outside: a negative index is not "the last
@@ -8813,6 +8831,64 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 72);
         tb(S, C, 139);
         tb(S, C, 0);                 // mov rax, [rax] — the length word
+        return true;
+    }
+    // `__store8(addr, v)` and `__load8(addr)`: one byte to an address, one byte from one. They are
+    // the whole of the machine a `--bare` image has (`12 § 8.88`), and a bare image is the only
+    // image that may call them: without it the name is refused for the reason the Rust backend
+    // gives, not for the reason `fail_name` gives, because the name *is* in the language.
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__load8") {
+        if S[S_BARE] == 0 {
+            fail_os(src, p, e);
+            return false;
+        }
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 15);
+        tb(S, C, 182);
+        tb(S, C, 0);                 // movzx eax, byte ptr [rax] — a byte, zero-extended to i64
+        return true;
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__store8") {
+        if S[S_BARE] == 0 {
+            fail_os(src, p, e);
+            return false;
+        }
+        if !expect(src, S, "(") {
+            return false;
+        }
+        // The address is staged in the frame and the value stays in `rax`: the value may itself be
+        // a call, and `rcx` does not survive one — the same order `byte_at` uses, for the same
+        // reason. No bounds check: an address is the program's claim, and `--no-os` is the flag
+        // that says the program owns it (`12 § 8.88`).
+        let d = S[S_DEPTH];
+        if !expr(src, S, C) {
+            return false;
+        }
+        mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d + 1;
+        if !expect(src, S, ",") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        x_mov(S, C, R_DX, R_AX);
+        mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+        S[S_DEPTH] = d;
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 136);
+        tb(S, C, 17);                // mov [rcx], dl — one byte, and none of the other seven
+        mov_imm(S, C, 0);            // `__store8` answers unit
         return true;
     }
     // `sqrt(x)` and `abs(x)`: one instruction each on a double. `vendor/math` computes a length
@@ -12546,6 +12622,77 @@ fn fail_name(src: str, a: i64, b: i64) {
     exit(65);
 }
 
+/// `__store8`/`__load8` with an operating system present: the name exists in the language and the
+/// refusal is not about spelling, so it does not get `fail_name`'s sentence. The Rust backend says
+/// the same thing in the same words (`tools/karat/src/native.rs`, `12 § 8.88`).
+fn fail_os(src: str, a: i64, b: i64) {
+    eprintln!("karatn: `{}` writes to an address, and this image has an operating system (12 § 8.88)", substr(src, a, b));
+    exit(65);
+}
+
+/// What a bare image carries: `byte_at` and the two routines an index check needs. Every label
+/// here is marked by `emit_runtime` under `S_BARE`, and a label outside this set has no bytes at
+/// all, so a call to it would land on the image's first instruction (`12 § 8.90`).
+fn bare_carries(lbl: i64) -> bool {
+    // `LBL_FIRST` is where user code begins: a function of this program, or a label inside one.
+    // Those are marked by this program's own emission, not by `emit_runtime`, so they are always
+    // present.
+    if lbl >= LBL_FIRST {
+        return true;
+    }
+    if lbl == LBL_BAT {
+        return true;
+    }
+    if lbl == LBL_ICHK {
+        return true;
+    }
+    if lbl == LBL_OOB {
+        return true;
+    }
+    false
+}
+
+/// The feature a program asked for, in the words a reader used — or, where the routine has no
+/// name in the language, what the image lacks. `12 § 8.8` makes each of these a row: a builtin the
+/// direct backend does not lower is refused by name, never silently answered wrong.
+fn bare_why(lbl: i64) -> str {
+    if lbl == LBL_KPUT || lbl == LBL_WSTR || lbl == LBL_WBYTE || lbl == LBL_KBOOL || lbl == LBL_KFIX {
+        return "a print (`WriteFile`)";
+    }
+    if lbl == LBL_ALLOC || lbl == LBL_CAT {
+        return "an allocator (`VirtualAlloc`), so a string it builds at run time would have nowhere to live";
+    }
+    if lbl == LBL_ZEROS {
+        return "`zeros`, which allocates";
+    }
+    if lbl == LBL_BYTES {
+        return "`bytes`, which allocates";
+    }
+    if lbl == LBL_RDFILE {
+        return "`read_file` (`CreateFileA`)";
+    }
+    if lbl == LBL_RDIN {
+        return "`read_stdin` (`ReadFile`)";
+    }
+    if lbl == LBL_ARG {
+        return "`arg` (`GetCommandLineA`)";
+    }
+    if lbl == LBL_SBYTE {
+        return "`set_byte`, whose refusal is a `WriteFile`";
+    }
+    if lbl == LBL_WBYTES {
+        return "`write_bytes` (`WriteFile`)";
+    }
+    if lbl == LBL_I2S || lbl == LBL_F2S || lbl == LBL_F2SH || lbl == LBL_KF_MUL {
+        return "a number written as text, which allocates";
+    }
+    return "a routine a bare image does not carry";
+}
+
+fn fail_bare(lbl: i64) {
+    eprintln!("karatn: bare: this program needs {}, and a bare image has no import table (12 § 8.90)", bare_why(lbl));
+    exit(65);
+}
 /// A parameter list: names, with the declared type recorded as a kind. Every value is an `i64`,
 /// so the type decides nothing about the *width* of the value — it decides what the value *is*:
 /// `xs[i]` on a `[i64]` or a `bytes` is an eight-byte element, and a `str` is written by `{}` as
@@ -14578,13 +14725,17 @@ fn main() {
     // needs no shell at all (`docs/01 § 19`, `12 § 8.11`).
     let k = argn();
     // `--bare` is a flag, not an input: it says the image this run writes must ask the loader for
-    // nothing (`12 § 8.70`). Every other argument keeps its meaning, whichever side of the flag it
-    // was written on.
+    // nothing (`12 § 8.70`). `--no-os` is the same flag under the name the Rust backend uses for
+    // the same construct, so one crate's build line does not have to know which compiler builds
+    // it (`12 § 8.90`). Every other argument keeps its meaning, whichever side of the flag it was
+    // written on.
     let mut bare = 0;
     let mut npos = 0;
     let mut a = 0;
     while a < k invariant { a >= 0 } decreases { k - a } {
         if arg(a) == "--bare" {
+            bare = 1;
+        } else if arg(a) == "--no-os" {
             bare = 1;
         } else {
             npos += 1;
@@ -14597,7 +14748,7 @@ fn main() {
         // The output is the last positional argument: step back over any flags after it.
         let mut j = k - 1;
         while j >= 0 invariant { j >= -1 } decreases { j + 1 } {
-            if arg(j) != "--bare" {
+            if arg(j) != "--bare" && arg(j) != "--no-os" {
                 out = arg(j);
                 break;
             }
@@ -14615,7 +14766,7 @@ fn main() {
             invariant { i >= 0 && i <= k && taken <= nin }
             decreases { k - i }
         {
-            if arg(i) != "--bare" {
+            if arg(i) != "--bare" && arg(i) != "--no-os" {
                 let piece = read_file(arg(i));
                 if len(piece) == 0 {
                     eprintln!("karatn: cannot read `{}`", arg(i));
@@ -14761,6 +14912,13 @@ fn main() {
 /// each call site (`12 § 8.70`).
 fn emit_runtime(S: [i64], C: [i64], bare: i64) {
     if bare == 1 {
+        // The routines an image without an import table can still carry: `byte_at` (total, so it
+        // answers 0 instead of trapping), the index check, and the fault an index off the end
+        // becomes. Everything else needs a kernel entry point or an allocator, and `call_l`
+        // refuses those by name at the site that asks for them (`12 § 8.90`).
+        emit_kbat(S, C);
+        emit_kichk(S, C);
+        emit_boob(S, C);
         return;
     }
     emit_kalloc(S, C);

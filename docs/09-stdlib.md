@@ -248,6 +248,9 @@ has — an address space it names itself — and both backends refuse them when 
 a program the CRT gave a heap to has nothing to say to a raw address. `len` and `byte_at` are the
 only other names such an image may call. `examples/no-os` writes `no os, one image`, the four
 digits of its byte sum and ` ok` into a 1 MiB window at `0x0000_2000_0000_0000`, reads it back, and
-gate 15 maps that image at `0x140000000` and compares the window byte for byte. The image is the
-Rust backend's alone: `karatc` and `karatn` can read the crate but not emit it, and since v1.12 they
-say so by name — `a call to __store8: this unit declares no function of that name` (`12 § 8.89`).
+gate 15 maps that image at `0x140000000` and compares the window byte for byte. Since v1.13 the image
+is written by two compilers rather than one: `bootstrap/karatn --bare` (the same flag the Rust
+backend spells `--no-os`) emits it too, 8,704 B against the Rust backend's 4,608 B, and gate 15 maps
+both at the same base and reads the same 24 bytes out of the same window (`12 § 8.90`). `karatc` can
+read the crate but not emit it, and since v1.12 it says so by name — `a call to __store8: this unit
+declares no function of that name` (`12 § 8.89`).
