@@ -216,3 +216,11 @@ one a single thread computes — the same 212 bytes from `karat run` and from th
 threads can name is not yet a heap two threads can name: the payload is one `i64`, and a structure
 would need a pointer a program can hold across a stack — the next rung, beside the scheduler.
 
+Thread-local storage is the third shape and the one a shared variable fakes: `tls_new()` answers a
+slot number that every thread shares, `tls_set(h, v)` writes **this** thread's copy, and
+`tls_get(h)` reads it back (`12 § 8.85`). Two threads writing one slot do not see each other's
+work, which is the measured claim in `examples/tls`: `main` writes 100, two threads write 200 and
+300 into the same slot, and after both joins `main` still reads 100 — a global would print 300.
+`tls_new` is the one call here that is safe from any thread (an interlocked increment); the storage
+behind a slot is a per-thread vector that doubles from 16, in both engines.
+

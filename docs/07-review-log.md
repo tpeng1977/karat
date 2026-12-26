@@ -3546,3 +3546,41 @@ had measured and a gate that had been silently unable to finish.
   75,431 B against 78,978 B and went red on the first run. Third version in a row where the omission is
   the likely mistake, and the third where the size is now printed in the CHANGELOG, in `12 § 8.84` and
   in the baseline. `fixed`.
+
+## Pass 132 — v1.08, a name two threads share and a value they do not
+
+- **R132-01 — a thread-local needs a storage class, and `v1.06` already picked one.** `krt_in_worker`
+  was `__thread` / `__declspec(thread)` behind an `#if`; the TLS pair needed the same decision, so the
+  `#if` became `KRT_THREAD_LOCAL` and both uses share it. Two thread-locals written by two `#if`
+  blocks is how a runtime ends up with two answers to one question — and the second answer is the one
+  that gets compiled on the platform nobody tested. `kept`.
+- **R132-02 — `tls_new` from two threads at once.** A plain `++` on the slot count is a lost update,
+  and a lost update here does not corrupt a value: it hands two callers the same slot, which is
+  exactly the promise this feature makes and cannot break. There is no lock to take, so the fix is
+  an interlocked increment (`InterlockedIncrement64`, `__atomic_add_fetch`), and the reads of the
+  count stay plain loads — the worst a race there can do is answer `unknown thread-local slot` for a
+  handle another thread took in the same instant, which is a diagnostic, not a wrong number. The
+  evaluator's `AtomicUsize` says the same thing in one line. `kept`.
+- **R132-03 — the storage has to grow per thread, not per process.** A fixed 16 slots would be a
+  capacity a program cannot exceed — rule 10, and the mistake `v1.07` avoided with the ring. But a
+  TLS block cannot be grown under a global lock without making every `tls_get` contend, so the block
+  is `krt_alloc`'d on the thread's first write, doubled, and copied forward: the growth cost is paid
+  by the thread that asked for it and by no other. `kept`.
+- **R132-04 — "unset" had to be distinguishable from "0" only by a sentinel, and that is stated.**
+  `tls_get` on a slot this thread never wrote answers `0`. A runtime could return a second value
+  saying whether it was set, and that would be a two-value return this language does not have; the
+  sentence in `12 § 8.85` says so and `examples/tls` writes a sentinel to show the difference is
+  available to a program. Stating the shape is cheaper than a `tls_isset` that every caller ignores.
+  `kept`.
+- **R132-05 — the header drifted a second time inside one version.** `bootstrap/karatc/krt_runtime.h`
+  was regenerated after the first cut (80,658 B), the slot allocation changed afterwards, and the
+  header had to be regenerated again (81,153 B) and `selfhost` re-run before the gates could be
+  believed. The rule from `v1.07` holds and is worth repeating: the header is a build product of
+  `cgen.rs`, so any edit to the runtime text is a header edit plus a `selfhost` run, in that order,
+  before a commit. `kept`.
+- **R132-06 — `shape` failed on a race, not on a byte.** The `lexer` crate is built by both `shape`
+  and `census` from the same path, and run back to back in one chain they collide on
+  `bootstrap/lexer/target/c/lexer.exe` — `Permission denied` from `ld.exe`. Re-running `shape` alone
+  was 87 files / 1,209 items / 0. The gate chain is serial for a reason the chain itself cannot
+  enforce: gates that share a build directory must not overlap with an orphan from the previous gate.
+  `noted`.

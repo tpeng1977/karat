@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -285,6 +286,12 @@ struct Chan {
     cv: Condvar,
 }
 
+thread_local! {
+    /// One `Vec<i64>` per OS thread: the values of the thread-local slots this thread has written
+    /// (`docs/12 § 8.85`). The slot count is process-wide; the storage is not.
+    static TLS_VALS: RefCell<Vec<i64>> = RefCell::new(Vec::new());
+}
+
 pub struct Interp {
     fns: HashMap<String, Rc<FnDecl>>,
     methods: HashMap<(String, String), Rc<FnDecl>>,
@@ -308,6 +315,8 @@ pub struct Interp {
     threads: Vec<ThreadSlot>,
     /// Channels this program opened, shared with every thread it starts (`docs/12 § 8.84`).
     chans: Arc<Mutex<Vec<Arc<Chan>>>>,
+    /// How many thread-local slots exist: process-wide, shared with every thread.
+    tls_slots: Arc<AtomicUsize>,
 }
 
 
@@ -328,6 +337,7 @@ impl Interp {
             prog: prog.clone(),
             threads: Vec::new(),
             chans: Arc::new(Mutex::new(Vec::new())),
+            tls_slots: Arc::new(AtomicUsize::new(0)),
         };
 
         for f in &prog.fns {
@@ -481,10 +491,12 @@ impl Interp {
                     let opts = self.ui_opts.clone();
                     let name = name.clone();
                     let chans = self.chans.clone();
+                    let tls_slots = self.tls_slots.clone();
                     handles.push(std::thread::spawn(move || -> Result<i64, String> {
                         IN_WORKER.with(|b| b.set(true));
                         let mut it = Interp::new(prog, opts);
                         it.chans = chans;
+                        it.tls_slots = tls_slots;
                         if let Err(c) = it.prelude() {
                             return Err(it.describe(c));
                         }
@@ -561,12 +573,14 @@ impl Interp {
         let prog = self.prog.clone();
         let opts = self.ui_opts.clone();
         let chans = self.chans.clone();
+        let tls_slots = self.tls_slots.clone();
         let body = std::thread::spawn(move || -> Result<i64, String> {
             // A thread the program started is not a `par_run` chunk: it may ask for the cores
             // itself, which is exactly what clearing this flag says.
             IN_WORKER.with(|b| b.set(false));
             let mut it = Interp::new(prog, opts);
             it.chans = chans;
+            it.tls_slots = tls_slots;
             if let Err(c) = it.prelude() {
                 return Err(it.describe(c));
             }
@@ -904,7 +918,46 @@ impl Interp {
                 }
                 Ok(Value::Int(q.pop_front().unwrap()))
             }
-            "cores" => Ok(Value::Int(
+            // ---- thread-local storage (`docs/12 § 8.85`) -------------------------------
+            // A slot number is process-wide and never reused; the value in it is per OS thread,
+            // which is what `TLS_VALS` is: one `Vec<i64>` per thread, grown to the slot it writes.
+            "tls_new" => {
+                if !args.is_empty() {
+                    return err("`tls_new` takes no arguments");
+                }
+                Ok(Value::Int(self.tls_slots.fetch_add(1, Ordering::Relaxed) as i64 + 1))
+            }
+            "tls_set" => {
+                if args.len() != 2 {
+                    return err("`tls_set` takes (slot, value)");
+                }
+                let h = a0.as_int()?;
+                let v = args[1].as_int()?;
+                if h < 1 || h as usize > self.tls_slots.load(Ordering::Relaxed) {
+                    return err(format!("unknown thread-local slot {h}"));
+                }
+                TLS_VALS.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let i = h as usize - 1;
+                    if b.len() <= i {
+                        b.resize(i + 1, 0);
+                    }
+                    b[i] = v;
+                });
+                Ok(Value::Int(0))
+            }
+            "tls_get" => {
+                if args.len() != 1 {
+                    return err("`tls_get` takes (slot)");
+                }
+                let h = a0.as_int()?;
+                if h < 1 || h as usize > self.tls_slots.load(Ordering::Relaxed) {
+                    return err(format!("unknown thread-local slot {h}"));
+                }
+                Ok(Value::Int(
+                    TLS_VALS.with(|c| c.borrow().get(h as usize - 1).copied().unwrap_or(0)),
+                ))
+            }            "cores" => Ok(Value::Int(
                 std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1),
             )),
             "gpu_device" => Ok(Value::Str(Rc::new("none (interpreter)".to_string()))),

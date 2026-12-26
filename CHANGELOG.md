@@ -1,3 +1,53 @@
+## v1.08 — thread-local storage: one slot number, one value per thread
+
+`v1.07` gave two threads a queue to share; the other half of a runtime's thread furniture is a
+name they share and a value they do not. Three builtins, and no fourth: `tls_new()` answers a
+slot number `>= 1`, `tls_set(h, v)` writes **this** thread's copy and answers `0`, `tls_get(h)`
+answers this thread's copy — `0` if this thread never wrote it. The number is process-wide and
+never reused, the same discipline `v1.05` gave a thread handle and `v1.07` a channel; the value
+is per OS thread, which is the whole difference from a `global` and the thing a program cannot
+fake. No `tls_delete` (a slot is never reused, so deleting it would either recycle the number or
+leak the handle), no initial value (the first read is `0`; a program that needs "unset" to differ
+writes a sentinel), no per-slot type (one `i64`, like a channel).
+
+`tls_new` is the one call in this feature that is safe from any thread: an interlocked increment
+(`InterlockedIncrement64` on Windows, `__atomic_add_fetch` elsewhere) rather than a plain `++`,
+because there is no lock to take and no reason a slot allocation should want one. The storage
+behind a slot is `krt_alloc`'d per thread on its first write, zero-filled, doubled from 16 and
+copied forward on growth — growth happens inside the thread that needed it, so a thousand slots
+cost no lock at all.
+
+The C text also folded `v1.06`'s thread-local declaration into one macro. `KRT_THREAD_LOCAL` is
+`__thread` where the compiler has it and `__declspec(thread)` only for MSVC, written once and now
+used twice (`krt_in_worker` and the TLS pair) — the same decision, in one place, so a future
+thread-local does not get to make it slightly differently.
+
+The evaluator is the same shape: `TLS_VALS` is a `thread_local!` `RefCell<Vec<i64>>` (one vector
+per OS thread, resized on write, `unwrap_or(0)` on read) and the slot count is
+`tls_slots: Arc<AtomicUsize>`, cloned into every worker `thread_start` and `par_run` spawn beside
+the channel table — a worker is a fresh `Interp`, and the count is the one piece of this feature
+that is genuinely shared.
+
+Measured (`examples/tls`, new): `main` writes 100 into the slot `tls_new()` answered, two threads
+the program started write 200 and 300 into the *same* slot, and after both joins `main` still
+reads 100 — a global would print 300. The second half writes 7 into a slot nobody had touched:
+`0` before, `7` after. Both engines print the same four lines, `karat run examples/tls` and a
+binary of **266 KB** out of the same C, and `karat check` counts 2 goals and no warnings.
+
+Gates, all fourteen green on the final binary: `check` 23 crates / 23 files / 0 warnings; `agree`
+**25 checks / 0** (11 crate(s) inside `karatc`'s subset, 10 refused — `tls` is the new one);
+`subset` **10/10 + 5/5 + 8 refused** (the v1.04 parallel assertion still green inside it);
+`proofs` **17 crates / 129 comparisons / 0**; `gui` **21/21**; `ladder` **7/7**; `native`
+**26/26, 328,704 B**; `run` **6/6**; `diff` **87 files / 174,488 tokens / 0**; `shape` **87
+files / 1,209 items / 0**; `census` **87 files / 790 functions / 16,610 statements / 0**;
+`karatn` **190/190**; `selfhost` fixpoint **158,912 B** (`1DC04031E6BEE7B9`), 4/4, with
+`bootstrap/karatc/krt_runtime.h` regenerated to **81,153 B / 2,113 lines**. `tools/karat` is
+**16,533 lines, 11 files** (`cgen.rs` 6,362, `interp.rs` 2,057).
+
+`karatc` and `karatn` refuse the three builtins by name, as they refuse the three channel ones —
+`karatc` with `line 29: cannot type this \`let\`` (its type table has no `tls_new`) and `karatn`
+with its closed name table's `cannot parse` sentence. The direct backend lowers neither; that is
+a lowering not yet written, not a gap in the language.
 ## v1.07 — a channel: a queue one thread fills and another drains
 
 Rung E had two halves and v1.05 finished one of them. `thread_start`/`thread_join` let a program

@@ -110,7 +110,12 @@ $built = @(
     # `chan_recv` a measurement in the `c` backend. The binary's `agree` lines have to be the
     # evaluator's, byte for byte, in both directions.
     @{ name = 'channels'; args = @() }
+    # v1.08 adds the fifth: `tls` writes one slot from three threads and reads each copy back, so
+    # `tls_new`/`tls_set`/`tls_get` are measured in the `c` backend — the binary's `agree` line has
+    # to be the evaluator's, which is the only way to say the storage really is per thread.
+    @{ name = 'tls'; args = @() }
 )
+
 
 
 # Crates this compiler refuses. The gate does not put words in the tool's mouth: it requires a
@@ -124,6 +129,7 @@ $refused = @(
     @{ name = 'http-serve' }
     @{ name = 'threads' }
     @{ name = 'channels' }
+    @{ name = 'tls' }
 )
 
 

@@ -4952,6 +4952,68 @@ blocking is the OS's. No `select` or wait-on-many, no capacity, no close, no tim
 larger than one `i64`, and nothing across processes — a handle is a slot in this process's table.
 A program that needs a number to be *in two places at once*, a heap both threads can name, still
 does not have one; that rung and the scheduler are the next two.
+### 8.85 Thread-local storage: a shared name, a private value
+
+`§ 8.84` moved a number *between* two threads and `§ 8.83` moved one *out* of a thread when it
+ended. The third shape a runtime has is a name every thread can use and a value only one of them
+owns: `tls_new()`, `tls_set(h, v)`, `tls_get(h)`.
+
+| call | meaning |
+|---|---|
+| `tls_new() -> i64` | allocates a slot; answers a handle, `>= 1` |
+| `tls_set(h, v) -> i64` | writes **this** thread's copy; answers `0` |
+| `tls_get(h) -> i64` | answers **this** thread's copy, `0` if this thread never wrote it |
+
+**The slot number is shared and the value is not.** A handle from `tls_new` is process-wide and
+never reused — the discipline `§ 8.83` gave a thread handle and `§ 8.84` a channel — but there is
+no value *at* the slot: there is one value per thread, and `tls_get` answers the calling thread's.
+That is the whole difference from a `global`, and it is a difference a program cannot fake: two
+threads writing one slot do not see each other's work.
+
+**Why three and no fourth.** No `tls_delete`: a slot number is never reused, so deleting it would
+either recycle the number — the one thing this runtime promises not to do — or leak the handle. No
+initial value: the first read is `0`, and a program that needs "unset" to differ writes a sentinel.
+No per-slot type: a slot holds one `i64`, like a channel. `tls_new` is the one call here that is
+safe from any thread — an interlocked increment (`InterlockedIncrement64` on Windows,
+`__atomic_add_fetch` elsewhere) — because there is no lock to take and no reason a slot should need
+one.
+
+**C: one macro, one pointer per thread, doubling storage.** The class is `KRT_THREAD_LOCAL`,
+defined once: `__thread` where the compiler has it, `__declspec(thread)` only for MSVC — the same
+decision `§ 8.83` made for `krt_in_worker`, now written as a macro both uses. Two thread-local
+variables (`krt_tls_vals`, `krt_tls_cap`) and one ordinary one (`krt_tls_slots`). A thread's
+storage is `krt_alloc`'d on its first write, zero-filled, doubled from 16 and copied forward on
+growth, so a program that takes a thousand slots gets them and the growth happens inside the thread
+that needed it — no lock at all after the first write.
+
+**The evaluator: `thread_local!` and one `Arc<AtomicUsize>`.** `TLS_VALS` is a `thread_local!`
+`RefCell<Vec<i64>>` — the same shape as the C side: one vector per OS thread, resized on write,
+`unwrap_or(0)` on read. The slot count is `tls_slots: Arc<AtomicUsize>`, cloned into every worker
+`thread_start` and `par_run` spawn beside the channel table, because a worker is a fresh `Interp`
+and the count is the one part of this feature that is genuinely shared.
+
+**Failure.** An unknown handle is a diagnostic in both engines — `unknown thread-local slot` in
+`krt_fatal`'s voice, `error: runtime: …` in the evaluator's — and a write past the count is refused
+rather than grown silently, which is the check a channel handle gets too.
+
+**Measured, both engines, byte for byte.** `examples/tls`:
+
+```
+  karat thread-locals · one slot, one copy per thread (`12 § 8.85`)
+  slot 1 threads 200 300 main 100
+  agree true
+  unset 0 then 7 agree true
+```
+
+`main` writes 100 into the slot `tls_new()` answered, two threads the program started write 200 and
+300 into the *same* slot, and after both joins `main` still reads 100 — a shared variable would
+print 300. The last line is the other half: a slot nobody wrote answers 0 on this thread and 7 once
+this thread writes it. `karat run examples/tls` and the binary `karat build` writes print the same
+bytes, and `karat check` counts 2 goals and no warnings.
+
+**What it is not.** No destructor, no per-slot type, no borrowing across threads, and no "the next
+thread starts from my value": a slot is a number plus a per-thread cell, and a program that wants a
+copy handed to a new thread uses a channel (`§ 8.84`) at the point it starts that thread.
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

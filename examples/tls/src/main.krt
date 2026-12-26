@@ -1,0 +1,51 @@
+//! tls: one slot number, one copy of the value per thread (`12 § 8.85`).
+//!
+//! A channel moves a number *between* threads. Thread-local storage is the other shape: the name is
+//! shared and the value is not. `tls_new()` answers a slot handle, `tls_set(h, v)` writes this
+//! thread's copy and `tls_get(h)` reads it back — a slot this thread never wrote answers 0.
+//!
+//! The demo is the whole point of the pair: `main` writes 100 into slot 1, two threads the program
+//! started write 200 and 300 into the *same* slot, and after both are joined `main` reads its own
+//! 100 back. A shared variable would have printed 300; the three numbers say the storage is per
+//! thread and the slot number is not.
+//!
+//!   karat run   examples/tls
+//!   karat build examples/tls --run
+//!
+//! Nothing here depends on the clock or on which thread runs first: the queue-free version of the
+//! claim, so both engines print the same bytes and a run prints them twice.
+
+/// Write this thread's copy of slot 1 and read it back. The slot number is a literal because
+/// `thread_start` carries one `i64` and this function spends it on the value; the demo prints the
+/// handle `tls_new()` answered, so the literal is a measured fact rather than a guess.
+fn work(a: i64) -> i64
+    req { 1 <= a }
+    ens { 0 < result }
+{
+    tls_set(1, a);
+    tls_get(1)
+}
+
+fn main() {
+    let s = tls_new();
+    tls_set(s, 100);
+
+    let t1 = thread_start(work, 200);
+    let t2 = thread_start(work, 300);
+    let a = thread_join(t1);
+    let b = thread_join(t2);
+
+    // Each thread answered its own value, and this thread still holds 100.
+    let mine = tls_get(s);
+    println!("  karat thread-locals · one slot, one copy per thread (`12 § 8.85`)");
+    println!("  slot {} threads {} {} main {}", s, a, b, mine);
+    println!("  agree {}", a == 200 && b == 300 && mine == 100);
+
+    // A fresh slot is 0 on every thread until that thread writes it.
+    let s2 = tls_new();
+    let unset = tls_get(s2);
+    tls_set(s2, 7);
+    let set = tls_get(s2);
+    println!("  unset {} then {} agree {}", unset, set, unset == 0 && set == 7);
+    println!();
+}

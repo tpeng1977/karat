@@ -118,12 +118,14 @@ typedef int64_t (*krt_work_fn)(int64_t, int64_t);
    reached inside a `par_run` chunk runs its chunks in place. A pool that spawns pools multiplies
    threads by threads, and a program that asked for `cores()` did not ask for cores squared. */
 /* `__thread` where the compiler has it (mingw included, whose `__declspec(thread)` gcc ignores
-   with a warning of its own); `__declspec(thread)` only where the compiler is MSVC. */
+   with a warning of its own); `__declspec(thread)` only where the compiler is MSVC. One macro,
+   because `12 § 8.85` needs the same class for a program's own slots. */
 #if defined(_MSC_VER)
-static __declspec(thread) int krt_in_worker;
+#define KRT_THREAD_LOCAL __declspec(thread)
 #else
-static __thread int krt_in_worker;
+#define KRT_THREAD_LOCAL __thread
 #endif
+static KRT_THREAD_LOCAL int krt_in_worker;
 
 typedef struct {
     int64_t lo, hi, n, first, last;
@@ -391,6 +393,51 @@ static int64_t krt_chan_recv(int64_t h) {
     c->count -= 1;
     krt_lock_leave(&c->lock);
     return v;
+}
+/* ---- thread-local storage: one slot number, one copy per thread (`12 § 8.85`) ----
+   A slot is allocated process-wide and never reused, like a channel handle; the value in it
+   belongs to the thread that wrote it. `tls_get` on a slot this thread has never written answers
+   0 — a program that needs "unset" to differ from 0 writes something else first, because one
+   number per call is all this runtime has. The storage grows by doubling from 16, per thread, so
+   how many slots a program takes does not matter (rule 10). */
+/* The slot count is the one word two threads may hold at once: `tls_new` is an interlocked
+   increment, so a slot may be taken from any thread. The reads below are plain loads, and the
+   worst a race there can do is answer "unknown thread-local slot" for a handle another thread
+   allocated in the same instant — a diagnostic, not a wrong value. */
+static volatile int64_t krt_tls_slots;
+static KRT_THREAD_LOCAL int64_t* krt_tls_vals;
+static KRT_THREAD_LOCAL int64_t krt_tls_cap;
+
+static void krt_tls_ensure(int64_t n) {
+    if (n <= krt_tls_cap) return;
+    int64_t cap = krt_tls_cap ? krt_tls_cap : 16;
+    while (cap < n) cap *= 2;
+    int64_t* b = (int64_t*)krt_alloc((size_t)cap * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < cap; i++) b[i] = 0;
+    for (int64_t i = 0; i < krt_tls_cap; i++) b[i] = krt_tls_vals[i];
+    if (krt_tls_vals) free(krt_tls_vals);
+    krt_tls_vals = b; krt_tls_cap = cap;
+}
+
+static int64_t krt_tls_new(void) {
+#ifdef _WIN32
+    return (int64_t)InterlockedIncrement64((volatile LONG64*)&krt_tls_slots);
+#else
+    return __atomic_add_fetch(&krt_tls_slots, 1, __ATOMIC_RELAXED);
+#endif
+}
+
+static int64_t krt_tls_set(int64_t h, int64_t v) {
+    if (h < 1 || h > krt_tls_slots) krt_fatal("unknown thread-local slot");
+    krt_tls_ensure(h);
+    krt_tls_vals[h - 1] = v;
+    return 0;
+}
+
+static int64_t krt_tls_get(int64_t h) {
+    if (h < 1 || h > krt_tls_slots) krt_fatal("unknown thread-local slot");
+    if (h > krt_tls_cap) return 0;
+    return krt_tls_vals[h - 1];
 }
 /* ---- the OpenCL device, when there is one ----
    Loaded at run time, so an executable built here still starts on a machine with no driver.

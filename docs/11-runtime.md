@@ -193,6 +193,13 @@ the same shape — a ring under a `CRITICAL_SECTION` and a `CONDITION_VARIABLE` 
 `pthread_mutex_t` and a `pthread_cond_t` elsewhere — so `examples/channels` prints the same 212
 bytes from both engines.
 
+Thread-local storage is the same discipline one step quieter (`12 § 8.85`): the slot number is
+`Arc<AtomicUsize>` (cloned into both worker shapes like the channel table), and the value is
+`thread_local! RefCell<Vec<i64>>` — one vector per OS thread, which `thread_start`'s fresh `Interp`
+gets for free because the fresh evaluator runs on the thread that owns it. The compiled runtime
+keeps the same shape with `KRT_THREAD_LOCAL` (`__thread`, or `__declspec(thread)` for MSVC), and
+`examples/tls` prints the same bytes from both engines — three threads, one slot, three values.
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs
