@@ -297,6 +297,11 @@ type HeapRef = Arc<Mutex<Vec<i64>>>;
 struct Sched {
     q: Mutex<VecDeque<(String, i64)>>,
 }
+/// A program compiled with `--no-os` writes to an address it names (`docs/12 § 8.88`). The
+/// evaluator has no address space, so the machine is 1 MiB it owns at the same base the gate
+/// maps the image at — the same picture, one is memory and one is a buffer.
+const MACH_BASE: i64 = 0x0000_2000_0000_0000;
+const MACH_SIZE: usize = 1 << 20;
 type SchedRef = Arc<Sched>;
 
 thread_local! {
@@ -336,6 +341,8 @@ pub struct Interp {
     /// Schedulers this program made, by handle, shared with every thread it starts
     /// (docs/12 § 8.87).
     scheds: Arc<Mutex<Vec<SchedRef>>>,
+    /// The machine a --no-os program writes into (docs/12 § 8.88).
+    machine: Vec<u8>,
 }
 
 
@@ -359,6 +366,7 @@ impl Interp {
             tls_slots: Arc::new(AtomicUsize::new(0)),
             heaps: Arc::new(Mutex::new(Vec::new())),
             scheds: Arc::new(Mutex::new(Vec::new())),
+            machine: vec![0; MACH_SIZE],
         };
 
         for f in &prog.fns {
@@ -1098,7 +1106,35 @@ impl Interp {
                 };
                 Ok(Value::Int(v))
             }
-            // ---- a scheduler (`docs/12 § 8.87`) -----------------------------------------
+            // ---- the machine (`docs/12 § 8.88`) -----------------------------------------
+            // A program built with `--no-os` has no console, no file and no socket: it has an
+            // address and it writes bytes there. The evaluator keeps that address space as a
+            // buffer, so an address outside it is a diagnostic here and a fault there — and the
+            // window is the one the gate maps the image into.
+            "__store8" => {
+                if args.len() != 2 {
+                    return err("`__store8` takes (address, byte)");
+                }
+                let a = args[0].as_int()?;
+                let v = args[1].as_int()?;
+                let off = match a.checked_sub(MACH_BASE) {
+                    Some(o) if o >= 0 && (o as usize) < MACH_SIZE => o as usize,
+                    _ => return err(format!("`__store8` address {a} is outside the machine window at {}", MACH_BASE)),
+                };
+                self.machine[off] = (v as u64 & 0xff) as u8;
+                Ok(Value::Unit)
+            }
+            "__load8" => {
+                if args.len() != 1 {
+                    return err("`__load8` takes (address)");
+                }
+                let a = args[0].as_int()?;
+                let off = match a.checked_sub(MACH_BASE) {
+                    Some(o) if o >= 0 && (o as usize) < MACH_SIZE => o as usize,
+                    _ => return err(format!("`__load8` address {a} is outside the machine window at {}", MACH_BASE)),
+                };
+                Ok(Value::Int(self.machine[off] as i64))
+            }            // ---- a scheduler (`docs/12 § 8.87`) -----------------------------------------
             // `sched_new` names a queue, `sched_submit` (special-cased above) appends a job,
             // `sched_wait` runs them on this thread and answers how many ran, and `sched_stop`
             // answers 0 because an evaluator has no workers to stop.

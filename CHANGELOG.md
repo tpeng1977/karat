@@ -1,3 +1,66 @@
+## v1.11 — an image with no operating system: `--no-os`, two machine intrinsics, and a gate that is the machine
+
+Rungs A–E each added something a program can reach, and every one of them arrives through an
+operating system. Rung F asks the question underneath: what does this compiler emit when there is
+nothing to reach? `karat native <crate> --no-os` is that question as a flag, and the answer is an
+image that makes four claims — it imports nothing (the import directory is `(0, 0)` and the file
+contains no `kernel32`), its entry point is `fn main` itself and ends in `ret` (no `ExitProcess`,
+because there is no process), a program may call four names and four only (`__store8`, `__load8`,
+`len`, `byte_at`), and a wrong answer is `ud2` (the arithmetic still checks; a trap with no console
+is a fault).
+
+`__store8(addr, v)` stores one byte at an address and `__load8(addr)` reads one back, because on a
+machine there is no allocator to hand a program memory: an address is the program's claim and the
+only thing that can disagree with it is whatever mapped the image. `builtin` guards them from both
+sides — with `--no-os`, every other name is refused as needing an operating system; without it,
+`__store8`/`__load8` are refused as writing to an address in an image that has one. Both refusals
+name the call, as rule 1 requires.
+
+Three pieces of construction had to become conditional rather than patched afterwards, and each was
+found by the import guard rather than by reading the code. The import table: an ordinary image keeps
+its descriptor at offset 0 of `.rdata`, so `--no-os` passes `import_prefix = 0`, `build_pe` takes the
+directory as an argument and gets `(0, 0)`, and `Fix::Data` patches against the same prefix the
+strings were laid out with. The runtime: `runtime()` returns early, except the eight trap labels
+(`err_ovf_add` … `err_bounds`) which become `ud2`, and `rt_div`/`rt_rem`, which were lifted into
+`rt_div_rem()` because their bodies jump to those labels and reach no import — `/` and `%` by a
+variable are still `idiv`, still guarded. The entry point: `push rbp` / `mov rbp, rsp` / align /
+`call fn_main` / `mov rsp, rbp` / `pop rbp` / `ret`.
+
+The evaluator has no address space, so it keeps a 1 MiB `Vec<u8>` at the same base the gate maps —
+the same picture, one memory and one buffer. An address outside it is a diagnostic there and a fault
+in the image, and that asymmetry is stated rather than smoothed over: a buffer can be checked for
+free, a page cannot.
+
+The gate is the machine, because there is no loader here to be one. `bootstrap/no-os.ps1` reads the
+DOS and `PE32+` headers, asserts the import directory is `(0, 0)` and that `kernel32` is absent,
+checks the entry point is inside `.text`, maps the image at its preferred base `0x140000000`
+(`VirtualAlloc` at a requested address fails rather than moves, which is what a reloc-stripped image
+needs), maps a 1 MiB window at `0x200000000000`, copies the sections, calls the entry point through
+`GetDelegateForFunctionPointer`, reads the window back and compares it with
+`examples/no-os/expected` byte for byte, and requires `karat run` to print nothing and exit 0. It
+also measures the other side of the boundary: `karat build` refuses the crate by name (`__store8`),
+and `karat native` without `--no-os` says an operating system is the reason.
+
+Measured: the image is **4,608 B** (2,651 B of x86-64, 3 functions, 1 string), mapped at
+`0x140000000` with entry `0x1000`, and the 24 bytes it writes into the window are exactly
+`no os, one image 1424 ok` — the text one byte at a time, the four digits of its byte sum computed by
+the program, and ` ok` if the read-back agreed (`bad`, also three bytes, if it did not). `karat check`
+counts 3 functions, 3 goals, no warnings.
+
+Fifteen gates, all green: `karat check` 29 crates / 31 files / 4 warnings; `agree` 28 checks, 0
+failures; `subset` 10/10 through `karatc`, 7/7 through `karat build`, 10 refused by name;
+`selfhost` 158,912 B / `1DC04031E6BEE7B9`, byte for byte; `karatn` 190/190; `run` 6/6; `native`
+26/26; `no-os` 1 image, 4,608 B, 24 bytes agreed; `diff` 90 files / 175,596 tokens; `shape` 90
+files / 1,219 items; `census` 90 files / 799 functions / 16,714 statements; `gui` 21/21; `ladder`
+7/7; `proofs` 19 crates / 131 comparisons, 0 failures (`-Fuzz 8` stops at 99 comparisons and is
+clean too).
+One boundary this version does not close, and names instead: the two compilers in `bootstrap/` type
+what they are given and emit `fn___store8(...)` — a C call to a function no unit declared — so
+`karatc` and `karatn` accept the crate and write 2,184 B that `cc` then refuses to link, and
+`tests/agree.ps1` records it as "both say wrote 2184 B" (agreement about an output that is not a
+program). Closing it belongs to the front end both of them share, and it is the first item after
+this version.
+
 ## v1.10 — a scheduler: jobs a program hands to threads it did not start
 
 `v1.07`, `v1.08` and `v1.09` gave two threads a queue, a private name and a shared block — three

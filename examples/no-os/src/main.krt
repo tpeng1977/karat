@@ -1,0 +1,113 @@
+//! no-os: an image that imports nothing, and a program that writes bytes to an address (`12 § 8.88`).
+//!
+//! Build it with `karat native examples/no-os --no-os`. The `PE32+` that comes out has an empty
+//! import directory and an entry point that is `fn main` itself, ending in `ret` — so the only
+//! thing it talks to is whatever mapped it and called it. `bootstrap/no-os.ps1` is that machine:
+//! it maps the image at its preferred base, maps a 1 MiB window at `DEV`, calls the entry point,
+//! and compares the window with `expected` byte for byte.
+//!
+//! The evaluator runs the same source with `karat run examples/no-os` and keeps the window as a
+//! buffer of its own (`interp.rs`), which is why a program with no console still has a meaning
+//! here: it writes 24 bytes and prints nothing.
+//!
+//!   karat native examples/no-os --no-os --out examples/no-os/target/no-os.exe
+//!   karat run    examples/no-os
+//!
+//! What the window ends up holding:
+//!
+//!   "no os, one image"   the text, one byte at a time
+//!   " 1424"              a space and the sum of those bytes, in four decimal digits
+//!   " ok"                the read-back agreed (`bad` if it did not)
+
+/// The window the machine maps for the program. An address is a number, and this is the number
+/// the gate uses; nothing in the image knows how to find it, which is the point of `--no-os`.
+const DEV: i64 = 0x0000200000000000;
+
+/// One byte to one address. No bounds check on this side of the boundary: a program with no
+/// operating system owns its addresses, and the harness that mapped the window is what decides
+/// whether the claim was true.
+fn put(off: i64, v: i64) {
+    __store8(DEV + off, v);
+}
+
+/// One byte back from one address.
+fn get(off: i64) -> i64 {
+    __load8(DEV + off)
+}
+
+/// Write the text and its checksum, then read the window back and say whether it agreed. The
+/// answer is the last three bytes of the window, not a printed line — there is no `println!` in
+/// an image with no imports.
+fn main() {
+    let text = "no os, one image";
+    let n = len(text);
+
+    let i = 0;
+    let sum = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        invariant { 0 <= sum }
+        decreases { n - i }
+    {
+        put(i, byte_at(text, i));
+        sum = sum + byte_at(text, i);
+        i = i + 1;
+    }
+
+    // A space, then four decimal digits of `1424`, computed by the program rather than written as
+    // a literal, so the read-back has arithmetic to disagree with.
+    put(n, 32);
+    put(n + 1, 48 + sum / 1000 % 10);
+    put(n + 2, 48 + sum / 100 % 10);
+    put(n + 3, 48 + sum / 10 % 10);
+    put(n + 4, 48 + sum % 10);
+    let d = n + 1;
+    let m = n + 5;
+
+    // Read back: every text byte where the text says it is, and all four digits inside `'0'..='9'`.
+    let ok = 1;
+    let j = 0;
+    while j < n
+        invariant { 0 <= j }
+        invariant { j <= n }
+        decreases { n - j }
+    {
+        if get(j) != byte_at(text, j) {
+            ok = 0;
+        }
+        j = j + 1;
+    }
+
+    let k = d;
+    let digits = 0;
+    while k < m
+        invariant { d <= k }
+        invariant { k <= m }
+        invariant { 0 <= digits }
+        decreases { m - k }
+    {
+        if get(k) < 48 {
+            ok = 0;
+        }
+        if 57 < get(k) {
+            ok = 0;
+        }
+        digits = digits + 1;
+        k = k + 1;
+    }
+    if digits != 4 {
+        ok = 0;
+    }
+
+    // Three bytes, either way, so the window has one length whatever happened.
+    if ok == 1 {
+        put(m, 32);
+        put(m + 1, 111);
+        put(m + 2, 107);
+    } else {
+        put(m, 98);
+        put(m + 1, 97);
+        put(m + 2, 100);
+    }
+}

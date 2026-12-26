@@ -68,6 +68,17 @@ impl Refused {
     }
 }
 
+impl Refused {
+    /// A builtin a program without an operating system cannot reach (`docs/12 § 8.88`). The
+    /// sentence names the call and the reason, not that the subset is unfinished — a program
+    /// that asks for `println` in a `--no-os` image is asking for a console that does not exist.
+    fn no_os(what: &str) -> Refused {
+        Refused(format!(
+            "`{what}` needs an operating system, and `--no-os` builds an image with none (docs/12 § 8.88)"
+        ))
+    }
+}
+
 pub struct Stats {
     pub fns: usize,
     pub code: usize,
@@ -572,6 +583,11 @@ enum Ty {
 fn builtin_ty(name: &str) -> Option<Ty> {
     match name {
         "len" | "byte_at" => Some(Ty::Int),
+        // The two machine intrinsics (`docs/12 § 8.88`). They are typed here so that `--no-os`
+        // images can call them; `builtin` refuses them again when there *is* an operating system,
+        // because an address means nothing to a program the CRT handed a heap to.
+        "__store8" => Some(Ty::Unit),
+        "__load8" => Some(Ty::Int),
         "read_file" => Some(Ty::Str),
         "read_bytes" => Some(Ty::Arr),
         "write_file" => Some(Ty::Int),
@@ -701,6 +717,8 @@ struct Gen<'a> {
     /// rather than whole, because a `hello` that pays for `read_file` and command-line parsing
     /// is a 900-byte lie about what a `hello` costs.
     used: Usage,
+    /// A program with no operating system behind it (docs/12 § 8.88).
+    no_os: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -717,6 +735,11 @@ struct Usage {
     set_byte: bool,
     write_bytes: bool,
 }
+
+/// What a program without an operating system may still call (`docs/12 § 8.88`): the machine,
+/// and the two pure reads this language already had. Everything else is refused by name, because
+/// everything else either prints, allocates, opens a socket, or starts a thread.
+const NO_OS_BUILTINS: [&str; 4] = ["__store8", "__load8", "len", "byte_at"];
 
 impl<'a> Gen<'a> {
     fn next(&mut self, tag: &str) -> String {
@@ -1052,7 +1075,48 @@ impl<'a> Gen<'a> {
     /// `obj+8+i` with the out-of-range answer `0` that `karat run` gives, and `read_file` is the
     /// one call in the language that is not a pure function of its arguments.
     fn builtin(&mut self, name: &str, args: &[Expr]) -> Result<Ty, Refused> {
+        if self.no_os && !NO_OS_BUILTINS.contains(&name) {
+            return Err(Refused::no_os(name));
+        }
         match name {
+            // ---- the machine (`docs/12 § 8.88`) ----------------------------------------
+            // `__store8(addr, v)` stores one byte at an address the program names, and
+            // `__load8(addr)` reads one back. No bounds check: on a machine with no OS an address
+            // is the program's claim, and the only thing that can disagree with it is the harness
+            // that mapped the image. The evaluator does check, because its machine is 1 MiB of
+            // its own rather than an address space.
+            "__store8" => {
+                if !self.no_os {
+                    return Err(Refused(format!(
+                        "`__store8` writes to an address, and this image has an operating system (docs/12 § 8.88)"
+                    )));
+                }
+                let (Some(a), Some(v)) = (args.first(), args.get(1)) else {
+                    return Err(Refused::new("`__store8` with fewer than two arguments"));
+                };
+                self.expr(a)?;
+                let t = self.st.temp();
+                self.em.store(RAX, disp(t));
+                self.expr(v)?;
+                self.em.mov_rr(RCX, RAX);
+                self.em.load(RAX, disp(t));
+                self.st.drop_temp(t);
+                self.em.raw(&[0x88, 0x08]); // mov [rax], cl
+                Ok(Ty::Unit)
+            }
+            "__load8" => {
+                if !self.no_os {
+                    return Err(Refused(format!(
+                        "`__load8` reads an address, and this image has an operating system (docs/12 § 8.88)"
+                    )));
+                }
+                let Some(a) = args.first() else {
+                    return Err(Refused::new("`__load8` with no address"));
+                };
+                self.expr(a)?;
+                self.em.raw(&[0x0F, 0xB6, 0x00]); // movzx eax, byte ptr [rax]
+                Ok(Ty::Int)
+            }
             "len" => {
                 let Some(a) = args.first() else {
                     return Err(Refused::new("`len` with no argument"));
@@ -2135,7 +2199,74 @@ impl<'a> Gen<'a> {
     /// The whole runtime: three writing routines, five checked arithmetic routines, the
     /// messages they print, and nothing else. It is emitted as machine code, not compiled from
     /// C, because compiling C is the dependency this backend exists to remove.
+    /// `rt_div(rcx = a, rdx = b)` → `rax`, and `rt_rem` → `rax`: the two traps `idiv` cannot
+    /// express (`b == 0`, and `MIN / -1`) checked before the division, so a quotient that the
+    /// hardware would fault on becomes a jump to `err_divzero`/`err_ovf_div` instead
+    /// (`docs/12 § 8.9`).
+    fn rt_div_rem(&mut self) {
+        self.em.label("rt_div");
+        self.em.test(RDX);
+        self.em.jcc(CC_E, "err_divzero");
+        self.em.cmp_imm8(RDX, -1);
+        let ok = self.next("divok");
+        self.em.jcc(CC_NE, &ok);
+        self.em.mov_ri64(RAX, i64::MIN);
+        self.em.cmp_rr(RAX, RCX);
+        self.em.jcc(CC_E, "err_ovf_div");
+        self.em.label(&ok);
+        self.em.mov_rr(RAX, RCX);
+        self.em.mov_rr(R9, RDX);
+        self.em.cqto();
+        self.em.idiv(R9);
+        self.em.ret();
+
+        self.em.label("rt_rem");
+        self.em.test(RDX);
+        self.em.jcc(CC_E, "err_divzero");
+        self.em.cmp_imm8(RDX, -1);
+        let ok = self.next("remok");
+        self.em.jcc(CC_NE, &ok);
+        self.em.mov_ri64(RAX, i64::MIN);
+        self.em.cmp_rr(RAX, RCX);
+        self.em.jcc(CC_E, "err_ovf_rem");
+        self.em.label(&ok);
+        self.em.mov_rr(RAX, RCX);
+        self.em.mov_rr(R9, RDX);
+        self.em.cqto();
+        self.em.idiv(R9);
+        self.em.mov_rr(RAX, RDX);
+        self.em.ret();
+    }
+
     fn runtime(&mut self) -> Result<(), Refused> {
+        // A `--no-os` image needs no runtime: every routine below reaches a `kernel32` entry point
+        // sooner or later, and the two things the machine does offer are single instructions that
+        // `builtin` emits inline instead (`docs/12 § 8.88`).
+        if self.no_os {
+            // The arithmetic still checks: `add`/`sub`/`mul`/`neg`/`/`/`%` and a bounds test jump to
+            // one of eight labels when the answer would be wrong. What a machine with no operating
+            // system does about that is `ud2` — the fault is the message, because there is nobody
+            // here to print one to (`docs/12 § 8.88`).
+            for t in [
+                "err_ovf_add",
+                "err_ovf_sub",
+                "err_ovf_mul",
+                "err_ovf_neg",
+                "err_ovf_div",
+                "err_ovf_rem",
+                "err_divzero",
+                "err_bounds",
+            ] {
+                self.em.label(t);
+                self.em.raw(&[0x0F, 0x0B]); // ud2
+            }
+            // `/` and `%` by a variable are still checked, and still by `idiv`; the two routines
+            // reach nothing but the traps above, so they are the one part of the runtime a
+            // freestanding image keeps (`docs/12 § 8.88`).
+            self.rt_div_rem();
+            return Ok(());
+        }
+
         // `rt_write(rcx = bytes, rdx = len, r8 = fd)`
         self.em.label("rt_write");
         self.em.push_rbp();
@@ -2997,38 +3128,7 @@ impl<'a> Gen<'a> {
         self.em.ret();
         }
 
-        self.em.label("rt_div");
-        self.em.test(RDX);
-        self.em.jcc(CC_E, "err_divzero");
-        self.em.cmp_imm8(RDX, -1);
-        let ok = self.next("divok");
-        self.em.jcc(CC_NE, &ok);
-        self.em.mov_ri64(RAX, i64::MIN);
-        self.em.cmp_rr(RAX, RCX);
-        self.em.jcc(CC_E, "err_ovf_div");
-        self.em.label(&ok);
-        self.em.mov_rr(RAX, RCX);
-        self.em.mov_rr(R9, RDX);
-        self.em.cqto();
-        self.em.idiv(R9);
-        self.em.ret();
-
-        self.em.label("rt_rem");
-        self.em.test(RDX);
-        self.em.jcc(CC_E, "err_divzero");
-        self.em.cmp_imm8(RDX, -1);
-        let ok = self.next("remok");
-        self.em.jcc(CC_NE, &ok);
-        self.em.mov_ri64(RAX, i64::MIN);
-        self.em.cmp_rr(RAX, RCX);
-        self.em.jcc(CC_E, "err_ovf_rem");
-        self.em.label(&ok);
-        self.em.mov_rr(RAX, RCX);
-        self.em.mov_rr(R9, RDX);
-        self.em.cqto();
-        self.em.idiv(R9);
-        self.em.mov_rr(RAX, RDX);
-        self.em.ret();
+        self.rt_div_rem();
 
         // Fault paths: the same text the interpreter prints, then exit 1 — the status the C
         // runtime uses, so a trap is not confusable with a usage error in the third engine too.
@@ -3082,7 +3182,7 @@ fn align(x: u32, a: u32) -> u32 {
 /// data is written by the loader (the IAT), so there is nothing to relocate. The cost is that
 /// the image must load at its preferred base; the alternative is a relocation table that
 /// would have to be correct in a way nothing here tests.
-fn build_pe(code: &[u8], rdata: &[u8], entry: u32) -> Vec<u8> {
+fn build_pe(code: &[u8], rdata: &[u8], entry: u32, import_dir: (u32, u32)) -> Vec<u8> {
     let text_raw = align(code.len() as u32, 0x200);
     let rdata_raw = align(rdata.len() as u32, 0x200);
     let size_headers = 0x400u32;
@@ -3144,8 +3244,8 @@ fn build_pe(code: &[u8], rdata: &[u8], entry: u32) -> Vec<u8> {
     // data directories: export, import, then fourteen empty
     f.extend_from_slice(&0u32.to_le_bytes());
     f.extend_from_slice(&0u32.to_le_bytes());
-    f.extend_from_slice(&import_dir_rva(rdata, rdata_va).to_le_bytes());
-    f.extend_from_slice(&20u32.to_le_bytes());
+    f.extend_from_slice(&import_dir.0.to_le_bytes());
+    f.extend_from_slice(&import_dir.1.to_le_bytes());
     for _ in 0..14 {
         f.extend_from_slice(&0u32.to_le_bytes());
         f.extend_from_slice(&0u32.to_le_bytes());
@@ -3186,16 +3286,11 @@ fn build_pe(code: &[u8], rdata: &[u8], entry: u32) -> Vec<u8> {
     f
 }
 
-// The import directory's RVA is a fixed offset inside `.rdata`: the layout built below puts
-// the descriptor first.
-fn import_dir_rva(_rdata: &[u8], rdata_va: u32) -> u32 {
-    rdata_va
-}
 
 // ---- entry point ---------------------------------------------------------------------
 
 /// Lower a whole program to a PE image.
-pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
+pub fn emit(prog: &Program, no_os: bool) -> Result<(Vec<u8>, Stats), String> {
     let mut g = Gen {
         em: Emitter::new(),
         fns: HashMap::new(),
@@ -3204,6 +3299,7 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
         uid: 0,
         stats_fns: 0,
         used: Usage::default(),
+        no_os,
     };
     for f in &prog.fns {
         g.fns.insert(f.name.clone(), f);
@@ -3229,8 +3325,17 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
     g.em.mov_rr(RBP, RSP);
     g.em.align_stack();
     g.em.call("fn_main");
-    g.em.mov_ri32(RCX, 0);
-    g.em.call_import("ExitProcess");
+    if no_os {
+        // A machine hands the program control and the program hands it back: no `ExitProcess`
+        // to call, because there is no process — the harness that mapped the image and called
+        // this address is the machine (`docs/12 § 8.88`).
+        g.em.mov_rr(RSP, RBP);
+        g.em.pop_rbp();
+        g.em.ret();
+    } else {
+        g.em.mov_ri32(RCX, 0);
+        g.em.call_import("ExitProcess");
+    }
 
     // The functions are emitted *before* the runtime, because the runtime is emitted per
     // routine and the functions are what says which routines are needed. Labels and fixups are
@@ -3242,6 +3347,14 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
     }
     g.runtime().map_err(|r| r.0)?;
 
+    if no_os && !g.em.imports.is_empty() {
+        let names: Vec<&str> = g.em.imports.clone();
+        return Err(format!(
+            "a `--no-os` image may import nothing, and this program reached {} (docs/12 § 8.88)",
+            names.join(", ")
+        ));
+    }
+
     // ---- lay out the sections ----
     //
     // `.text` starts at 0x1000 and `.rdata` follows it on a 4 KB boundary, so the address of
@@ -3250,12 +3363,19 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
     let code_len = g.em.code.len() as u32;
     let rdata_va = TEXT_VA + align(code_len, 0x1000);
 
-    let mut rd: Vec<u8> = vec![0; 40]; // import descriptor + the null descriptor after it
+    // A `--no-os` image has no import table at all, and the descriptor that the other images keep
+    // at offset 0 of `.rdata` is 40 bytes of nothing a program could name — so it is not there
+    // (`docs/12 § 8.88`).
+    let import_prefix = if no_os { 0usize } else { 40 };
+    let mut rd: Vec<u8> = vec![0; import_prefix];
 
     rd.extend_from_slice(&g.em.data);
 
+    let mut import_dir: (u32, u32) = (0, 0);
+    let mut iat_off: usize = 0;
+    if !no_os {
     let ilt_off = rd.len();
-    let iat_off = ilt_off + 8 * (g.em.imports.len() + 1);
+    iat_off = ilt_off + 8 * (g.em.imports.len() + 1);
     let names_off = iat_off + 8 * (g.em.imports.len() + 1);
     let mut hint_blob: Vec<u8> = Vec::new();
     let mut hint_offsets = Vec::new();
@@ -3291,8 +3411,8 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
     }
     rd.extend_from_slice(&hint_blob);
     rd.extend_from_slice(dll_name);
-
-
+    import_dir = (rdata_va, 20);
+    }
 
     // ---- patch every reference ----
     let mut code = g.em.code.clone();
@@ -3303,7 +3423,7 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
                 None => return Err(format!("internal: unfixed label `{l}`")),
             },
             Fix::Data(l) => match g.em.data_at.get(l) {
-                Some(off) => rdata_va + 40 + *off as u32,
+                Some(off) => rdata_va + import_prefix as u32 + *off as u32,
                 None => return Err(format!("internal: unfixed string `{l}`")),
             },
 
@@ -3322,7 +3442,7 @@ pub fn emit(prog: &Program) -> Result<(Vec<u8>, Stats), String> {
         code[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
     }
 
-    let bytes = build_pe(&code, &rd, TEXT_VA + entry_at as u32);
+    let bytes = build_pe(&code, &rd, TEXT_VA + entry_at as u32, import_dir);
     Ok((
         bytes,
         Stats {

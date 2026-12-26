@@ -5178,6 +5178,101 @@ no promise about a job that submits another job (the second is appended and runs
 `sched_wait` counts it like any other), and no fairness promise — which worker takes which job is
 the OS's decision, and the demo never prints it.
 
+### 8.88 An image with no operating system
+
+Rungs A–E each added something a program can *reach*: a set, a text, a file, a socket, a thread.
+Every one of them arrives through an operating system. Rung F asks the question underneath them:
+what does this compiler emit when there is nothing to reach? `karat native <crate> --no-os` is that
+question as a flag, and the claim is four sentences:
+
+1. **the image imports nothing** — the import directory is `(0, 0)`, and the file does not contain
+   the bytes `kernel32` anywhere;
+2. **the entry point is `fn main`** and it ends in `ret` — there is no `ExitProcess`, because there
+   is no process, only a machine that called this address;
+3. **a program may call four names, and four only** (below), because every other name this
+   language has either prints, allocates, opens a socket, or starts a thread;
+4. **a wrong answer is `ud2`** — the arithmetic still checks, and a trap on a machine with no
+   console is a fault, because there is nobody here to print a message to.
+
+| call | meaning |
+|---|---|
+| `__store8(addr, v) -> ()` | store one byte at the address `addr` |
+| `__load8(addr) -> i64` | read one byte back from `addr` |
+| `len(s) -> i64`, `byte_at(s, i) -> i64` | unchanged: the two reads that touch no operating system |
+
+**An address, not a buffer.** `__store8` takes an *address* because on a machine there is no
+allocator to hand a program memory: the address space is the program's claim, and the only thing
+that can disagree with it is the harness that mapped the image. That is why `builtin` guards them
+both ways — with `--no-os` every name outside the table above is refused as *needs an operating
+system*, and without it `__store8`/`__load8` are refused as *writes to an address, and this image
+has an operating system*, where the CRT already gave the program a heap and an address means
+nothing. The refusal is by name, with the reason on the line, as rule 1 requires.
+
+**The one boundary this does not close.** The two compilers in `bootstrap/` are not the two
+backends above: they type what they are given and emit `fn___store8(...)` — a C call to a function
+that no unit declared — so `karatc` and `karatn` *accept* this crate and write 2,184 B of C that
+`cc` then refuses to link (`tests/agree.ps1` says so on its row: "both say wrote 2184 B", which is
+agreement about an output that is not a program). The Rust backends refuse it by name on both
+sides, and the freestanding gate measures those two refusals; closing the hole belongs to the
+front end both bootstrapped compilers share (`12 § 8.13` — a call to a name the unit never
+declared), not to this backend, and it is the first item on the list after this version.
+
+**Why the import table had to become a parameter.** The three ordinary images keep their
+descriptor at offset 0 of `.rdata` and their ILT/IAT right after it, and every string a program
+names is a `rip`-relative displacement patched to `rdata_va + 40 + offset`. A `--no-os` image has
+no descriptor, so `emit` passes `import_prefix = 0`, `build_pe` takes the directory as an
+argument and gets `(0, 0)`, and `Fix::Data` patches against the same prefix the strings were laid
+out with. Nothing is "removed afterwards": an image that never had an import table is a different
+construction, not the ordinary one with a hole in it.
+
+**The runtime a freestanding image keeps.** `runtime()` returns early, with two exceptions, and
+both are measured rather than assumed. The eight trap labels (`err_ovf_add`, `err_ovf_sub`,
+`err_ovf_mul`, `err_ovf_neg`, `err_ovf_div`, `err_ovf_rem`, `err_divzero`, `err_bounds`) are
+emitted as `ud2`, because `add`/`sub`/`mul`/`neg`/`/`/`/%` and a bounds test still jump to them —
+a compiler that silently dropped the check under `--no-os` would be compiling a different
+language. `rt_div`/`rt_rem` are kept, through the same method the ordinary runtime calls, because
+their bodies jump to those labels and reach no import: `/` and `%` by a variable are still
+`idiv`, still guarded, and still the two traps `idiv` cannot express.
+
+**Same address, two meanings.** The window a program writes into is `0x0000_2000_0000_0000`, one
+MiB. In the image that address is a mapped region; in the evaluator (`interp.rs`) it is a `Vec<u8>`
+of the same size at the same base — the same picture, one is memory and one is a buffer. An
+address outside it is a diagnostic in the evaluator (`__store8` address … is outside the machine
+window at 8796093022208) and a fault in the image, and that asymmetry is the honest one: a
+buffer can be checked for free, a page cannot.
+
+**The gate is the machine.** `bootstrap/no-os.ps1` is the other half of the contract, because
+there is no loader here to be it. It reads the DOS and `PE32+` headers, asserts the import
+directory is `(0, 0)` and that `kernel32` is absent from the file, checks that the entry point is
+inside `.text`, maps the image at its preferred base `0x140000000` — `VirtualAlloc` at a requested
+address fails rather than moves, which is what a reloc-stripped image needs — maps a 1 MiB window
+at `0x200000000000`, copies the sections, calls the entry point through
+`GetDelegateForFunctionPointer`, and reads the window back. Then it runs the same source under
+`karat run` and requires zero stdout and exit 0, because a program with no console that printed
+something would be a program reaching an OS it does not have.
+
+**Measured.** `karat native examples/no-os --no-os` and the gate:
+
+```
+built no-os — examples/no-os/target/exe/no-os.exe (4608 B) · 3 fns, 2651 B of x86-64, 1 strings · no C, no cc
+no-os: 1 image(s), 4,608 B, mapped at 140000000, entry 1000 into '.text', 24 byte(s) agreed
+no import, no CRT, no process — the entry point returned to this script
+```
+
+The 24 bytes the window holds are the demo's whole output, and the program computed them rather
+than wrote them: `no os, one image` one byte at a time through `__store8`, a space, the four
+decimal digits of the byte sum (`1424`), and ` ok` if the read-back agreed — `bad` if it did not,
+also three bytes, so the window has one length whatever happened. `karat check` counts 3 functions,
+3 goals, no warnings.
+
+**What it is not.** No page tables, no interrupt handlers, no scheduler, no allocator, no console,
+no exit status: this is an image with no operating system, not an operating system. It is the
+bottom of rung F made real — the compiler can emit something a machine can run without an OS
+underneath — and the next rung's question is what a program does once it *is* the OS: its own
+frames, its own `ud2`, its own `hlt` loop. `examples/hello-os` is the sample written for that
+question, and it is still refused by name by both compilers, because the dialect it needs is not
+this language yet.
+
 ## 9. Every core, and the device when there is one
 
 `karat build` used to spend one core no matter what the machine had. Four names fix that, and

@@ -217,6 +217,16 @@ pops the pending jobs and runs them on the calling thread, answering how many it
 runtime starts real workers on two condition variables (`job_cv` for work, `idle_cv` for `live ==
 0`); the counts and sums are the same, and the clock is claimed by neither engine.
 
+An image with no operating system (`12 § 8.88`) is the one place this evaluator has to *pretend to
+be a machine* rather than use one: a `--no-os` program calls `__store8(addr, v)` and
+`__load8(addr)`, and there is no address space here to write into. So `Interp` carries
+`machine: Vec<u8>` — one MiB at the base `0x0000_2000_0000_0000`, the same base the gate maps —
+and the two arms are the only code in this runtime that touch it. An address inside is an index; an
+address outside is `__store8` address 1234 is outside the machine window at 8796093022208`, which
+is the diagnostic a buffer can afford and a page cannot. `examples/no-os` writes 24 bytes and prints
+nothing under `karat run`, and gate 15 requires exactly that: a program whose whole product is
+memory is a program the evaluator can hold, and one the image proves.
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs

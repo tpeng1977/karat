@@ -3656,3 +3656,50 @@ had measured and a gate that had been silently unable to finish.
   leading newline also matched the twenty-space copy in `par_run` — the evaluator then would have
   had a `scheds` cloned in one worker shape and not the other. Every anchor now carries a leading
   newline or its neighbour line, and a `count != 1` throw before any write. `kept`.
+## Pass 135 — v1.11, an image that imports nothing
+
+- **R135-01 — `--no-os` is a construction, not a subtraction.** The first cut emitted the ordinary
+  image and then removed the import table; the import guard (added at the same time) immediately
+  named four imports — `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `ExitProcess` — and none of them
+  came from the program. Two of them came from `runtime()`'s eight routines, one from the entry
+  point's `ExitProcess`, and the fix was structural: `import_prefix` became 0 and `build_pe` took
+  the directory as an argument, so `.rdata` starts at the first string and nothing is patched
+  against a descriptor that is not there. An image that never had an import table is a different
+  construction, not the ordinary one with a hole in it. `kept`.
+- **R135-02 — the runtime a freestanding image keeps is the part that reaches no import.** Returning
+  early from `runtime()` failed with `unfixed label err_ovf_add`, then `rt_div`: the arithmetic still
+  jumps to the eight trap labels, and `/`/`%` by a variable still calls `rt_div`/`rt_rem`. Dropping
+  them would have silently removed the overflow checks — a different language under a flag. So the
+  eight labels are emitted as `ud2` (the fault *is* the message on a machine with no console) and the
+  two division routines were lifted into `rt_div_rem()` so both runtimes call one copy. `kept`.
+- **R135-03 — an address is the claim, and the evaluator's window is the same address.** The
+  intrinsic takes an `addr` rather than a buffer handle because there is no allocator to hand a
+  program memory; the evaluator has no address space at all, so it keeps one MiB at the same base
+  (`0x0000_2000_0000_0000`) as a `Vec<u8>`. Out of range is a diagnostic there and a fault in the
+  image, and the asymmetry is written down rather than smoothed over — a buffer can be checked for
+  free, a page cannot. `kept`.
+- **R135-04 — the gate had to become the machine.** There is no loader here to be the other half of
+  the contract, so `bootstrap/no-os.ps1` maps the image at its preferred base, maps the window,
+  copies the sections, and calls the entry point through `GetDelegateForFunctionPointer`.
+  `VirtualAlloc` at a requested address fails rather than moves, which is exactly what a
+  reloc-stripped image needs, and the gate asserts the returned address *equals* `0x140000000` rather
+  than trusting it. `kept`.
+- **R135-05 — two bugs, one byte each, and the read-back found both.** The first run compared
+  `no os, one image1424 ok` (23 bytes) with an expectation of 25: the program had written the digits
+  immediately after the text, and the gate's `TrimEnd("`n")` had been broken by the bulk edit that
+  replaced markdown quotes with apostrophes — it had become `TrimEnd("'n")`, trimming an apostrophe
+  and an `n`. The program gained a space and the gate's trim became `[char]10, [char]13`. A product
+  of 24 bytes is small enough that a wrong one is obvious, which is the reason the demo writes to
+  memory at all. `kept`.
+- **R135-06 — the by-name refusal moved to where it can be measured.** `no-os` looked like the
+  eleventh row of gate 13's refused table; it was not, because `karatc` *accepts* the crate and
+  writes `fn___store8(...)` — a C call to a function no unit declared — so the row went red with an
+  empty diagnostic. The gate now says what happens instead, in gate 15: `karat build` refuses by
+  name (`__store8`) and `karat native` without `--no-os` gives the operating system as the reason,
+  and `12 § 8.88` names the hole in the two bootstrapped compilers as the first item after this
+  version rather than hiding it behind a green row. `kept`.
+- **R135-07 — `Marshal.Copy` has no five-argument overload.** Reading one byte *past* the message
+  needed a pointer at `window + 24`, not an index into a byte array: the five-argument form does not
+  exist, and the four-argument forms take either an `IntPtr` or a `byte[]` as the source, never a
+  start index on the pointer side. One `$tailAt = [IntPtr]([int64]($dev + $expectedBytes.Length))`
+  and the four-argument form. A gate is code too, and its bugs look like measurements. `kept`.

@@ -115,6 +115,8 @@ struct Flags {
     out: Option<String>,
     cc: Option<String>,
     native: bool,
+    /// `--no-os`: the image imports nothing and returns to the machine that mapped it.
+    no_os: bool,
     run_after: bool,
     /// Arguments after --, handed to the crate.
     rest: Vec<String>,
@@ -167,6 +169,7 @@ impl Flags {
                     f.emit_runtime = Some(p);
                 }
                 "--native" => f.native = true,
+        "--no-os" => f.no_os = true,
                 "--run" => f.run_after = true,
                 "--out" | "-o" => {
                     i += 1;
@@ -993,7 +996,7 @@ fn cmd_native(paths: &[String], flags: &Flags) -> ExitCode {
     // value in both engines and neither puts it in the process exit status today — see
     // `docs/12 § 8.9` for why this backend follows the interpreter here.
     let t1 = std::time::Instant::now();
-    let (bytes, stats) = match native::emit(&prog) {
+    let (bytes, stats) = match native::emit(&prog, flags.no_os) {
         Ok(x) => x,
         Err(msg) => {
             eprintln!("error[E-0001]: direct backend: {msg}");

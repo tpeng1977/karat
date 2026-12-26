@@ -241,3 +241,11 @@ joins. A job is handed one `i64` and its return value is discarded — what a pr
 the job wrote into a heap handle — so `examples/sched` submits 200 jobs into a block from four
 workers, the wait answers 200, the length is 200 and the sum is 39800, 204 bytes identical from
 both engines. `karatc` and `karatn` refuse the four names like the ten before them.
+
+Two names belong to no operating system at all (`12 § 8.88`): `__store8(addr, v)` stores one byte at
+an address and `__load8(addr)` reads one back. They are the whole of the machine a `--no-os` image
+has — an address space it names itself — and both backends refuse them when there *is* an OS, because
+a program the CRT gave a heap to has nothing to say to a raw address. `len` and `byte_at` are the
+only other names such an image may call. `examples/no-os` writes `no os, one image`, the four
+digits of its byte sum and ` ok` into a 1 MiB window at `0x0000_2000_0000_0000`, reads it back, and
+gate 15 maps that image at `0x140000000` and compares the window byte for byte.
