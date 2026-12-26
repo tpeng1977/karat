@@ -76,17 +76,17 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (493 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (755 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,515 lines);
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,554 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,866 lines, 71,098 B)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (1,980 lines, 75,431 B)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (12,791 lines)
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (14,764 lines)
   examples/            thirty-seven fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
                        and 2 (12 § 8.11; the three newest are `literal-receiver`, 12 § 8.66; `impl-number`, 12 § 8.65; `assoc-const`, 12 § 8.64;
                        and `ui-types`, 12 § 8.63)
@@ -97,12 +97,13 @@ bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtur
                        to a path it opens (and the compiler built from that image writing it again),
                        every image a PE32+ that runs and prints what was written down, bad source
                        refused twice
-bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 28 files, 0 mismatches
-bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 304 items, 0 mismatches
-bootstrap/census.ps1   the statement diff: 450 functions, 7,238 statements, 0 mismatches
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 85 files / 173,818 tokens, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 85 files / 1,202 items, 0 mismatches
+bootstrap/census.ps1   the statement diff: 783 functions / 16,546 statements over 85 files, 0 mismatches
 bootstrap/subset.ps1   what the Karat-written compilers accept, and what they refuse in their own
-                       words: karatc on its own source twice, five crates through `karat build`,
-                       four refused with the compiler's first line quoted verbatim
+                       words: karatc on its own source and nine example crates (10/10 identical to
+                       `karat run`), three more through the `c` backend (3/3), and six refused with
+                       the compiler's first line quoted verbatim
 bootstrap/gui.ps1      the fourteenth gate: a compiled binary that draws — gui-demo's PNGs and
                        raytracer's PPM byte-identical between `karat build` and `karat run`
 tests/                 negative-path fixtures: crates that must fail, with expected codes and lines
@@ -2328,13 +2329,23 @@ and `Get-Process` samples **19 threads** where the twin shows 7 — 7 + the oute
 the 144 a pool that spawned pools would have added. Both engines print `nested 99999 199999` / `flat
 99999 199999` for two program threads that each call `par_run`.
 
-Gates, all on the final tree: `karat check examples vendor` **21 crates / 21 files / 0 warnings**;
-`bootstrap/subset.ps1` **10/10 karatc + 3/3 karat build + 6 refused by name** (the `parallel`
-assertion still green — 40 ms against 152 ms, 3.8x); `tests/agree.ps1` **23 checks / 0 failures**;
-`tests/proofs.ps1` **15 crates / 127 comparisons / 0**; `bootstrap/gui.ps1` **21/21**;
-`bootstrap/ladder.ps1` **7/7**; `tests/native.ps1` **26/26, 328,704 B**; `tests/run.ps1` **6/6**;
-`bootstrap/selfhost.ps1` fixpoint **158,912 B** (FNV-1a `1DC04031E6BEE7B9`), 4/4, with
-`bootstrap/karatc/krt_runtime.h` regenerated to **75,431 B**. `tools/karat` is **16,243 lines, 11
-files** (`cgen.rs` 6,197, `interp.rs` 1,932, `native.rs` 3,347). The `diff`, `shape`, `census`,
-`karatn` and `agree` gates do not read the runtime text and were not re-run for this version; their
-last numbers stand from v1.05.
+All fourteen gates on the committed tree: `karat check examples vendor` **21 crates / 21 files / 0
+warnings**; `bootstrap/subset.ps1` **10/10 karatc + 3/3 karat build + 6 refused by name** (the
+`parallel` assertion still green — 40 ms against 152 ms, 3.8x); `tests/agree.ps1` **23 checks / 0
+failures** (11 crates inside `karatc`'s subset, 8 refused by name); `tests/proofs.ps1` **15 crates /
+127 comparisons / 0**; `bootstrap/gui.ps1` **21/21**; `bootstrap/ladder.ps1` **7/7**;
+`tests/native.ps1` **26/26, 328,704 B**; `tests/run.ps1` **6/6**; `bootstrap/diff.ps1` **85 files /
+173,818 tokens / 0 mismatches**; `bootstrap/shape.ps1` **85 files / 1,202 items / 0 mismatches** (one
+declaration form outside the census); `bootstrap/census.ps1` **85 files / 783 functions / 16,546
+statements / 0 mismatches**; `bootstrap/karatn.ps1` **190/190**; `bootstrap/selfhost.ps1` fixpoint
+**158,912 B** (FNV-1a `1DC04031E6BEE7B9`), 4/4, with `bootstrap/karatc/krt_runtime.h` regenerated to
+**75,431 B**. `tools/karat` is **16,243 lines, 11 files** (`cgen.rs` 6,197, `interp.rs` 1,932,
+`native.rs` 3,347); `bootstrap/karatc/src/main.krt` is 4,554 lines and `bootstrap/karatn/src/main.krt`
+14,764.
+
+One run of `bootstrap/shape.ps1` before that came back red on a file lock, not on a mismatch: an
+orphaned gate from the interrupted session (the machine dropped off mid-run) was still holding
+`bootstrap/lexer/target/c/lexer.exe` open, so `cc` answered `cannot open output file … Permission
+denied`. Stopping the orphan and re-running the gate alone gave 1,202 items / 0 mismatches. The
+lesson is the one this repository keeps relearning: a red gate has a cause, and "the gate is wrong"
+is not one of them — but "another copy of the gate was still running" was.
