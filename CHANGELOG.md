@@ -1,3 +1,50 @@
+## v1.17 — an image of this repository's own, at any base
+
+Every image this compiler wrote until now was a PE, and a PE is a negotiation with a loader somebody
+else wrote: two headers, a section table, an import directory, three alignment constants that have
+to agree with each other. Rung F's third missing item was *an image format this repository defines
+rather than one it borrows* — because an operating system's loader is the program being compiled,
+and it does not need a section table to be told where the bytes go.
+
+`--image=flat` writes that format: sixty-four bytes, then the bytes. Eight bytes of magic
+(`KRTIMG01`, version in the last two), the header's own length, flags (bit 0 *imports nothing*, bit
+1 *the mapped size includes bytes the file does not hold*), the base in 64 bits, the entry as an
+offset from that base, the three section lengths, and the mapped size. `.text` begins at file 64 and
+`.rdata` at `64 + align(text, 4096)`, so **the file offset of a byte is its offset from the base**:
+a loader copies the file and is done. That is the property the format exists for, and the gate
+measures it on two named bytes rather than assuming it.
+
+`--base=0xADDR` is the other half. Every absolute fixup in the writer was the constant `0x140000000`
+in five places — the header's `ImageBase`, the global block, a callback's `imm64`, an absolute
+address, the arena — and each is now `S[S_BASE]`, which defaults to that same number. So the flag's
+absence is not a special case: `--bare` still writes the exact 9,728 bytes of v1.16, verified
+byte-for-byte against the previous compiler's output, and `examples/no-os-print` the 58,368 bytes of
+v1.16 as well.
+
+Four things changed in `build()`, and one of them is a distinction the old writer did not need:
+
+- `tva` (where the loader puts a section) and `tfo` (where the file holds it) are now separate
+  numbers: `4096`/`1024` for a PE, `64`/`64` for a flat image. Every `1024 + site`, `4096 + label`
+  and `5368709120` in the fixup pass became those two and the base.
+- `.text` is padded to 512 bytes in a PE and to a page in a flat image, because `rdata_va` must
+  equal `rdata_off` for the identity mapping to hold for the second section too.
+- The PE header block is written only when the format is a PE. Writing PE fields into a 64-byte
+  header would land on the first instructions, which is why this is a branch and not a rewrite.
+- `--image=flat` without `--bare` is refused before anything is written, in one sentence: a header
+  with no import table cannot describe an image whose imports need one. Exit 65, no file.
+
+Gate 15 gained a sixth section: the same crate built at `0x140000000`, `0x400000` and
+`0x100000000`, each image checked against its own header, mapped at the base that header names,
+called, and read for the same 24 bytes. The three images are the same 8,768 bytes with the same four
+sizes and the same entry offset `0x605`; the second differs from the first in 15 bytes — 3 in the
+header's base field and 12 in the code's absolute immediates — and both formats put the entry at the
+same offset inside the code, `64 + o` against `4096 + o`.
+
+Measured: `bootstrap/karatn` rebuilt by `karat build` is 834,235 B; by `karat native` 826,880 B;
+the fixpoint image 1,064,960 B, byte for byte from the pipe, from a filename, and from a path the
+compiler opens itself. Gate 15 prints
+`flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000), entry 0x605, 12 byte(s) of
+code carry the base`.
 ## v1.16 — a bare image prints
 
 Until this version an image with no operating system underneath could compute, allocate, and exit,

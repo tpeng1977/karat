@@ -3968,3 +3968,63 @@ are the ones that changed something.
   817 functions / 17,144 statements, and `12 § 8.93` plus `00`'s second table, `09 § 2`, `CHANGELOG`
   and the baseline below. The two checks in `karatn.ps1` that replaced v1.15's stale
   "a bare print is refused by name" are the reason that gate reads 191 and not 190. `fixed`.
+## Pass 141 — v1.17, a header of our own
+
+Read against `12 § 8.94`, `00 § Path` rung F, and the sixth section of gate 15.
+
+- **R141-01 — a format is a list of questions, not a list of fields.** The 64 bytes answer four
+  things a loader has to know: where the bytes go, where control starts, how long each part is, and
+  how much address space is not in the file. Everything a PE carries that is not one of those —
+  timestamp, subsystem, DLL names, hint/name table — exists for a reader this repository does not
+  control. Writing them into a format meant for a loader that is itself a Karat program would have
+  been copying a header, not defining one. `kept`.
+- **R141-02 — "file offset equals offset from the base" is the whole format, and it costs one
+  decision elsewhere.** For the identity to hold for `.rdata` too, `.text` must be padded to a page
+  in a flat image (`64 + align(text, 4096)`), while a PE keeps 512 because its section table already
+  says where the writer put the bytes; changing the PE's padding would have made the table and the
+  file disagree, which is a loader's job to notice and nobody's to test here. Two numbers, two
+  formats, both asserted by the gate. `kept`.
+- **R141-03 — `tva` and `tfo` had to become separate names before a second format could exist.**
+  `1024 + site`, `4096 + label`, `1024 + text_raw`, `4096 + S[S_MAIN]` and `target - 4096 - site - 4`
+  were each one number doing two jobs, and none of them could be a flat offset while the other
+  stayed a PE one. The five `5368709120` sites became `S[S_BASE]` with `0x140000000` as its default,
+  so the flag's absence is the old constant rather than a branch — verified by rebuilding v1.16's
+  two images byte for byte (9,728 B and 58,368 B) with the v1.17 compiler. `kept`.
+- **R141-04 — a header with no import table cannot be the format for a crate that imports.**
+  `--image=flat` without `--bare` exits 65 with the sentence that names the missing flag, and writes
+  no file. The alternative — a flat image whose IAT is a table of zeros — is not a program that
+  runs, it is one that faults inside a loader nobody wrote yet, and a refusal that names the flag is
+  worth more than an image that names nothing. `kept`.
+- **R141-05 — one writer with two headers, or the next fixup drifts.** The PE header block sits
+  under `if flat == 0` and the 64-byte header under `if flat == 1`; every other line of `build()`
+  is shared, including the fixup pass, the string table, the import tables and the code copy. A
+  second writer would have been green today and wrong the first time an `imm64` site was added, and
+  nothing in the gate would have said so. `kept`.
+- **R141-06 — the identity mapping is asserted on two named bytes, because a copying loader would
+  otherwise be right by tautology.** Gate 15 reads the byte at `base + 64` and the byte at
+  `base + entry` back out of the mapped image and compares them with the file's bytes at the same
+  offsets. A loader that copied the file somewhere else and called the entry would pass every other
+  check in that function. `kept`.
+- **R141-07 — a 64-bit base needs a test above four gigabytes or the field could be `u32`.** The
+  third image is built at `0x100000000`; the header writes a `u64` and the fixup pass adds it to
+  `i64` offsets, so the only way to know is to build one and map it. `kept`.
+- **R141-08 — the difference between two bases is a claim with a number.** The default image and
+  the `0x400000` one are 8,768 B each and differ in 15 bytes: 3 in the header's base field and 12
+  in the code's absolute immediates, with no byte before the code differing outside that field.
+  "Identical except where the base is written" is what a moving image means, and it is the check
+  that would catch a fixup that forgot the base rather than the one that remembered it. `kept`.
+- **R141-09 — the dialect the compiler is written in constrains how it is written.** `karatn`'s
+  subset has no `if` as a value (`12 § 8.19`), so `tva`/`tfo`/`text_raw` are `let mut` bindings
+  reassigned under `if flat == 1` rather than one expression. That is not a wart in this version;
+  it is the same rule that makes the compiler able to compile itself, and it is worth writing down
+  every time it decides the shape of a change. `kept`.
+- **R141-10 — every count that moved moved in the same commit.** `check` 32 crates / 34 files / 0
+  errors / 4 warnings, `run` 6/6, `agree` 31 checks / 0 failures, `diff` 93 files / 180,129 tokens,
+  `shape` 93 / 1,249 items, `census` 93 files / 819 functions / 17,204 statements, `selfhost` the
+  fixpoint at 159,399 B (`D53FB452B7EE1D43`) and 4/4, `native` 26/26 over 328,704 B, `proofs` 20
+  crates / 152 comparisons at `-Fuzz 60`, `karatn` 191/191 (stage 0 826,880 B, its image 1,064,960
+  B, the `c` route 834,235 B, the C it writes for itself 538,483 B), `ladder` 7/7, `subset` 10/10
+  and 8/8 with 12 refusals, `gui` 21/21, `bench` inside its ceilings, and gate 15's new row
+  `flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000), entry 0x605, 12 byte(s)
+  of code carry the base`. `00`'s second table, `09 § 2`, `CHANGELOG` and `AGENTS.md`'s baseline
+  moved with them. `fixed`.

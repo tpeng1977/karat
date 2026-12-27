@@ -1,4 +1,4 @@
-﻿# The freestanding gate: two compilers, one crate, one 24-byte answer — and, one crate further,
+# The freestanding gate: two compilers, one crate, one 24-byte answer — and, one crate further,
 # an image that allocates with nothing imported, and one whose entry point the caller names.
 #
 # 'examples/no-os' asks the machine for nothing: no import table, no CRT, no allocator, no printer,
@@ -31,6 +31,9 @@
 #   7. a crate that prints builds into an image with no import table, and puts the crate's own
 #      'expected' and 'expected-err' on the two streams, byte for byte — the same bytes 'karat run'
 #      writes; a number printed is still refused by name ('12 § 8.93')
+#   8. the same crate under '--image=flat' — this repository's own 64-byte header — runs at three
+#      addresses, one of them above four gigabytes, and the three images differ only in the bytes
+#      the base is written in; '--image=flat' without '--bare' is refused in one sentence ('12 § 8.94')
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -484,6 +487,110 @@ function Load-Run([string]$path, [bool]$patchSyscall, [byte[]]$want, [bool]$uses
     return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $imageBase; entry = $entryRva; patched = $patched; sections = $sections; hasBss = ($null -ne $bss); arena = $used }
 }
 
+# The flat image is the one this repository defines rather than one a loader already knows: sixty-four
+# bytes of header, then the bytes, mapped where they lie. So there is nothing to parse but the header,
+# and the property to assert is the one the format exists for — every byte's file offset is its offset
+# from the base, which makes the file one contiguous span a loader can copy in (`12 § 8.94`). The rest
+# of the run is the loader above with three numbers changed.
+function Load-Run-Flat([string]$path, [bool]$patchSyscall, [byte[]]$want, [uint64]$wantBase) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $name = Split-Path $path -Leaf
+
+    # ---- the header ----
+    Check ([Text.Encoding]::ASCII.GetString($bytes, 0, 8) -eq 'KRTIMG01') "$name begins with the magic 'KRTIMG01'"
+    Check ((U32 $bytes 8) -eq 64) "$name's header is 64 bytes long, and says so"
+    $flags = [uint64](U32 $bytes 12)
+    Check (($flags -band 1) -ne 0) "$name's flags say it imports nothing (bit 0)"
+    $base = U64 $bytes 16
+    Check ($base -eq $wantBase) ("$name is built for base 0x{0:X}" -f $wantBase)
+    $entry = [uint64](U64 $bytes 24)
+    $text = [uint64](U64 $bytes 32)
+    $rdata = [uint64](U64 $bytes 40)
+    $bss = [uint64](U64 $bytes 48)
+    $image = [uint64](U64 $bytes 56)
+
+    $tpad = [uint64]([math]::Floor(($text + 4095) / 4096) * 4096)
+    $rpad = [uint64]([math]::Floor(($rdata + 511) / 512) * 512)
+    $rdataAt = [uint64](64 + $tpad)
+    Check ([uint64]$bytes.Length -eq ($rdataAt + $rpad)) ("$name is the header, then '.text' padded to a page, then '.rdata' — {0} bytes" -f $bytes.Length)
+    Check ($entry -lt $rdataAt -and ($entry - 64) -lt $text) ("$name's entry {0:X} is the {1}th byte of the code the file holds" -f $entry, ($entry - 64))
+    Check ((($image % 4096) -eq 0) -and ($image -ge ($rdataAt + $rdata + $bss))) ("$name's mapped size {0:X} is page-aligned and holds every section" -f $image)
+
+    # ---- the one patched site ----
+    $patched = 0
+    if ($patchSyscall) {
+        for ($i = 5; $i -le $bytes.Length - 4; $i++) {
+            if ($bytes[$i] -eq 0x0F -and $bytes[$i + 1] -eq 0x05 -and
+                $bytes[$i + 2] -eq 0xC9 -and $bytes[$i + 3] -eq 0xC3 -and
+                $bytes[$i - 5] -eq 0xB8 -and $bytes[$i - 4] -eq 0x2C -and
+                $bytes[$i - 3] -eq 0x00 -and $bytes[$i - 2] -eq 0x00 -and $bytes[$i - 1] -eq 0x00) {
+                $bytes[$i] = 0x90
+                $bytes[$i + 1] = 0x90
+                $patched += 1
+            }
+        }
+        Check ($patched -eq 1) "$name ends its entry point with one exit syscall (found $patched)"
+    }
+
+    # ---- map: file offset 64 goes to base+64, because the format says those are the same number ----
+    $at = Map $base $image $PAGE_EXECUTE_READWRITE
+    Check ([IntPtr]::Zero -ne $at -and [uint64]$at.ToInt64() -eq $base) ("$name is mapped at the base in its header, 0x{0:X}" -f $base)
+    $code = New-Object byte[] $text
+    [Array]::Copy($bytes, 64, $code, 0, [int]$text)
+    [Runtime.InteropServices.Marshal]::Copy($code, 0, [IntPtr]([int64]($base + 64)), [int]$text)
+    $rd = New-Object byte[] $rdata
+    [Array]::Copy($bytes, [int]$rdataAt, $rd, 0, [int]$rdata)
+    [Runtime.InteropServices.Marshal]::Copy($rd, 0, [IntPtr]([int64]($base + $rdataAt)), [int]$rdata)
+    # The identity, measured rather than assumed: two bytes a reader can name, at the address the
+    # header's arithmetic gives them.
+    $one = New-Object byte[] 1
+    [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($base + 64)), $one, 0, 1)
+    Check ($one[0] -eq $bytes[64]) "$name's first code byte is at base+64, where its file offset says"
+    [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($base + $entry)), $one, 0, 1)
+    Check ($one[0] -eq $bytes[[int]$entry]) ("$name's entry byte is at base+{0:X}, where its file offset says" -f $entry)
+
+    # ---- the arena, before the call ----
+    $bssAt = [uint64]([math]::Floor(($rdataAt + $rdata + 4095) / 4096) * 4096)
+    if ($bss -eq 0) {
+        Check (($flags -band 2) -eq 0) "$name's flags clear bit 1: there is nothing the file does not hold"
+    } else {
+        Check (($flags -band 2) -ne 0) "$name's flags set bit 1: the mapped size includes bytes the file does not hold"
+        $head = New-Object byte[] 16
+        [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($base + $bssAt)), $head, 0, 16)
+        $allZero = $true
+        foreach ($b in $head) { if ($b -ne 0) { $allZero = $false; break } }
+        Check $allZero "$name's arena is zeroed before the call"
+    }
+
+    $dev = [uint64]0x0000200000000000
+    $window = Map $dev ([uint64](1 -shl 20)) $PAGE_READWRITE
+    Check ([IntPtr]::Zero -ne $window -and [uint64]$window.ToInt64() -eq $dev) ("$name's window is mapped at {0:X}" -f $dev)
+    $before = New-Object byte[] 32
+    [Runtime.InteropServices.Marshal]::Copy($window, $before, 0, 32)
+    $zeroed = $true
+    foreach ($b in $before) { if ($b -ne 0) { $zeroed = $false; break } }
+    Check $zeroed "$name's window starts as zeroed pages"
+
+    # ---- call ----
+    $entryAt = [IntPtr]([int64]($base + $entry))
+    $fn = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($entryAt, [Action])
+    $fn.Invoke()
+
+    # ---- read back ----
+    $after = New-Object byte[] $want.Length
+    [Runtime.InteropServices.Marshal]::Copy($window, $after, 0, $want.Length)
+    $got = [Text.Encoding]::ASCII.GetString($after)
+    Check (Same $after $want) ("$name wrote '{0}', which is what 'expected' says — {1} byte(s)" -f $got, $want.Length)
+    $tail = New-Object byte[] 1
+    [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($dev + $want.Length)), $tail, 0, 1)
+    Check ($tail[0] -eq 0) "$name left the byte after the message at zero"
+
+    # ---- give the address space back ----
+    [void][NoOs.Native]::VirtualFree($window, [UIntPtr]0, $MEM_RELEASE)
+    [void][NoOs.Native]::VirtualFree($at, [UIntPtr]0, $MEM_RELEASE)
+
+    return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $base; entry = $entry; text = $text; rdata = $rdata; bss = $bss; image = $image; patched = $patched }
+}
 # ---- 1. the Rust backend's image, then the Karat-written compiler's ---------------------
 
 $rust = Load-Run $rustImage $false $expected $false
@@ -633,7 +740,83 @@ Check (Same (Read-Raw $outFile) $printExpected) "'karat run' writes the same std
 Check (Same (Read-Raw $errFile) $printErrExpected) "and the same stderr, byte for byte"
 Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
 
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage -ErrorAction SilentlyContinue
+# ---- 6. the header this repository defines, and a base it is told -----------------------
+#
+# '--image=flat' writes an image with nothing a loader already understands: sixty-four bytes this
+# repository defines, then the bytes. Two claims, both measured here. The two flat images of one
+# crate differ only in where they are built to live — same length, same sizes, same entry offset,
+# and every differing byte is one of the absolute addresses — and each of them runs, mapped by this
+# script at the base written in its own header. The third base is above four gigabytes, because the
+# header holds a 64-bit address and a base of 0x400000 would not tell 'u64' from 'u32'.
+#
+# The fourth claim is the refusal: the flag without '--bare' is one sentence and one exit code,
+# because a header with no import table cannot describe an image whose imports need one, and no
+# image is written at all ('12 § 8.94').
+
+$flatImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat.bin'
+$flatAlt = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat-400000.bin'
+$flatHigh = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat-1g.bin'
+$flatRefuse = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat-refused.exe'
+$src = Join-Path $crate 'src\main.krt'
+
+function Write-Flat([string]$out, [string]$extra) {
+    Remove-Item $out -ErrorAction SilentlyContinue
+    if ($extra -eq '') {
+        $line = (& $Karatn --bare --image=flat $src $out 2>&1 | Out-String)
+    } else {
+        $line = (& $Karatn --bare --image=flat $extra $src $out 2>&1 | Out-String)
+    }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $out)) {
+        Write-Host ("FAIL build: 'karatn --bare --image=flat {0} examples/no-os/src/main.krt' exited {1}" -f $extra, $LASTEXITCODE) -ForegroundColor Red
+        Write-Host $line -ForegroundColor Yellow
+        exit 2
+    }
+}
+Write-Flat $flatImage ''
+Write-Flat $flatAlt '--base=0x400000'
+Write-Flat $flatHigh '--base=0x100000000'
+
+$flatDef = Load-Run-Flat $flatImage $true $expected ([uint64]0x140000000)
+$flatLow = Load-Run-Flat $flatAlt $true $expected ([uint64]0x400000)
+$flatBig = Load-Run-Flat $flatHigh $true $expected ([uint64]0x100000000)
+
+# One source, three addresses: every number but the base is the same, in all three headers.
+Check ($flatDef.bytes -eq $flatLow.bytes -and $flatDef.bytes -eq $flatBig.bytes) ("the three flat images are the same length ({0} bytes)" -f $flatDef.bytes)
+Check ($flatDef.text -eq $flatLow.text -and $flatDef.text -eq $flatBig.text) ("the same '.text' length ({0} bytes) at every base" -f $flatDef.text)
+Check ($flatDef.rdata -eq $flatLow.rdata -and $flatDef.rdata -eq $flatBig.rdata) ("the same '.rdata' length ({0} bytes) at every base" -f $flatDef.rdata)
+Check ($flatDef.bss -eq $flatLow.bss -and $flatDef.bss -eq $flatBig.bss) ("the same '.bss' ({0} bytes) at every base" -f $flatDef.bss)
+Check ($flatDef.entry -eq $flatLow.entry -and $flatDef.entry -eq $flatBig.entry) ("the entry is at offset {0:X} in the file at every base, because the base moved and the code did not" -f $flatDef.entry)
+Check ((($flatLow.base) -eq ([uint64]0x400000)) -and (($flatBig.base) -eq ([uint64]0x100000000)) -and ($flatDef.base -eq ([uint64]0x140000000))) "each header carries the base it was built for, in 64 bits"
+
+# The bytes: what moved is the addresses, and only the addresses — every differing byte lives past
+# the header, in the eight-byte immediates the fixup pass wrote.
+$a = [IO.File]::ReadAllBytes($flatImage)
+$b = [IO.File]::ReadAllBytes($flatAlt)
+$diff = 0
+$inHeader = 0
+$strayHeader = 0
+for ($i = 0; $i -lt $a.Length; $i++) {
+    if ($a[$i] -ne $b[$i]) {
+        $diff += 1
+        if ($i -ge 16 -and $i -lt 24) { $inHeader += 1 }
+        elseif ($i -lt 64) { $strayHeader += 1 }
+    }
+}
+Check ($inHeader -ge 1 -and $inHeader -le 8) ("the two headers disagree only in the bytes the base is written in ({0} of the field's 8)" -f $inHeader)
+Check ($strayHeader -eq 0) "and in no other byte before the code: the magic, the length, the flags and the sizes are the same"
+Check (($diff - $inHeader) -le 40) ("{0} byte(s) of the code hold the base, in the immediates the fixup pass wrote" -f ($diff - $inHeader))
+Check ($flatDef.patched -eq 1 -and $flatLow.patched -eq 1 -and $flatBig.patched -eq 1) "each flat image ends its entry point with one exit syscall, patched to a call here"
+
+# The two formats place the same code at the same offset inside it — the PE at RVA 4096+o, the flat
+# image at 64+o — which is what makes the writer one function with three numbers rather than two.
+Check (($flatDef.entry - 64) -eq ($krtn.entry - 4096)) ("both formats put the entry at the same {0}th byte of the code" -f ($flatDef.entry - 64))
+
+Remove-Item $flatRefuse -ErrorAction SilentlyContinue
+$refuse = (& $Karatn --image=flat $src $flatRefuse 2>&1 | Out-String)
+Check ($LASTEXITCODE -eq 65) ("'--image=flat' without '--bare' exits 65 (got {0})" -f $LASTEXITCODE)
+Check ($refuse -match 'add --bare \(12 . 8\.94\)') "and says which flag is missing, in the words the doc prints"
+Check (-not (Test-Path $flatRefuse)) "and writes no image at all"
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -646,6 +829,8 @@ if ($failures.Count -eq 0) {
         $entryMain.entry, $entryOther.entry, [Text.Encoding]::ASCII.GetString($entryExpected), [Text.Encoding]::ASCII.GetString($altExpected)) -ForegroundColor Green
     Write-Host ("print: {0:N0} B, no import table, {1} byte(s) on stdout and {2} on stderr — the crate's own 'expected' files, byte for byte" -f
         $pbytes.Length, $printExpected.Length, $printErrExpected.Length) -ForegroundColor Green
+    Write-Host ("flat: {0:N0} B at three addresses (0x{1:X}, 0x{2:X}, 0x{3:X}), entry 0x{4:X}, {5} byte(s) of code carry the base" -f
+        $flatDef.bytes, $flatDef.base, $flatLow.base, $flatBig.base, $flatDef.entry, ($diff - $inHeader)) -ForegroundColor Green
     exit 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

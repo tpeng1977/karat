@@ -5502,7 +5502,7 @@ function the loader lands in is as much a property of the build as the arena siz
   case in the code: `en` is the empty string, `is_main` falls back to the old test
   (`b - a == 4 && deq(src, a, "main")`), and the images are byte for byte what they were — which is
   why the fixpoint in `§ 8.90` read 1,047,552 bytes on both sides until `§ 8.93` gave
-  the image a console, and reads 1,058,816 since.
+  the image a console, and reads 1,064,960 since.
 - **The name travels to the parser.** `parse_fn`, `parse_fn_at` and `parse_impl` each take one more
   `en: str`, and the predicate is
   `sd == 0 && (if len(en) > 0 { same(src, a, b, en) } else { b - a == 4 && deq(src, a, "main") })`:
@@ -5615,6 +5615,78 @@ which is what makes the hosted comparison above possible. What is still missing 
 `free`/`realloc` and a way to read a file, not a way to say what happened.
 
 
+### 8.94 An image of this repository's own: `--image=flat`, and a base it is told
+
+Rung F's third missing item (`00 § Path`) was *an image format this repository defines rather than
+one it borrows*. A PE is a negotiation with a loader somebody else wrote — two headers, a section
+table, an import directory, three alignment constants that must agree with each other — and every
+one of those bytes exists for a reader this repository does not control. An operating system's own
+loader is the program being compiled, so the format only has to answer the four questions a loader
+has: where do the bytes go, where does control start, how long is each part, and how much of the
+address space is not in the file at all. `--image=flat` writes exactly that: a 64-byte header, then
+the bytes.
+
+- **Sixty-four bytes, and seven numbers.** `0..8` is `"KRTIMG01"` — eight bytes of magic with the
+  format's version in the last two, so a reader that does not know this header stops at byte 0.
+  `8..12` is the header's own length, so a reader may skip it without knowing its contents.
+  `12..16` is flags: bit 0, *this image asks the loader for nothing*; bit 1, *the mapped size
+  includes bytes the file does not hold* (a bare image with an arena). `16..24` is the base, 64 bits
+  wide, the number `--base` named. `24..32` is the entry, as an offset from that base. `32..40`,
+  `40..48` and `48..56` are the lengths of `.text`, `.rdata` and `.bss`, and `56..64` is the whole
+  address range the image needs, page-aligned. Nothing else is in the file but the three sections.
+- **The file offset *is* the offset from the base.** The header is 64 bytes at file 0, `.text` begins
+  at file 64, and `.rdata` at `64 + align(text, 4096)`. A loader copies the file to the base and is
+  done: the byte at file offset `o` is the byte at `base + o`, which is the property the format
+  exists for and the one gate 15 measures on two named bytes rather than assuming. A PE is the
+  counter-example that makes this a decision: its `.text` is at file offset 1024 and at RVA 4096 —
+  two numbers, kept apart by a section table, and the reason `§ 8.90`'s writer had `1024 + o` in one
+  place and `4096 + o` in another.
+- **`--base=0xADDR` builds the same source for any 64-bit address.** Every absolute fixup in the
+  image is `base + offset` (`S[S_BASE]`), five sites in the writer that used to be the constant
+  `0x140000000`: the header's own `ImageBase`, the global block, a callback's `imm64`, an absolute
+  address, and the arena. The default is `0x140000000`, which is what every image in this repository
+  was built for before v1.17 — so the flag's absence is not a special case, it is the number the
+  former constant was. The base is read as up to sixteen hexadecimal digits into an `i64`, because
+  an operating system chooses where its programs live and a 32-bit field would have made the header
+  a format for the address space Windows happens to use.
+- **What a flat image does not carry, said in one sentence.** There is no import table, so
+  `--image=flat` without `--bare` is refused before anything is written:
+  `karatn: --image=flat writes an image with no import table, and this crate's imports need one; add --bare (12 § 8.94)`,
+  exit 65. There are no relocations: an image is built for the base in its header and is not moved.
+  There is no subsystem, no timestamp, no DLL name, no hint/name table — the things a PE carries
+  because a different program reads them.
+- **One writer, three numbers.** `build()` gained `tva` (where the loader puts the section) and
+  `tfo` (where the file holds it): `4096`/`1024` for a PE, `64`/`64` for a flat image, and the
+  instruction section is padded to 512 bytes in a PE and to a page in a flat image — the second
+  because `rdata_va == rdata_off` is what makes the identity mapping hold for the second section
+  too. The PE header block is written only `if flat == 0`; the 64-byte header only `if flat == 1`.
+  Every other line of the writer is shared, which is the claim: a format added as a branch in two
+  places is one format with two headers, not two writers.
+- **The default path is byte-identical, measured against the previous compiler.** `%TEMP%` held
+  v1.16's `karatn.exe` and two images it wrote — 9,728 B from `--bare examples/no-os` and 58,368 B
+  from `examples/no-os-print`. v1.17 writes the same two files, byte for byte, and the gate's first
+  five rows are the same numbers they were, so the new path is a branch and not a rewrite.
+- **The gate.** `bootstrap/no-os.ps1`'s sixth section builds the same crate three times —
+  `--bare --image=flat`, then `--base=0x400000`, then `--base=0x100000000` — checks each header
+  against its own file (magic, header length, flags, base, entry, three sizes, mapped size, file
+  length = header + padded text + padded rdata), maps each at the base its header names, calls the
+  entry, and reads the same 24 bytes from the window. It also asserts that the three images are the
+  same length with the same four sizes and the same entry offset, that the two headers differ in
+  the bytes the base is written in and in no other byte before the code, that the code differs only
+  in the immediates that hold the base, that both formats put the entry at the same offset *inside
+  the code* (`64 + o` against `4096 + o`), and that the flag without `--bare` is exit 65 and the
+  sentence above with no file written.
+
+**Measured.** `karatn --bare --image=flat examples/no-os/src/main.krt out.bin` writes **8,768 B**:
+header 64 (`KRTIMG01`, flags 3, base `0x140000000`, entry `0x605`, text `4,015`, rdata `4,128`, bss
+`1,048,576`, image `0x103000`), `.text` at file 64 padded to 4,096, `.rdata` at file 4,160 padded to
+4,608. The same source at `--base=0x400000` and at `--base=0x100000000` is the same 8,768 B with the
+same four sizes and the same entry `0x605`; the `0x400000` image differs from the default one in
+**15 bytes** — 3 in the header's base field and 12 in the code's absolute immediates — and the gate's
+row reads `flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000), entry 0x605, 12
+byte(s) of code carry the base`. The default PE path is unchanged: `--bare` still writes the 9,728 B
+of `§ 8.90` and `examples/no-os-print` the 58,368 B of `§ 8.93`, both byte-identical to the images
+v1.16 wrote.
 ## 9. Every core, and the device when there is one
 
 

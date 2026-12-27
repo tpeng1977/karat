@@ -46,6 +46,15 @@ const S_INMAIN = 18;   // 1 while the body being compiled is `main`: its `return
 const S_BARE = 29;     // 1 when `--bare` was named: no import table, and `main`'s value is the status
 const S_ARENA = 30;    // bytes of `.bss` a bare image carries (`--arena=N`), zero in every other image
 const S_EBAD = 32;     // 1 when `--entry=NAME` named a function that takes parameters: an entry receives none
+const S_BASE = 33;     // the address the image is built for (`--base=0x...`); every absolute fixup is
+                       // this number plus an offset, so an image can be built to live anywhere (`12 § 8.94`)
+const S_FLAT = 34;     // 1 when `--image=flat`: a header this repository defines instead of a PE's
+
+// The flat image: eight bytes of magic and seven numbers, and then the sections themselves. There
+// is no DOS stub, no COFF header, no optional header and no section table, because a loader that is
+// told where to put the bytes needs none of them — and this image is the one a loader of our own
+// reads, not the one a system loader has to recognise (`12 § 8.94`).
+const IMG_HEAD = 64;      // bytes before the first instruction, which is also the header's length
 
 // Each region is sized for a compiler compiling a compiler, not for the fixtures: 8,192
 // symbols, 21,000 fixups, 1,024 functions. A region that overflows would silently overwrite
@@ -12673,8 +12682,19 @@ fn rdata_len(src: str, S: [i64]) -> i64 {
 /// Build the whole image in `M` and answer its length in bytes.
 fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     let code_len = S[S_CODE];
-    let text_raw = align(code_len, 512);
-    let rdata_va = 4096 + align(code_len, 4096);
+    let flat = S[S_FLAT];
+    // Two offsets for the instruction section: where the loader puts it and where the file holds it.
+    // A PE pads its header to a page and keeps those two apart; a flat image is mapped where it lies,
+    // so they are the same number and the header is 64 bytes long (`12 § 8.94`).
+    let mut tva = 4096;
+    let mut tfo = 1024;
+    let mut text_raw = align(code_len, 512);
+    if flat == 1 {
+        tva = IMG_HEAD;
+        tfo = IMG_HEAD;
+        text_raw = align(code_len, 4096);
+    }
+    let rdata_va = tva + align(code_len, 4096);
     let len = rdata_len(src, S);
     let rdata_raw = align(len, 512);
     let bare = S[S_BARE];
@@ -12689,92 +12709,119 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
     let hn = iat + ilt_bytes(S);
     let dll = hn + hn_bytes(S);
 
-    h8(M, 0, 77);
-    h8(M, 1, 90);
-    h32(M, 60, 64);
-    h8(M, 64, 80);
-    h8(M, 65, 69);
-    h32(M, 68, 34404);               // machine: x86-64
-    h16(M, 70, 2);                   // two sections
-    if bare == 1 {
-        h16(M, 70, 3);               // ... and a third for the arena a bare image owns
-    }
-    h32(M, 76, 0);                   // timestamp: reproducible
-    h16(M, 84, 240);                 // size of the optional header
-    h16(M, 86, 34);                  // executable | large address aware | relocations stripped
-    h16(M, 88, 523);
-    h8(M, 91, 1);                    // linker version: ours
-    h32(M, 92, text_raw);
-    h32(M, 96, rdata_raw);
-    h32(M, 104, 4096 + S[S_MAIN]);   // entry point: an RVA
-    h32(M, 108, 4096);
-    h64(M, 112, 5368709120);         // image base 0x140000000
-    h32(M, 120, 4096);
-    h32(M, 124, 512);
-    h16(M, 128, 6);
-    h16(M, 132, 0);
-    h16(M, 136, 6);
-    h32(M, 144, image_size);
-    h32(M, 148, 1024);
-    h16(M, 156, 3);                  // console subsystem
-    h64(M, 160, 8388608);
-    h64(M, 168, 4096);
-    h64(M, 176, 67108864);
-    h64(M, 184, 4096);
-    h32(M, 196, 16);                 // 16 directories
-    if S[S_BARE] == 1 {
-        // No import directory at all: an RVA of zero and a size of zero is the PE way of saying
-        // "this image asks the loader for nothing" (`12 § 8.70`).
-        h32(M, 208, 0);
-        h32(M, 212, 0);
-    } else {
-        h32(M, 208, rdata_va);       // import directory
-        h32(M, 212, obj_base(S));
-    }
-    h8(M, 328, 46);
-    h8(M, 329, 116);
-    h8(M, 330, 101);
-    h8(M, 331, 120);
-    h8(M, 332, 116);                 // ".text"
-    h32(M, 336, code_len);
-    h32(M, 340, 4096);
-    h32(M, 344, text_raw);
-    h32(M, 348, 1024);
-    h32(M, 364, 1610612768);         // executable, readable
-    h8(M, 368, 46);
-    h8(M, 369, 114);
-    h8(M, 370, 100);
-    h8(M, 371, 97);
-    h8(M, 372, 116);
-    h8(M, 373, 97);                  // ".rdata"
-    h32(M, 376, len);
-    h32(M, 380, rdata_va);
-    h32(M, 384, rdata_raw);
-    h32(M, 388, 1024 + text_raw);
-    h32(M, 404, 3221225536);         // readable, writable: the IAT lives here
+    // A PE header is written only when the format is a PE: the flat image's header is five lines
+    // below, and a PE field written into 64 bytes would land on the first instructions (`12 § 8.94`).
+    if flat == 0 {
+        h8(M, 0, 77);
+        h8(M, 1, 90);
+        h32(M, 60, 64);
+        h8(M, 64, 80);
+        h8(M, 65, 69);
+        h32(M, 68, 34404);               // machine: x86-64
+        h16(M, 70, 2);                   // two sections
+        if bare == 1 {
+            h16(M, 70, 3);               // ... and a third for the arena a bare image owns
+        }
+        h32(M, 76, 0);                   // timestamp: reproducible
+        h16(M, 84, 240);                 // size of the optional header
+        h16(M, 86, 34);                  // executable | large address aware | relocations stripped
+        h16(M, 88, 523);
+        h8(M, 91, 1);                    // linker version: ours
+        h32(M, 92, text_raw);
+        h32(M, 96, rdata_raw);
+        h32(M, 104, tva + S[S_MAIN]);   // entry point: an RVA
+        h32(M, 108, 4096);
+        h64(M, 112, S[S_BASE]);         // image base: the number `--base` named
+        h32(M, 120, 4096);
+        h32(M, 124, 512);
+        h16(M, 128, 6);
+        h16(M, 132, 0);
+        h16(M, 136, 6);
+        h32(M, 144, image_size);
+        h32(M, 148, 1024);
+        h16(M, 156, 3);                  // console subsystem
+        h64(M, 160, 8388608);
+        h64(M, 168, 4096);
+        h64(M, 176, 67108864);
+        h64(M, 184, 4096);
+        h32(M, 196, 16);                 // 16 directories
+        if S[S_BARE] == 1 {
+            // No import directory at all: an RVA of zero and a size of zero is the PE way of saying
+            // "this image asks the loader for nothing" (`12 § 8.70`).
+            h32(M, 208, 0);
+            h32(M, 212, 0);
+        } else {
+            h32(M, 208, rdata_va);       // import directory
+            h32(M, 212, obj_base(S));
+        }
+        h8(M, 328, 46);
+        h8(M, 329, 116);
+        h8(M, 330, 101);
+        h8(M, 331, 120);
+        h8(M, 332, 116);                 // ".text"
+        h32(M, 336, code_len);
+        h32(M, 340, tva);                  // where '.text' begins, in the address space
+        h32(M, 344, text_raw);
+        h32(M, 348, 1024);
+        h32(M, 364, 1610612768);         // executable, readable
+        h8(M, 368, 46);
+        h8(M, 369, 114);
+        h8(M, 370, 100);
+        h8(M, 371, 97);
+        h8(M, 372, 116);
+        h8(M, 373, 97);                  // ".rdata"
+        h32(M, 376, len);
+        h32(M, 380, rdata_va);
+        h32(M, 384, rdata_raw);
+        h32(M, 388, tfo + text_raw);
+        h32(M, 404, 3221225536);         // readable, writable: the IAT lives here
 
-    if bare == 1 {
-        // The arena: a section with nothing in the file and `arena` bytes in the address space.
-        // The loader maps it and zeroes every byte of it, which is what makes the allocator's first
-        // word — zero — mean "never used", and what makes `zeros` mean zero rather than inherit it.
-        h8(M, 408, 46);
-        h8(M, 409, 98);
-        h8(M, 410, 115);
-        h8(M, 411, 115);             // ".bss"
-        h32(M, 416, S[S_ARENA]);     // virtual size, and no bytes on disk
-        h32(M, 420, bss_va);
-        h32(M, 424, 0);
-        h32(M, 428, 0);
-        h32(M, 444, 3221225600);     // readable, writable, uninitialised data
-        h32(M, 100, S[S_ARENA]);     // SizeOfUninitializedData: what a loader's .bss is counted in
+        if bare == 1 {
+            // The arena: a section with nothing in the file and `arena` bytes in the address space.
+            // The loader maps it and zeroes every byte of it, which is what makes the allocator's first
+            // word — zero — mean "never used", and what makes `zeros` mean zero rather than inherit it.
+            h8(M, 408, 46);
+            h8(M, 409, 98);
+            h8(M, 410, 115);
+            h8(M, 411, 115);             // ".bss"
+            h32(M, 416, S[S_ARENA]);     // virtual size, and no bytes on disk
+            h32(M, 420, bss_va);
+            h32(M, 424, 0);
+            h32(M, 428, 0);
+            h32(M, 444, 3221225600);     // readable, writable, uninitialised data
+            h32(M, 100, S[S_ARENA]);     // SizeOfUninitializedData: what a loader's .bss is counted in
+        }
     }
-
+    if flat == 1 {
+        // The header this repository defines: eight bytes of magic, then the seven numbers a loader
+        // needs — where to put the bytes, where the entry is, how long each part is, and how much of
+        // the address space is not in the file at all (`12 § 8.94`).
+        h8(M, 0, 75);
+        h8(M, 1, 82);
+        h8(M, 2, 84);
+        h8(M, 3, 73);
+        h8(M, 4, 77);
+        h8(M, 5, 71);
+        h8(M, 6, 48);
+        h8(M, 7, 49);                 // "KRTIMG01": the magic and the version, in eight bytes
+        h32(M, 8, IMG_HEAD);          // its own length, so a reader may skip it
+        h32(M, 12, 1);                // flags, bit 0: this image asks the loader for nothing
+        if S[S_ARENA] > 0 {
+            h32(M, 12, 3);            // ... bit 1: the mapped size includes bytes the file does not hold
+        }
+        h64(M, 16, S[S_BASE]);        // where the image is built to live
+        h64(M, 24, tva + S[S_MAIN]);  // where the entry is, as an offset from that address
+        h64(M, 32, code_len);         // '.text'
+        h64(M, 40, len);              // '.rdata'
+        h64(M, 48, S[S_ARENA]);       // '.bss': not in the file, zeroed by the loader
+        h64(M, 56, image_size);       // the whole address range the image needs
+    }
     let mut i = 0;
     while i < code_len invariant { i >= 0 } decreases { code_len - i } {
-        set_byte(M, 1024 + i, C[i]);
+        set_byte(M, tfo + i, C[i]);
         i += 1;
     }
-    let base = 1024 + text_raw;
+    let base = tfo + text_raw;
     let mut k = 0;
     while k < S[S_NSTR] invariant { k >= 0 } decreases { S[S_NSTR] - k } {
         let off = base + obj_off(src, S, k);
@@ -12840,34 +12887,34 @@ fn build(src: str, S: [i64], C: [i64], M: bytes) -> i64 {
             target = rdata_va + obj_off(src, S, arg);
         }
         if kind >= FIX_CALL && kind <= FIX_JNZ {
-            target = 4096 + S[S_LBL + arg];
+            target = tva + S[S_LBL + arg];
         }
         if kind == FIX_GCON {
             // The global block ends `.rdata`, so its address is only known here, after every
             // object, every ILT and IAT and every DLL name has been placed (`12 § 8.68`).
             let gbase = rdata_body(src, S);
-            h64(M, 1024 + site, 5368709120 + rdata_va + gbase + arg * 8);
+            h64(M, tfo + site, S[S_BASE] + rdata_va + gbase + arg * 8);
         } else if kind == FIX_ABSL {
             // A function's address as an immediate: `WNDCLASSEXW.lpfnWndProc` is a callback, and a
             // callback is the one place a program hands the OS a pointer to its own code
             // (`12 § 8.68`).
-            h64(M, 1024 + site, 5368709120 + 4096 + S[S_LBL + arg]);
+            h64(M, tfo + site, S[S_BASE] + tva + S[S_LBL + arg]);
         } else if kind == FIX_ABS {
             // An absolute address, not a displacement: the site holds an `imm64` that nothing else
             // patches, and the image knows where it will be loaded.
-            h64(M, 1024 + site, 5368709120 + rdata_va + arg);
+            h64(M, tfo + site, S[S_BASE] + rdata_va + arg);
         } else if kind == FIX_BSS {
             // The same, one section further on: the arena's own bytes, which the loader mapped at
             // an address the file never mentions (`12 § 8.91`).
-            h64(M, 1024 + site, 5368709120 + bss_va + arg);
+            h64(M, tfo + site, S[S_BASE] + bss_va + arg);
         } else {
             // The displacement counts from the end of the instruction: it is the distance left to
             // walk, not an address, and the code begins at 4096.
-            h32(M, 1024 + site, target - 4096 - site - 4);
+            h32(M, tfo + site, target - tva - site - 4);
         }
         f += 1;
     }
-    1024 + text_raw + rdata_raw
+    tfo + text_raw + rdata_raw
 }
 
 // ---- the compiler ---------------------------------------------------------------
@@ -15050,6 +15097,46 @@ fn entry_of(s: str) -> bool {
     len(s) > 8 && deq(s, 0, "--entry=")
 }
 
+/// `--image=flat`: the header this repository defines, written instead of a PE's (`12 § 8.94`).
+fn flat_of(s: str) -> bool {
+    len(s) == 12 && deq(s, 0, "--image=flat")
+}
+
+/// `--base=0x...`: where the image is built to live, up to sixteen hex digits. -1 for anything else.
+/// There is a default (`0x140000000`, the base every image before v1.17 was built for), and a build
+/// that names another gets exactly that number in every absolute fixup, so the image runs where it
+/// was told (`12 § 8.94`).
+fn base_of(s: str) -> i64 {
+    if len(s) < 10 {
+        return -1;
+    }
+    if !deq(s, 0, "--base=0x") {
+        return -1;
+    }
+    let n = len(s);
+    let mut v = 0;
+    let mut i = 9;
+    while i < n invariant { 9 <= i && i <= n } decreases { n - i } {
+        let c = byte_at(s, i);
+        let mut d = -1;
+        if 48 <= c && c <= 57 {
+            d = c - 48;
+        }
+        if 97 <= c && c <= 102 {
+            d = c - 87;
+        }
+        if 65 <= c && c <= 70 {
+            d = c - 55;
+        }
+        if d < 0 {
+            return -1;
+        }
+        v = v * 16 + d;
+        i += 1;
+    }
+    v
+}
+
 fn main() {
     // A **unit**, not a file: `karatn a.krt b.krt … root.krt out.exe` reads every file and compiles
     // them as one translation unit, dependencies first (the order `karatc` takes, `12 § 8.19`).
@@ -15070,6 +15157,8 @@ fn main() {
     // `.bss` the loader maps for a program that has no way to ask the kernel for any (`§ 8.91`).
     let mut bare = 0;
     let mut arena = ARENA_BSS;
+    let mut base = 5368709120;        // 0x140000000, the base every image before v1.17 was built for
+    let mut flat = 0;
     let mut en = "";
     let mut npos = 0;
     let mut a = 0;
@@ -15078,6 +15167,13 @@ fn main() {
             bare = 1;
         } else if arg(a) == "--no-os" {
             bare = 1;
+        } else if flat_of(arg(a)) {
+            // --image=flat: the header this repository defines, at the address --base names.
+            flat = 1;
+        } else if base_of(arg(a)) >= 0 {
+            // Where the image is built to live: every absolute fixup is this number plus an offset
+            // (12 § 8.94).
+            base = base_of(arg(a));
         } else if arena_of(arg(a)) >= 0 {
             arena = arena_of(arg(a));
         } else if entry_of(arg(a)) {
@@ -15090,13 +15186,20 @@ fn main() {
         }
         a += 1;
     }
+    if flat == 1 && bare == 0 {
+        // An image with this header carries no import table, so it can only be written for a crate
+        // that asks the loader for nothing. A PE is the format that carries an IAT, and the refusal
+        // says which flag is missing rather than writing an image nothing can load (12 § 8.94).
+        eprintln!("karatn: --image=flat writes an image with no import table, and this crate's imports need one; add --bare (12 § 8.94)");
+        exit(65);
+    }
     let mut out = "";
     let mut nin = npos;               // every positional argument is an input, image to the stream
     if npos >= 2 {
         // The output is the last positional argument: step back over any flags after it.
         let mut j = k - 1;
         while j >= 0 invariant { j >= -1 } decreases { j + 1 } {
-            if arg(j) != "--bare" && arg(j) != "--no-os" && !entry_of(arg(j)) && arena_of(arg(j)) < 0 {
+            if arg(j) != "--bare" && arg(j) != "--no-os" && !entry_of(arg(j)) && !flat_of(arg(j)) && base_of(arg(j)) < 0 && arena_of(arg(j)) < 0 {
                 out = arg(j);
                 break;
             }
@@ -15114,7 +15217,7 @@ fn main() {
             invariant { i >= 0 && i <= k && taken <= nin }
             decreases { k - i }
         {
-            if arg(i) != "--bare" && arg(i) != "--no-os" && !entry_of(arg(i)) && arena_of(arg(i)) < 0 {
+            if arg(i) != "--bare" && arg(i) != "--no-os" && !entry_of(arg(i)) && !flat_of(arg(i)) && base_of(arg(i)) < 0 && arena_of(arg(i)) < 0 {
                 let piece = read_file(arg(i));
                 if len(piece) == 0 {
                     eprintln!("karatn: cannot read `{}`", arg(i));
@@ -15130,7 +15233,7 @@ fn main() {
     } else {
         src = read_stdin();
         if len(src) == 0 {
-            eprintln!("usage: karatn [--bare | --no-os] [--arena=BYTES] [--entry=NAME] src.krt … out.exe   (or: karatn src.krt > out.exe)");
+            eprintln!("usage: karatn [--bare | --no-os] [--arena=BYTES] [--entry=NAME] [--image=flat] [--base=0xADDR] src.krt … out.exe   (or: karatn src.krt > out.exe)");
             return;
         }
     }
@@ -15146,6 +15249,8 @@ fn main() {
     let S = zeros(S_CAP + 64);
     S[S_BARE] = bare;
     S[S_ARENA] = arena;
+    S[S_BASE] = base;
+    S[S_FLAT] = flat;
     // One megabyte of code and four of image: the compiler compiling itself is 470 KB of x86-64
     // today, and the two buffers are the only sizes in this file that a larger source can outgrow.
     // A run past the end traps with `E-0700`, which is how v0.54 found this: its own source had

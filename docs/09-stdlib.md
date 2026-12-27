@@ -274,3 +274,12 @@ Since v1.16 that image can also say what happened: `println!` and `eprintln!` ov
 no import, no CRT, and the same bytes the evaluator writes, which is what `examples/no-os-print`
 measures on both streams (`12 § 8.93`). A `number` printed is still refused by name: the byte-at-a-
 time writer and the number-to-text conversion are the parts with an import behind them.
+
+Since v1.17 the image itself can be one this repository defines rather than one it borrows:
+`--image=flat` writes a 64-byte header — magic `KRTIMG01`, its own length, flags, the base in 64 bits,
+the entry as an offset from that base, the lengths of `.text`, `.rdata` and `.bss`, and the mapped
+size — and then the bytes, so a byte's file offset *is* its offset from the base and a loader copies
+the file and is done. `--base=0xADDR` says where; `examples/no-os` is 8,768 B at `0x140000000`,
+`0x400000` and `0x100000000`, and the images differ only in the bytes the base is written in. A
+header with no import table is refused without `--bare`, in one sentence and exit 65, and the default
+PE path is byte-identical to v1.16's (`12 § 8.94`).
