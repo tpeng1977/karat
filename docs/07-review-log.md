@@ -4143,3 +4143,20 @@ Read against `12 § 8.95`, `00 § Path` rung F, and the seventh section of gate 
   0 (20 s), `subset` 0 (50 s), `gui` 0 (22 s), `diff` 0 (7 s), `shape` 0 (34 s), `census` 0 (46 s),
   `bench` 0 (8 s), `run` 0 (1 s), `native` 0 (5 s). `shape` failed once at 3 s because `diff` still
   held `bootstrap/lexer/target/c/lexer.exe`; the two share that image and must not overlap. `fixed`.
+
+## Pass 144 — two absences, written where a reader looks (2026-12-27, v1.19.1)
+
+- **R144-01 — `docs/11` did not say what the hosted engines do with `free`/`arena_used`.** The
+  runtime document described the no-OS machine window and then stopped, so a reader could believe the
+  arena existed in `karat run` too. It does not: `karat run examples/no-os-free` exits 1 with
+  `error: runtime: unknown function arena_used`, and `karat build` refuses the crate at check time
+  with `E-0001` and exit 3. Both sentences are asserted by `bootstrap/no-os.ps1` § 8, and the
+  paragraph now quotes them with the reason they are sentences rather than a second implementation:
+  an arena the interpreter invented would answer a number no image agrees with. `fixed`.
+- **R144-02 — `docs/08` had no record of the compiler's own `check N`.** The number in
+  `cannot parse near byte N (check K)` is `S[S_ERR]`, and three values had already been misread:
+  `21` (no primary, which an out-of-order `const` reads as), `60` (a struct item that could not be
+  read to its brace, which is how the constant-table overflow presented itself), and `99` (a table is
+  full — `fn room` guards the fixup, symbol, label, function, struct, field and method tables). The
+  document says what each means and what its cure is, with the sentence that mattered: the failure
+  the guard replaces was reported as `60`, not as `99`. `fixed`.

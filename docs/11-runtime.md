@@ -227,6 +227,17 @@ is the diagnostic a buffer can afford and a page cannot. `examples/no-os` writes
 nothing under `karat run`, and gate 15 requires exactly that: a program whose whole product is
 memory is a program the evaluator can hold, and one the image proves.
 
+Memory that comes back (`12 § 8.96`) is the same sentence one step further, and here it is a **named
+absence** rather than a second implementation. This evaluator allocates nothing a program can hand
+back: `free(p)` and `arena_used()` are names a bare image has, and `karat run examples/no-os-free`
+exits 1 with `error: runtime: unknown function` naming `arena_used` — the same word the six machine
+instructions get (`12 § 8.95`), for the same reason: the interpreter is not a machine, and pretending
+an arena into existence here would make `arena_used` answer a number no image would agree with. The
+`c` backend refuses the crate a step earlier, at check time, with `E-0001` and the words `__store8`
+is not a builtin the `c` backend implements (exit 3). Both sentences are asserted, because a name
+that exists in one engine and silently does nothing in another is exactly the failure this runtime
+exists to make impossible to ship (`bootstrap/no-os.ps1` § 8).
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs

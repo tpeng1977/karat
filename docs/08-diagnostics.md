@@ -145,3 +145,26 @@ it. If it arrives later, it is a rendering layer keyed by `code`, never a change
 - It does not promise that every diagnostic has a `related` span. v0.1 never sets it.
 - It does not define the *content* of any message beyond the code's meaning. Messages are
   free to improve; codes are not.
+
+## 8. The compiler's own report: `check N`
+
+The two compilers written in Karat do not carry a diagnostic registry of their own. When one of them
+refuses a source it says `cannot parse near byte N (check K)`: `S[S_ERR]` holds `K`, and `fail(S, src)`
+turns that number plus the byte offset into the one sentence. `K` is a **reporting aid, not a stable
+code** — it names which assertion inside the compiler disagreed with the input — and `docs/00`,
+`docs/12` and `docs/07` quote it whenever a defect had to be located by it. Three are worth naming
+here, because all three have been mistaken for something else:
+
+- **`check 21`** — no primary where an expression needed one (`expr_prim`). An unknown name in an
+  argument list reads this way, which is why a `const` declared below its use looked like a syntax
+  error rather than an ordering rule (`00 § Open`'s old item).
+- **`check 60`** — the struct-item parser could not read a `struct` or `impl` item to its closing
+  brace, including `impl` written on a name that is not a struct here. It is the code a *misplaced*
+  item surfaces as, which is exactly how the constant-table overflow of `12 § 8.97` presented itself:
+  `check 60` at byte 88, three regions away from the write that caused it.
+- **`check 99`** — a **table is full**. v1.19 introduced `fn room(n, base, per, end)` and nine call
+  sites that ask before writing: the fixup table, the symbol table, the label table, the function
+  table, the struct table, the field table and the method table all set `99` and refuse rather than
+  write into their neighbour. Its cure is a larger `S_*` layout or fewer items — never a weaker
+  guard. With 341 rows claimed and 349 `const` items written, the program did not report `99` at all;
+  it reported `60` and an offset, which is the failure mode this number exists to replace.
