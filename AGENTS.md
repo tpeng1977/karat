@@ -2789,3 +2789,39 @@ first run — `'N'` where the image wrote `'V'` — because the count had been r
 instead of measured as the pointer minus the head; the tool was right and the arithmetic was not, and
 `CHANGELOG.md` keeps the episode for the reason the rule exists.
 
+
+
+## Baseline, re-measured 2026-12-28, after a task table gave everything back
+
+xamples/no-os-tasks is § 8.100: two zeros(4) tables a scheduler keeps for its whole life, four
+tasks, three rounds, and inside each turn one rena_mark(), one zeros(8 + 4t), one sum and one
+rena_release(mark). Its 12,352-byte flat image writes 4H@P2T0F=; into the window and leaves the
+bump pointer at 144 — 16 for the arena's head and word, then the two 64-byte tables — so the count
+after the last release is 128, exactly the tables, and nothing of the twelve requests is left. The
+largest count any request reached is 320 (the tables' 128 plus the last task's 192-byte block) and
+the four totals are 168, 594, 1,440 and 2,850.
+
+The finding this version is worth keeping: **a mark is an address, not a count.** The first
+xpected printed rena_mark() into byte 9 and the image wrote a different digit, because the mark
+is ase + bump — the same crate writes 0x400090 at  x400000 and 0x160000090 at  x160000000.
+rena_used() does not move when the image moves; a mark does. The crate prints the difference of
+two marks, which is 0 to the byte at the end of the run, and § 8.100 writes both halves down.
+
+ootstrap/no-os.ps1 grew section 10 — the image compiled beside the other two, called through
+-FlatProbe in a process of its own at  x160000000 (the third base in the file), the window and
+the 144-byte bump pointer and the image's cmove/cmovb all checked — and runs in 24 s with exit 0.
+ootstrap/subset.ps1 gains the row, so it reports **10/10** by karatc, **8/8** by karat build
+and **17 refused by name**; 	ests/agree.ps1 reports 36 checks / 0 failures with 10 crates inside
+karatc's subset and 22 refused.
+
+The other fourteen gates, measured in one serial run after this change: check examples vendor
+bootstrap exits 0 over **37 crates / 39 files**, 4 warnings (the ootstrap/karatn pair,  7 Pass
+137); 	ests/run.ps1 6/6; 	ests/native.ps1 26/26 over 328,704 B of image; ootstrap/selfhost.ps1
+the C fixpoint and 4/4; 	ests/bench.ps1 inside every ceiling; ootstrap/gui.ps1 21/21;
+ootstrap/diff.ps1 **98 files / 185,523 tokens / 0 mismatches**; ootstrap/shape.ps1 **98 files /
+1,296 items / 0 mismatches**; ootstrap/census.ps1 **98 files / 847 functions / 17,724 statements /
+0 mismatches**; 	ests/proofs.ps1 -Fuzz 30 20 crates / 122 comparisons / 0 failures;
+ootstrap/ladder.ps1 7/7; ootstrap/karatn.ps1 **191/191** (313 s). One flake is recorded rather
+than hidden: in that serial run shape.ps1 died in 2.8 s at ld: cannot open output file
+bootstrap\lexer\target\c\lexer.exe: Permission denied — an existing image still open from the gate
+before it — and passed in 47 s when run alone; nothing in the repository changed between the two.

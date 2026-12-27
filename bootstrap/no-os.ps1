@@ -1129,6 +1129,14 @@ $markImage = Join-Path $gateTemp 'no-os-mark-flat.bin'
 Remove-Item $markImage -ErrorAction SilentlyContinue
 & $Karatn --bare --image=flat --base=0x150000000 $markSrc $markImage 2>&1 | Out-Null
 Check ($LASTEXITCODE -eq 0 -and (Test-Path $markImage)) "'karatn --bare --image=flat' builds examples/no-os-mark"
+# The task-table image takes a base of its own for the same reason, and is compiled here for the
+# same reason: a child process started after a bare image has run in this host does not come back.
+$tasksCrate = Join-Path $repo 'examples\no-os-tasks'
+$tasksSrc = Join-Path $tasksCrate 'src\main.krt'
+$tasksImage = Join-Path $gateTemp 'no-os-tasks-flat.bin'
+Remove-Item $tasksImage -ErrorAction SilentlyContinue
+& $Karatn --bare --image=flat --base=0x160000000 $tasksSrc $tasksImage 2>&1 | Out-Null
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $tasksImage)) "'karatn --bare --image=flat' builds examples/no-os-tasks"
 
 $freeWant = Read-Expected (Join-Path $freeCrate 'expected')
 # 576 is the crate's own claim: 64 + 96 + 160 for the three zeroed arrays, 32 for the join, and 224
@@ -1208,8 +1216,60 @@ $mC = Run-Say $Karat @('build', $markCrate)
 Check ($mC.code -eq 3 -and $mC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-mark, exit 3: {0}" -f ($mC.text -split "`n")[0].Trim())
 $mR = Run-Say $Karat @('run', $markCrate)
 Check ($mR.code -ne 0 -and $mR.text -match 'unknown function') ("'karat run' has no arena either: {0}" -f ($mR.text -split "`n")[0].Trim())
+# ---- 10. a task table, and one arena step per request -------------------------------------------
+#
+# Sections 8 and 9 asked a program what its arena looks like at the two moments a checker can see:
+# after a free list served a request, and after a release put the bump pointer back. A kernel's
+# scheduler asks the third question — what if every request is one of those, in a loop, over a table
+# — and the answer is 'examples/no-os-tasks': two `zeros(4)` tables the scheduler keeps for its whole
+# life, four tasks, three rounds, and inside each turn one mark, one `zeros(8 + 4t)`, one sum, one
+# release.
+#
+# What is proved here, in one run:
+#   - the four per-task totals are the four numbers the crate's comment computes — 168, 594, 1,440
+#     and 2,850 — each folded into one byte with its own quotient, so a wrong total moves a digit;
+#   - the largest count any request reached is 320: the two tables (128) plus the last task's
+#     192-byte block, which is the request that asks for the most;
+#   - after the last release the count is 128 — exactly the two tables — and the mark is the one
+#     taken after the tables were carved, so `arena_mark() - kept` is 0 to the byte;
+#   - a mark is an *address*, so the crate prints a difference and not an address: the window is
+#     the same string wherever the image is mapped, which is what makes it comparable at all.
+#
+# The third base in this file (0x160000000), and the same reason: one host maps one base once.
+$tasksWant = Read-Expected (Join-Path $tasksCrate 'expected')
+$tasksReport = Join-Path $gateTemp 'no-os-tasks-report.txt'
+Remove-Item $tasksReport -ErrorAction SilentlyContinue
+$env:KARAT_FLAT_REPORT = $tasksReport
+$tasksProc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-FlatProbe', $tasksImage) -PassThru -WindowStyle Hidden
+$tasksEnded = $tasksProc.WaitForExit(60000)
+Check $tasksEnded "the process that called the tasks image ended within 60 s"
+Remove-Item Env:\KARAT_FLAT_REPORT -ErrorAction SilentlyContinue
+$tasksLines = if (Test-Path $tasksReport) { @(Get-Content $tasksReport) } else { @() }
+Check ($tasksLines.Count -eq 3) "the tasks child wrote three lines: the window, the probe bytes, the bump pointer"
+$tasksWin = if ($tasksLines.Count -ge 1) { ($tasksLines[0] -split '=', 2)[1] } else { '' }
+$tasksBump = if ($tasksLines.Count -ge 3) { [uint64](($tasksLines[2] -split '=', 2)[1]) } else { [uint64]0 }
+$tasksBytes = if (Test-Path $tasksImage) { (Get-Item $tasksImage).Length } else { 0 }
+$tasksProc.Dispose()
+$tasksProc = $null
+Check ($tasksWin -eq [Text.Encoding]::ASCII.GetString($tasksWant)) ("the tasks image wrote '{0}', which is what 'expected' says — {1} byte(s)" -f $tasksWin, $tasksWant.Length)
+Check ($tasksBump -eq [uint64]144) ("the tasks image's bump pointer is {0:N0} bytes past the arena's start — 16 for the head and word, then the two tables' 128" -f $tasksBump)
+
+$tasksHead = Flat-Head $tasksImage
+$tasksDis = Disasm $tasksImage $tasksHead.text
+# 'cmove' is what objdump calls the zero flag's conditional move, and it is the mark's: a bump pointer
+# of zero — nothing carved yet — answers the arena's own head. 'cmovb' is the release raising a mark
+# under that head, the pair section 9 measures one at a time.
+Check ((Mnemonic-Count $tasksDis 'cmove') -ge 1) ("the tasks image carries {0} 'cmove' — the mark answering the arena's head before anything is carved" -f (Mnemonic-Count $tasksDis 'cmove'))
+Check ((Mnemonic-Count $tasksDis 'cmovb') -ge 1) ("the tasks image carries {0} 'cmovb' — the release raising a mark under the arena's head" -f (Mnemonic-Count $tasksDis 'cmovb'))
+Check ((Mnemonic-Count $tasksDis 'imul') -ge 1) ("the tasks image carries {0} 'imul' — '8 + 4t' and the request's own 'i * step'" -f (Mnemonic-Count $tasksDis 'imul'))
+
+$tC = Run-Say $Karat @('build', $tasksCrate)
+Check ($tC.code -eq 3 -and $tC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-tasks, exit 3: {0}" -f ($tC.text -split "`n")[0].Trim())
+$tR = Run-Say $Karat @('run', $tasksCrate)
+Check ($tR.code -ne 0 -and $tR.text -match 'unknown function') ("'karat run' has no arena either: {0}" -f ($tR.text -split "`n")[0].Trim())
+
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage -ErrorAction SilentlyContinue
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1230,6 +1290,8 @@ if ($failures.Count -eq 0) {
         $free.bytes, $free.bump, [Text.Encoding]::ASCII.GetString($freeWant)) -ForegroundColor Green
     Write-Host ("mark: {0:N0} B, the bump pointer {1:N0} B past the arena's start after a release put it back at the mark, '{2}' in the window and 'racy' where the literal was" -f
         $markBytes, $markBump, [Text.Encoding]::ASCII.GetString($markWant)) -ForegroundColor Green
+    Write-Host ("tasks: {0:N0} B, four tasks and three rounds, the bump pointer {1:N0} B past the arena's start after twelve requests were released, '{2}' in the window" -f
+        $tasksBytes, $tasksBump, [Text.Encoding]::ASCII.GetString($tasksWant)) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

@@ -5994,6 +5994,59 @@ facts came out of trying:
   gate is 21.5 s and exits 0; the same gate before this change printed its summary and never
   returned, which is how the fact was found.
 
+### 8.100 A task table, and twelve requests that give everything back
+
+`§ 8.99` measured a release at the two moments a checker can see: a mark taken with nothing carved
+above the head, and a release that puts the bump pointer back. A scheduler does not ask either of
+those in isolation — it asks the same pair once per turn, in a loop, over a table it keeps — and
+`examples/no-os-tasks` is the smallest crate that does:
+
+```
+totals = zeros(4)        # kept for the whole run: 64 B
+seen   = zeros(4)        # kept for the whole run: 64 B
+kept   = arena_mark()    # the mark the tables were carved at
+3 rounds x 4 tasks:
+    mark = arena_mark(); buf = zeros(8 + 4t); fill(buf, t + 2)
+    seen[t] = arena_used(); s = sum_of(buf); arena_release(mark)
+```
+
+**The arithmetic is in the crate's comment before the tool is asked.** A block is `need + 16` with
+`need = (n + 23) & ~15` (`§ 8.96`), so the four requests' blocks are 96, 128, 160 and 192 bytes and
+a request's count at its top is the two tables' 128 plus that block — 224, 256, 288 and **320**, the
+last task's being the largest. One task's one-round total is `(t + 2) * n * (n - 1) / 2` — 56, 198,
+480 and 950 — so three rounds make 168, 594, 1,440 and 2,850, and the four added is 5,052.
+
+**One thing the first run corrected, and it is a property of the language rather than of this
+crate.** The window's last byte was going to print `arena_mark()`; the image printed a different
+digit than the comment. The mark is *an address* — `base + bump` — so it is 0x160000090 in an image
+built for `0x160000000` and 0x400090 in one built for `0x400000`: the same crate, two windows, one of
+them meaningless. `arena_used()` is a count and does not move; a mark is a place and does. The crate
+therefore prints the **difference** of two marks, `arena_mark() - kept`, which is 0 to the byte at
+the end of the run and is what a request handler can reason with. The asymmetry is worth stating
+because it is the one place in this section where a number in the window depended on the loader.
+
+**Measured.** `karatn --bare --image=flat --base=0x160000000 examples/no-os-tasks/src/main.krt out.bin`
+writes a **12,352-byte** image whose window is **`4H@P2T0F=;`** and whose `.bss` head reads **144**:
+16 for the arena's head and word, then the two 64-byte tables. `'4'` is the task count, `'H' '@' 'P'
+'2'` the four totals each folded with its own quotient, `'T'` the sum 5,052, `'0'` the largest count
+any request reached (320), `'F'` the count after the last release (128 — exactly the tables, nothing
+of the twelve requests left), `'='` the first and last totals folded together, and `';'` the mark
+difference (0) folded with the count. The image carries the mark's `cmove` and the release's
+`cmovb`, one each, which is the pair `§ 8.99` measured one at a time.
+
+**The gate grew a tenth section, a fourth base, and no new machinery.** `bootstrap/no-os.ps1` § 10
+compiles the image beside the other two (before any image runs, because a child started after one
+has run in this host does not come back), calls it through `-FlatProbe` in a process of its own —
+`0x160000000`, the third base in the file, for the same one-base-per-host reason — and checks the
+window against the crate's `expected`, the bump pointer at 144, and `cmove`/`cmovb` in the
+disassembly. `bootstrap/subset.ps1` gains the row: `karatc` refuses the crate with `a call to
+__store8: this unit declares no function of that name` (exit 65), and `karat build` and `karat run`
+refuse the arena's names in their own sentences, the same asymmetry the six instructions have
+(`§ 8.95`).
+
+**What this is not.** The loop is a call, not a context switch: no register is saved, no stack is
+swapped, and a "task" here is a function whose argument says which turn it is. `§ 8.101` is where a
+second context would have to start.
 ## 9. Every core, and the device when there is one
 
 

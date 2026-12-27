@@ -4185,3 +4185,26 @@ Pass 145 — the two names a regression test needs, and the two facts a gate fou
   row's gap sentence ("a bump allocator with no free or realloc above it") was already false when it
   was written and now names what exists instead. `fixed`.
 
+
+## Pass 146 — a mark is a place, and the counts around it (2026-12-28, v1.21)
+
+- **R146-01 — `12 § 8.99` described a mark as "the address the next object will start at" and then
+  measured `arena_used()` everywhere, so a reader could carry away the impression that a mark is a
+  count.** It is not: it is `base + bump`, which is 0x400090 in an image built for `0x400000` and
+  0x160000090 in one built for `0x160000000`. `12 § 8.100` states both halves — a count that does not
+  move when the image moves, a place that does — and names the only form a program can reason with:
+  the difference of two marks. The crate's first `expected` was wrong for exactly this reason, which
+  is why the episode is in the section and in `CHANGELOG.md`. `fixed`.
+- **R146-02 — the canonical numbers had no row for the pair-in-a-loop crate.** `00 § Canonical
+  numbers` said 28 example crates, 10 of 28 compiled by `karatc`, 18 refused and a `subset.ps1`
+  count of 15 refusals; the tree is 29 crates, 10 of 29, 19 refused and 17 rows in the gate. All
+  four numbers are measured in this change, not copied: `karat check examples`, the gate's own
+  summary line, and the refusal table. `fixed`.
+- **R146-03 — the one-base-per-host fact lived only in a code comment.** It was found twice now
+  (`§ 8.99` and this section), and twice the cure was "start a child process". `12 § 8.100` says it
+  once, with the consequence a gate author needs: compile every image before any image runs, because
+  a child started after one has run in this host does not come back. `fixed`.
+- **R146-04 — the section did not say what the crate is *not*.** A loop that calls `request(t, r)`
+  looks like a scheduler and is not a context switch: no register is saved, no stack is swapped.
+  `12 § 8.100` ends by saying so and names `§ 8.101` as where a second context would have to start,
+  which is the honest horizon for the kernel line rather than a word a reader has to supply. `fixed`.

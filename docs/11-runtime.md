@@ -238,6 +238,13 @@ is not a builtin the `c` backend implements (exit 3). Both sentences are asserte
 that exists in one engine and silently does nothing in another is exactly the failure this runtime
 exists to make impossible to ship (`bootstrap/no-os.ps1` § 8).
 
+The pair a request handler needs (`12 § 8.99`, `12 § 8.100`) is the same absence with a different
+first name: `arena_mark()` is what `karat run examples/no-os-tasks` stops on — `error: runtime:
+unknown function arena_mark`, exit 1 — and `karat build` refuses the crate at check time with
+`E-0001` and exit 3, the two answers `no-os-free` gets. The evaluator has a heap the Rust process
+owns, and a mark into it would be an address in a different address space from an image's; the
+honest answer is a sentence rather than a number that half agrees.
+
 ## 5. The window, in two hosts
 
 The language never sees `HWND`, `HDC` or a GDI call. A `main() -> Exit` that constructs

@@ -163,6 +163,9 @@ $refused = @(
     # v1.20 adds the crate with the two names a release answers: `arena_mark` and
     # `arena_release` are bare-image builtins too, refused the way `free` is (`12 § 8.99`).
     @{ name = 'no-os-mark' }
+    # v1.21 adds the crate whose arena steps are a loop over a task table: `arena_mark` and
+    # `arena_release` are the same builtins, so the refusal is the same one (`12 § 8.100`).
+    @{ name = 'no-os-tasks' }
 )
 
 

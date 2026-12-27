@@ -1,3 +1,37 @@
+## v1.21 — twelve requests, and the arena is as it was
+
+`v1.20` put a mark and a release in a crate and read them one at a time. A scheduler never uses them
+one at a time: it runs the same pair once per turn, in a loop, over a table it keeps across every
+turn. `examples/no-os-tasks` is that crate and nothing else — two `zeros(4)` tables the scheduler
+keeps for its whole life, four tasks, three rounds, and inside each turn one `arena_mark()`, one
+`zeros(8 + 4t)`, one sum and one `arena_release(mark)`.
+
+| what the window holds | byte | value |
+| --- | --- | --- |
+| task count | 0 | `'4'` |
+| the four totals, each folded with its own quotient | 1–4 | `'H' '@' 'P' '2'` — 168, 594, 1,440, 2,850 |
+| the four added | 5 | `'T'` — 5,052 |
+| the largest count any request reached | 6 | `'0'` — 320 = the two tables' 128 + the 192-byte block |
+| the count after the last release | 7 | `'F'` — 128, exactly the tables, nothing of the twelve requests left |
+| the first and last totals folded together | 8 | `'='` |
+| the mark difference and the count | 9 | `';'` — `arena_mark() - kept` is 0 to the byte |
+
+**The finding is one sentence, and it is about the language, not this crate.** The first version
+printed `arena_mark()` into byte 9 and the image disagreed with the comment's arithmetic. The mark is
+an *address* — `base + bump` — so the same crate writes 0x400090 at `0x400000` and 0x160000090 at
+`0x160000000`: `arena_used()` is a count and does not move when the image moves, a mark is a place
+and does. The crate prints the difference of two marks instead, which is the only form of a mark that
+a program can reason with, and `12 § 8.100` writes down both halves of the asymmetry.
+
+`bootstrap/no-os.ps1` grew a tenth section: the image is compiled beside the other two (before any
+image runs — a child started after one has run in this host does not come back), called through
+`-FlatProbe` in a process of its own at `0x160000000` (the third base in the file, because one host
+maps one base once), and the window, the bump pointer (144) and the image's `cmove`/`cmovb` are
+checked. `bootstrap/subset.ps1` gains the row: `karatc` refuses the crate with `a call to __store8`
+(exit 65), and both hosted engines refuse the arena's names in their own sentences.
+
+Measured: the image is **12,352 B**, the gate's ten sections run in 24 s with exit 0, and
+`bootstrap/subset.ps1` reports 10/10 by `karatc`, 8/8 by `karat build` and **17 refused by name**.
 ## v1.20 — memory a program takes back in one step
 
 A block at a time was the wrong unit for the thing a kernel actually does. A request handler builds
