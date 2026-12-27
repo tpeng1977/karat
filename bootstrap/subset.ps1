@@ -157,6 +157,9 @@ $refused = @(
     # no function of those names — the sentence is its own, exit 65, no C worth building (`12 § 8.95`).
     @{ name = 'no-os-clock' }
     @{ name = 'no-os-halt' }
+    # v1.19 adds the crate with the two names the arena answers: `free` and `arena_used` are bare-image
+    # builtins, so `karatc` refuses them the way it refuses `__store8` (`12 § 8.96`).
+    @{ name = 'no-os-free' }
 )
 
 

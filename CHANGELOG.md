@@ -1,3 +1,96 @@
+## v1.19 — a block that can come back
+
+The arena a bare image carried had one direction. `zeros`, `bytes`, a `+` on two strings and a `push`
+each carved memory off a bump pointer and nothing could give it back, so a loop that built a string
+per iteration ended at the arena's end with `ud2` — an image that could run a program once and not
+twice. Rung F's own premise is a kernel that allocates and frees, and `12 § 8.91` had said so in
+print: "nothing is ever freed."
+
+Two names now close it, and only inside a bare image. `free(p)` puts a block back on a list whose
+head is the arena's second word; `arena_used()` answers how many bytes the arena has handed out —
+`bump - first`, with the zero case answered by `cmovz` rather than by a branch. An allocation looks
+at that list before it touches the bump pointer: `add rdx, 23`, `and rdx, -16`, then a first fit
+down the chain (`cmp rdx, [rax]`, `jbe TAKE`) that unlinks the block and hands back its payload, and
+only when no block fits does it carve. A block that comes back keeps its size word, which is what
+makes the same bytes reusable (`12 § 8.96`).
+
+The reuse is deliberately unglamorous. A first fit that never splits leaves a big block used whole
+for a small request — a fragmentation rule a reader can check by hand, which is the point. `free` is
+a linear scan for a block already on the list before it has a chance to make a cycle, and it `ud2`s
+on a pointer outside its own arena, on a size that runs past the end, and on a double free. Three
+faults, one instruction each. `free(0)` answers 0 and does nothing, because a null free is not a
+mistake in every other language either.
+
+What the reuse exposed is larger than the feature. `emit_kzeros`' zeroing loop — added in v1.14 —
+**had never executed**: its entry jumped to the label *after* the loop, so `zeros` never zeroed
+anything, and the kernel's zeroed pages hid it for five versions. The moment a block could be
+reused, a second `zeros` over the same bytes answered the first program's data. The jump now enters
+the loop, and `emit_kbytes` had the same shape and the same repair (`12 § 8.96`).
+
+Then the compiler stopped being able to compile itself, and that is the delivery's real content.
+`bootstrap/karatn.ps1` reported `stage1-path: the compiler wrote no image`; the compiler refused
+`bootstrap/karatn/src/main.krt` with `cannot parse near byte 88 (check 60)`, a position inside the
+`ui_prelude()` text that *precedes* the crate. `git show HEAD:` of the same file parsed with exit 0,
+and four hundred blank lines appended to it still parsed. The cause was a table bound: `S_CONST` held
+341 rows and the file had grown to **349 constants**, and the 342nd row landed in the struct table
+next door, so the prelude's `impl Color { const WHITE: Color = Color { .. } }` resolved its
+initializer through a header that was a constant's packed name. The comment above the layout had
+claimed an `S_LIMIT` guard since v0.52; **there was none**, in that table or the six beside it.
+
+So the delivery is the layout and the guard. The item tables are sized for a compiler compiling a
+compiler with headroom — 1,536 functions, 1,024 constants, 512 structs, 4,096 fields, 2,048
+methods, 1,024 struct constants, 512 string constants, 256 float constants, 16,384 labels — the state
+array is 180,032 words (1,440,256 bytes) instead of 147,392, and every write to those tables asks
+`room(n, base, per, end)` first and refuses with `check 99` when the answer is no: nine sites,
+including all three branches of `parse_const`.
+
+The repair produced a second finding within the hour. The fixpoint came back — stage 1 and stage 2
+both **1,092,608 B**, byte for byte — and the image those stages wrote exited **77** on
+`examples/index`, 77 being `ExitProcess(77)` at `LBL_ALLOC_BAD`, "the previous object's tail is gone".
+Bisecting the diff found one line: `emit_kbytes`' zeroing loop read its bound from slot 16 (the
+**request**, `n + 16`) where slot 8 holds the **count** (`n`), so it cleared sixteen bytes past the
+buffer and the last four of those were the allocator's tail word. The loop had never run before this
+delivery, so the stale slot could not fail; the same fix that made `bytes` mean zero made it erase
+the word that says the object was not overrun (`12 § 8.97`).
+
+Measured: `karat native bootstrap/karatn` writes **849,408 B** (341 fn, 815,586 B of x86-64) where
+v1.18's was 833,536 B; `karat build bootstrap/karatn` writes `karatn-c.exe` at **849,039 B**; both
+compile a 15,873-line source to the same 1,092,608 B. `check examples vendor bootstrap` exits 0 over
+35 crates / 37 files; `tests/run.ps1` 6/6; `tests/native.ps1` 26/26; `bootstrap/selfhost.ps1` the C
+fixpoint and 4/4; `bootstrap/diff/shape/census` 96 files with 0 mismatches; `bootstrap/gui.ps1` 21/21;
+`bootstrap/subset.ps1` 10/10 + 8/8 with `no-os-free` refused by name; `tests/bench.ps1` inside every
+ceiling; `tests/agree.ps1` 19 checks / 0 failures; `bootstrap/ladder.ps1` 6/6; `bootstrap/karatn.ps1`
+52/52; `bootstrap/no-os.ps1` eight sections, the last one new.
+
+The eight-section `no-os` gate is the feature's proof, and it is numbers rather than adjectives: the
+debug window `0:8P00NNGC`, `arena_used` walking 0 → 64 → 160 → 352 and staying at 352 across two
+`free`-and-reuse pairs, 576 after the fourth allocation, a bump probe at 592, and every reused block
+reading zero — `sum_of(x2, 4) = 0`, the four-byte `zeros`, the sixteen-byte one and the string. A
+literal `racy` in the same window is untouched, which is the fence: `free` hands back what `zeros`
+gave, not the bytes around it.
+
+`examples/no-os-free` is the crate: five programs over one image — an allocation and a sum, a string
+that is built twice, a block that is freed and asked for twice, a `bytes` buffer reused after
+`free`, and `arena_used` printed after each — and its `expected` is the eleven bytes the eight
+sections assert.
+**Two defects sat between this feature and a green gate, and both were in the gate.** Section eight
+hung: `Disasm` called `& $objdump ... 2>&1`, a pipe the caller drains only after the child exits, and
+the free image's 5,769 bytes of `.text` became 65,039 bytes of disassembly — more than the buffer
+holds. Eight `objdump.exe` children, all reading the same `…no-os-free-flat.bin.text.bin`, were the
+evidence; the same command writing to a file exits in 0.5 s. The disassembly goes to a file now, and
+`karat build` / `karat run`'s refusals go through `Run-Say`, which does the same. The other defect
+was the count: `Disasm-Lines` parsed a mnemonic with `[a-z.]`, so `ud2` read as `ud` plus `2` and
+"the free image carries 0 'ud2'" was a false failure over an image that carries three (0x8A, 0x127,
+0x575). The class is `[a-z.0-9]` now (`12 § 8.98`).
+
+Measured after both, on this machine, all fifteen gates: `check` 0 (35 crates / 37 files, 0 error,
+4 warning), `no-os` 0 (300 checks, 0 failures, ~18 s, `free: 12,864 B, the bump pointer 592 B …,
+'0:8P00NNGC'`), `karatn` 0 (307 s), `agree` 0 (228 s), `proofs -Fuzz 60` 0 (322 s), `ladder` 0
+(179 s), `selfhost` 0 (20 s), `subset` 0 (50 s), `gui` 0 (22 s), `diff` 0 (7 s), `shape` 0 (34 s),
+`census` 0 (46 s), `bench` 0 (8 s), `run` 0 (1 s), `native` 0 (5 s). `shape` failed once at 3 s on
+`Permission denied` for `bootstrap/lexer/target/c/lexer.exe` — the shared lexer image still held by
+the `diff` run that preceded it — and passed alone in 34 s; the two gates share that file and must not
+overlap.
 ## v1.18 — the six instructions a kernel starts with
 
 Rung F's remaining item was not a library and could not be one. Every rung below F is a language that

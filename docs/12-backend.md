@@ -5760,6 +5760,168 @@ crates at exit 65 with the same shape of sentence — ``a call to `__store8`: th
 function of that name (12 § 8.13)`` for the clock, which reaches the bare store before any machine
 name, and ``a call to `inb`: this unit declares no function of that name`` for the halt — which is why
 both are in `bootstrap/subset.ps1`'s refused table, twelve rows becoming fourteen.
+### 8.96 Memory a program gives back: `free`, and `arena_used` as the number that shows it
+
+`§ 8.91` gave a bare image a bump allocator: memory comes out of the image's own `.bss` and never goes
+back. That is enough for a compiler — it allocates once and keeps everything — and not enough for a
+kernel's page-table walker, a text editor or a device driver, which build a buffer, drop it, and build
+another in the same place. v1.19 puts a size word in front of every block and keeps a list of the
+blocks a program hands back, and `arena_used()` is the number that makes the list observable from a
+crate that imports nothing.
+
+| what | bytes | how |
+| --- | --- | --- |
+| a block | `8 + need`, 16-aligned | `need = (n + 23) & ~15`: the eight-byte size word, the payload, and the rounding |
+| the arena's head | 16 B of `.bss` | 0: the free list's first block; 8: the bump pointer; blocks start at 16 |
+| `free(p)` | — | subtract 16, refuse anything that is not a block's own payload, then link it at the head |
+| `arena_used()` | — | `bump - 16`, and 0 before the first allocation (`bump` is still zero then) |
+
+- **A block's size is in front of it, and the payload is sixteen bytes in.** `alloc` returns
+  `block+8`; `zeros` and `bytes` write their two words there and answer `block+16`; a string built by
+  `+` keeps its count at `block+8` and answers the same address. One consequence is written down rather
+  than smoothed over: `free` is specified for the pointer an allocation such as `zeros` or `bytes`
+  returned, and the crate in the gate hands it a join's object instead, because that is what a program
+  written by someone who has not read this section will do. What happens is measured below and stated
+  as a *tolerated* shape, not a promise.
+- **First fit, no splitting, no merging.** A block that is big enough serves the request whole; a
+  remainder too small to carry its own size word would be unusable, and a splitter that sometimes
+  splits is a rule a kernel author cannot do in their head. A freed block next to another freed block
+  stays two blocks. The three invariants the emitted code keeps are: every block is 16-aligned, every
+  size word is a multiple of 32 at least, and the bump pointer is never below a block on the list.
+- **Three refusals, one instruction.** `free(0)` is a no-op. A pointer below `arena+16`, a block whose
+  size word runs past the bump pointer, and a block already on the list all end in `ud2`: a
+  freestanding image has no sentence to print, and the same instruction is what an index off the end
+  becomes (`§ 8.11`). The double-free check walks the list before it links, which is the one loop in
+  `free` that can be quadratic — and it is the walk that makes "free twice" a fault rather than a
+  cycle that corrupts the next allocation.
+- **Re-used bytes are not zero.** `free` does not clear, and `zeros`/`bytes` clear what they hand out.
+  That is why this version found a defect older than itself: the emitting routine's zeroing loop was
+  never *entered* — `x_jmp` went to the label after the loop — from v1.14 until now, invisible
+  because the arena was a bump pointer over `.bss` that the kernel had zeroed once. The moment a
+  block came out of the list, `zeros(4)` returned whatever the previous owner had written. Both
+  `emit_kzeros` and `emit_kbytes` had the same shape and the same bug; both now jump into the loop.
+  A test that reads `sum_of(x2, 4)` *before* filling it is what caught it, and it is the gate's row.
+
+**Measured.** `karatn --bare --image=flat examples/no-os-free/src/main.krt out.bin` writes an image
+whose window says `0:8P00NNGC` and whose `.bss` head reads 592: 16 for the head, then blocks of 64
+(`zeros(4)`: 48 wanted), 96 (`zeros(8)`: 80), 160 (`zeros(16)`: 144) and 32 (a seven-byte join asking
+16). `free(x)` then `zeros(4)` lands in the 64-byte block and the bump pointer does not move (352);
+`free(y)` then `zeros(4)` lands in the 96-byte block, same number; `free(z)` then `zeros(24)` — 224
+wanted — walks the list, finds nothing that fits, and is the one request that carves, taking the total
+to 576; `free(big)` then `zeros(1)` is served from the list, so 576 is where the arena stays. The
+same window carries the sums 6 and 56 read from `x` and `y` before any free, the sums 0, 0, 0 and 0
+read from the three re-used blocks before they were written, and the bytes `racy` at offset 24 — a
+literal that was not freed and is still there after four blocks went back. `arena_used()` reports
+each of those numbers with no call and no label (`mov rax, [bump]`, `cmovz` for the zero case, one
+`sub`).
+
+**Refused, by name, wherever an operating system exists.** `free` and `arena_used` are the arena's, so
+`karat build` refuses `examples/no-os-free` with `is not a builtin the .c. backend implements` (exit 3)
+and `karat run` stops with `unknown function 'arena_used'`; `karat check` accepts the names, which is
+the same asymmetry the six instructions have (`§ 8.95`). `karatc` refuses the crate with its own
+sentence, so `bootstrap/subset.ps1` gains a row, and `tests/agree.ps1` records the crate as refused
+rather than as a failure — the gate that compares two engines compares everything *both* can build.
+### 8.97 The table that was 341 rows
+
+`bootstrap/karatn.ps1` failed at 495 s with `stage1-path: the compiler wrote no image`, and the cause
+was not the image path. The compiler refused its own source:
+
+```
+karatn: cannot parse near byte 88 (check 60) [   g: i64, g: b: i64, } impl Color { const WHITE: Color = Color ]
+```
+
+Byte 88 of the window text sits inside `ui_prelude()`'s `impl Color { const WHITE: Color = Color {
+r: 255, g: 255, b: 255 }; }`. Three facts made that misleading: the prelude is the *first* thing in
+the buffer, so a parse failure there cannot depend on what follows it; the same compiler parsed
+`git show HEAD:bootstrap/karatn/src/main.krt` (559,712 B) with exit 0; and four hundred blank lines
+appended to that source still parsed, so the trigger was not size.
+
+It was the **constant table**. `S_CONST` held 341 rows — `S_SD - S_CONST` divided by three words —
+and `main.krt` had grown from 337 `const` items to 349. `parse_const` wrote the 342nd row into
+`S_SD`, the struct table, one region over, so `sd_find` began answering with a header that was a
+constant's packed name. The prelude's `const WHITE` is a struct-valued constant, whose initializer is
+resolved through that table; it read a struct whose field list was a constant, and the parse of the
+struct literal stopped. The comment above the layout said the region sizes were "generous and
+`S_LIMIT` guards for the case they are not" — **there was no `S_LIMIT` guard**, in this table or in
+any of the other six, and no gate could have said so, because the two tables that did have a guard
+(`fx`, `sym_add`) were the two that never overflowed.
+
+The rewrite is the layout and the guard. The item tables are sized for a compiler compiling a
+compiler with room to spare — **1,536 functions, 1,024 constants, 512 structs, 4,096 fields, 2,048
+methods, 1,024 struct constants, 512 string constants, 256 float constants, 16,384 labels** — and the
+state array is 180,032 words (1,440,256 bytes) instead of 147,392. Every table write now asks first:
+
+```
+fn room(n: i64, base: i64, per: i64, end: i64) -> bool {
+    base + n * per + per <= end
+}
+```
+
+and a table that is full sets `S[S_ERR] = 99` and refuses, the same code `fx` and `sym_add` already
+used, which `fail` reports as a check number rather than as a corrupted neighbour. Nine call sites
+carry it: `new_lbl`, `fn_def`, `fn_new`, `sd_add`, `fld_add`, `mt_add`, and the three branches of
+`parse_const` (struct-value, float, string).
+
+**The second finding is why the fix produced a compiler that exited 77.** With the fixpoint restored,
+`karatn` compiled its own source to a 1,092,608-byte image and that image exited 77 on
+`examples/index` — 77 being `ExitProcess(77)` at `LBL_ALLOC_BAD`, "the previous object's tail is
+gone". Bisecting the diff found one line: `emit_kbytes`' zeroing loop read its bound from slot
+sixteen, which holds the **request** (`n + 16`), where slot eight holds the **count** (`n`). The
+loop therefore cleared sixteen bytes past the buffer — and the last four of those sixteen are the
+allocator's tail word. The loop had never executed before v1.19 made it reachable (`§ 8.96`), so the
+stale slot read had never been able to do anything; the same fix that made `zeros` mean zero made
+`bytes` overwrite the word that says the object was not overrun. It reads slot eight now.
+
+Measured after both fixes: `karat native bootstrap/karatn` writes **849,408 B** (341 fn, 815,586 B of
+x86-64) where v1.18's was 833,536 B, the state array is 360,640 words larger than it was, and
+`karatn`'s own source is **15,873 lines / 341 fn / 349 const items**. Stage 1 and stage 2 are both
+**1,092,608 B** and identical byte for byte, from the pipe, from an argument, from the compiler's own
+file write and from the `c` route; `bootstrap/karatn.ps1` reports 52/52, `bootstrap/ladder.ps1` 6/6,
+`tests/agree.ps1` 19 checks / 0 failures, and `bootstrap/subset.ps1` 10/10 + 8/8 with `no-os-free`
+refused by name. The better lesson is the one `docs/07` keeps recording: a table bound is a defect
+that reads as a parse error three regions away, and the guard that the comment claimed is a guard
+only when a `const` array of 349 rows has somewhere to go.
+### 8.98 The gate that locked itself
+
+Section eight of `bootstrap/no-os.ps1` was written and then hung: the gate reached the free image's
+disassembly and never came back, and `WaitForExit` on it timed out at 150 seconds where the same gate
+had finished in twenty. Nothing in the compiler was wrong. The evidence was in the process table —
+eight `objdump.exe` children, every one of them reading the same file:
+
+```
+objdump.exe -D -b binary -m i386:x86-64 -M intel ...\no-os-free-flat.bin.text.bin
+```
+
+and the same command, run by hand with its output going to a file, exited in **0.5 s** with **65,039
+bytes** of text. `Disasm` had been calling `& $objdump ... 2>&1`, which is a pipe: the child writes,
+the parent reads only after the child exits, and the child blocks when the pipe's buffer is full. A
+few thousand bytes of code is tens of kilobytes of text, and the free image's `.text` is **5,769
+bytes** — enough to fill the buffer, where the clock's 2,925 and the halt's 2,026 had never been. The
+gate had been one feature away from this the whole time, and the feature that got there was `free`.
+`Disasm` writes the disassembly to a file now and reads it back; the two hosted refusals in the same
+section go through `Run-Say`, which does the same for `karat build` and `karat run`.
+
+**The second finding was the count itself.** With the pipe fixed the gate ran to the end and reported
+one failure: "the free image carries 0 'ud2'". The image carries three, at **0x8A**, **0x127** and
+**0x575** — read straight out of the file the gate had just written. `Disasm-Lines` splits a mnemonic
+with `^([a-z][a-z.]*)\s*(.*)$`, and that character class has no digits in it, so `ud2` was parsed as
+`ud` plus the operand `2`. Every assertion that counts a mnemonic with a digit in its name was
+therefore counting nothing — `ud2` here, and `endbr64` anywhere it appears. The class reads
+`[a-z.0-9]` now; `ud2` counts 3.
+
+Measured after both fixes, one run of `bootstrap/no-os.ps1`: **300 checks, 0 failures, ~18 s**, and
+the last line section eight prints is the number the crate's own comments worked out —
+
+```
+free: 12,864 B, the bump pointer 592 B past the arena's start after four blocks went back and four
+requests were served from them, '0:8P00NNGC' in the window and 'racy' where the literal was
+```
+
+One artifact of the harness, recorded so the next reader does not chase it: when the gate is started
+by a parent that waits on it, the process can outlive its own summary — the `Map`-and-`Call` in
+`Load-Run-Flat` runs the image inside this pwsh, and a lingering thread keeps the process alive after
+`exit 0`. The verdict is the summary line and the exit code the gate returns, not the parent's
+`WaitForExit`; polling the log for the final line is the reliable signal.
 ## 9. Every core, and the device when there is one
 
 

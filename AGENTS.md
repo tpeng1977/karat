@@ -2711,3 +2711,52 @@ the two flags and the two headers); `bootstrap/karatc/src/main.krt` unchanged at
   and 4 1,072,128 B, and stage 5 341,504 B for `karatc`), no Rust after stage 0.
 - `tests/bench.ps1` — both engines agree, every kernel inside its ceiling.
 - `docs/` — 13 files, 11,686 lines.
+## Baseline, re-measured 2026-12-27, after a block could come back
+
+`free(p)` and `arena_used()` exist in a bare image, and the price was two compiler defects that had
+been invisible for as many as five versions. `emit_kzeros` and `emit_kbytes` both jumped *past* their
+own zeroing loops, so `zeros` never zeroed and the kernel's zeroed pages hid it until a block could
+be reused (`12 § 8.96`). And `S_CONST` held 341 rows: `main.krt` reached 349 `const` items, the
+342nd row landed in the struct table, and `karatn` refused its own source with `cannot parse near
+byte 88 (check 60)` at a position inside the `ui_prelude()` text that precedes the crate — which cost
+a 495-second gate and three wrong hypotheses before the arithmetic `S_SD - S_CONST` over three words
+was divided. The layout now sizes the seven item tables for a compiler compiling a compiler and
+every write asks `room(n, base, per, end)` first, refusing with `check 99` (`12 § 8.97`). The repair
+then produced images that exited **77** at `LBL_ALLOC_BAD` on their first allocation, because
+`emit_kbytes` zeroed `n + 16` bytes (`bytes` requests the count plus sixteen) where it should zero
+`n`: it reads slot 8 now, and the tail word survives.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **35 crates / 37 files**, 341 fn in
+`karatn`, 166 goals, 4 warnings; `diff`/`shape`/`census` **96 files / 183,554 tokens / 1,279 items /
+834 functions / 17,548 statements / 0 mismatches**; `tests/run.ps1` 6/6; `tests/native.ps1` 26/26
+over 328,704 B; `bootstrap/selfhost.ps1` the C fixpoint at **95,478 B** (`981B1AB0E4359A36`) and 4/4;
+`bootstrap/gui.ps1` 21/21; `bootstrap/subset.ps1` 10/10 + 8/8 with **15 refused** (the new row is
+`no-os-free`); `tests/bench.ps1` inside every ceiling; `tests/agree.ps1` **19 checks / 0 failures**;
+`bootstrap/ladder.ps1` 6/6; `bootstrap/no-os.ps1` **eight sections**.
+
+`karatn` reports **52/52**: `karat native bootstrap/karatn` writes **849,408 B** (341 fn, 815,586 B
+of x86-64, 764 strings) where v1.18's was 833,536 B, the `c` route writes `karatn-c.exe` at
+**849,039 B**, and the fixpoint is **1,092,608 B** — identical byte for byte from the pipe, from an
+argument, from the compiler's own file write and from the C route. The state array grew from 147,392
+to **180,032** words (1,440,256 bytes) to hold the item tables: 1,536 functions, 1,024 constants, 512
+structs, 4,096 fields, 2,048 methods, 1,024 struct constants, 512 string constants, 256 float
+constants, 16,384 labels.
+
+`bootstrap/no-os.ps1`'s eighth section is the feature's evidence and it is numbers: `arena_used` walks
+0 → 64 → 160 → 352, stays 352 across two `free`-and-reuse pairs, is 576 after the fourth allocation,
+the bump probe reads 592, every reused block reads zero, and the debug window is `0:8P00NNGC`. If your
+run disagrees with this paragraph, one of the two is wrong — say which in your change.
+## The gate that hung, 2026-12-27
+
+`bootstrap/no-os.ps1` is green at **300 checks, 0 failures, ~18 s** and its eighth section prints
+`free: 12,864 B, the bump pointer 592 B past the arena's start … '0:8P00NNGC' … 'racy'`. Two defects
+stood in front of that, and both were in the harness, not in the compiler: `Disasm` piped `objdump`
+through `2>&1` and 5,769 bytes of `.text` is 65,039 bytes of text, more than a pipe holds, so the
+child blocked writing while the caller blocked waiting — eight `objdump.exe` children reading the
+same file were the evidence, and the same command to a file exits in 0.5 s; and `Disasm-Lines` read
+mnemonics with `[a-z.]`, so `ud2` parsed as `ud` plus `2` and "0 'ud2'" was a false zero over an image
+that carries three. Both are fixed (`12 § 8.98`). When a parent waits on this gate the process can
+outlive its own summary, because `Load-Run-Flat` runs the image inside the same pwsh: poll the log for
+the last line instead of trusting `WaitForExit`. `diff` and `shape` both rebuild
+`bootstrap/lexer/target/c/lexer.exe` and must not overlap — the second one gets `Permission denied`
+at 3 s and passes alone in 34 s.

@@ -1,0 +1,160 @@
+//! no-os-free: `free` and `arena_used()` in an image that imports nothing (`12 § 8.96`).
+//!
+//! `12 § 8.91` gave a bare image a bump allocator: memory comes out of the image's own `.bss`
+//! and never goes back. That is enough for a compiler — it allocates once and keeps everything —
+//! and not enough for a program that builds and drops buffers in a loop, which is what a kernel's
+//! page table walker and a text editor both do. This crate is the other side of that sentence:
+//! `bootstrap/karatn --bare` now writes a block's size in front of it, keeps a list of the blocks
+//! a program hands back, and looks at that list before it moves the bump pointer.
+//!
+//!   karatn --bare examples/no-os-free/src/main.krt out.exe
+//!
+//! The image has no imports, so nothing here prints. Every fact is written into the sixteen-byte
+//! window the harness maps at `DEV`, as `48 + (v % 40)` — a printable character, so `expected` is
+//! a line of text and a reader can see the comparison. Offsets 24..27 hold the first four bytes
+//! of a string literal, read back one at a time: the block `free` linked is the block a *static*
+//! object came from, and that object is still 'racy' after the window closed, which is what says
+//! `free` linked a block rather than the bytes a live object was using.
+//!
+//! What the window ends up holding, byte for byte:
+//!
+//!   0  0 bytes carved: nothing has been asked for, so the bump pointer is still zero
+//!   1  64 after `zeros(4)`: the object is `8n+16` bytes (48) and a block is its own eight-byte
+//!      size word plus that, rounded up to a multiple of sixteen — 56 becomes 64
+//!   2  160 after `zeros(8)`: 80 wanted, 88 with the word, rounded to 96
+//!   3  352 after `zeros(16)` (144 wanted, 160 carved) and the join: `"racy"` is `.rdata` and
+//!      carves nothing, and `"hi" + "there"` asks for the seven bytes and nine more (`m+9`, for
+//!      the count word and the NUL), which is 16 and becomes a 32-byte block
+//!   4  352 after `free(x)` and `zeros(4)`: the block x's payload came from serves the new
+//!      array whole, so the bump pointer does not move — and the new array sums to zero before
+//!      it is filled, which is the re-used bytes being clean
+//!   5  352 the same for the 96-byte block: a block bigger than the request is still used whole
+//!      (splitting it would leave a remainder too small for its own header)
+//!   6  576 after `free(z)` and `zeros(24)`: the 160-byte block is too small for 224, so the
+//!      request walks the list, finds nothing that fits, and carves 224 off the end
+//!   7  576 after `free(big)` and `zeros(1)`: the 224-byte block is big enough, so nothing is
+//!      carved — and the one word it serves reads zero before the store
+//!   8  6 and 56: the sums of `x` (0..3) and `y` (0, 2, … 14) — taken before any `free`, so the
+//!      two numbers are the same ones after their blocks went back and came out again
+//!   9  'r' and 'e': `byte_at("racy", 0)` and `byte_at("hithere", 6)` — the literals the
+//!      allocations were made beside, unchanged
+//!
+//! The three facts a reader should check twice: 1 and 6 grow and 4, 5, 7 do not (a list is
+//! looked at before the end of the arena is), 4 and 5 and 7 mix in a sum taken from the block
+//! *before* it was written, and 24..27 are the bytes of a block that was never freed.
+
+const DEV: i64 = 0x0000200000000000;
+
+/// One fact to one window byte, as a printable character: `48 + (v % 40)` lands in `'0'..='W'`.
+fn put(off: i64, v: i64) {
+    __store8(DEV + off, 48 + v % 40);
+}
+
+/// Two facts folded into one byte, so one digit can carry a number and the thing it was compared
+/// with: `(a%40 + a/40 + b%40 + b/40) % 40`. A wrong `a` and a wrong `b` both move the digit, and
+/// the window's ten bytes are `0:8P00NNGC` for the numbers this file's comments work out.
+fn fold(off: i64, a: i64, b: i64) {
+    __store8(DEV + off, 48 + (a % 40 + a / 40 + b % 40 + b / 40) % 40);
+}
+
+/// `p[0..n)` filled with `i * step`, in a loop: the array was handed out by `zeros`, so filling it
+/// is writing into the arena, and a later allocation that took the same bytes would show up as a
+/// changed sum.
+fn fill(p: [i64], n: i64, step: i64) {
+    let i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        p[i] = i * step;
+        i = i + 1;
+    }
+}
+
+fn sum_of(p: [i64], n: i64) -> i64 {
+    let s = 0;
+    let i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        invariant { 0 <= s }
+        decreases { n - i }
+    {
+        s = s + p[i];
+        i = i + 1;
+    }
+    s
+}
+
+fn main() {
+    // Nothing asked for yet: the bump pointer is zero, and `arena_used` says so rather than
+    // printing a negative number, because the first object starts at sixteen (`12 § 8.96`).
+    put(0, arena_used());
+
+    // 48 bytes wanted (eight per word, sixteen for the length and the capacity): the block is
+    // 48 + 8 rounded up to 16, which is 64.
+    let x = zeros(4);
+    fold(1, arena_used(), arena_used());
+
+    // 80 wanted: 96 carved, so 160.
+    let y = zeros(8);
+    fold(2, arena_used(), arena_used());
+
+    // 144 wanted: 160 carved, so 320 — and then a literal, which carves nothing, and a join.
+    let z = zeros(16);
+    let before_u = arena_used();
+    let a = "racy";
+    let u = "hi" + "there";
+    fold(3, arena_used(), arena_used() - before_u);
+
+    // The last moment `x` and `y` hold these numbers: from here on their blocks are the
+    // allocator's, and the sums below have to come out the same anyway.
+    fill(x, 4, 1);
+    fill(y, 8, 2);
+    fold(8, sum_of(x, 4), sum_of(y, 8));
+    fold(9, byte_at(a, 0), byte_at(u, 6));
+
+    // (a) A 64-byte block goes back and the next 48-byte request has those bytes: the list is
+    //     looked at first, so the bump pointer does not move. The sum before the fill is the
+    //     re-used block being zeroed.
+    free(x);
+    let x2 = zeros(4);
+    let clean2 = sum_of(x2, 4);
+    fold(4, arena_used(), clean2);
+    fill(x2, 4, 1);
+
+    // (b) The same for 96 bytes serving a request of 48: a block that is too big is used whole,
+    //     because splitting it would leave a remainder too small to carry its own size word.
+    free(y);
+    let y2 = zeros(4);
+    let clean4 = sum_of(y2, 4);
+    fold(5, arena_used(), clean4);
+    fill(y2, 4, 1);
+
+    // (c) Too small is skipped, not split: 160 against 224 walks the list, finds nothing, and
+    //     carves at the end, so the bump pointer moves for the first time since (a).
+    free(z);
+    let big = zeros(24);
+    let clean24 = sum_of(big, 24);
+    fold(6, arena_used(), clean24);
+    fill(big, 24, 1);
+
+    // (d) And the other way: 224 for a request of 24 is served from the list, whole.
+    free(big);
+    let one = zeros(1);
+    fold(7, arena_used(), sum_of(one, 1));
+    one[0] = 7;
+
+    // (e) A string's block is a block like any other, and a zero pointer is a no-op.
+    free(u);
+    free(0);
+
+    // (f) The literal, four bytes of it, read after both blocks around it were handed back: if
+    //     `free` had linked the payload of a live object, or if the window's block had been
+    //     taken, these four bytes would not be 'racy'.
+    __store8(DEV + 24, byte_at(a, 0));
+    __store8(DEV + 25, byte_at(a, 1));
+    __store8(DEV + 26, byte_at(a, 2));
+    __store8(DEV + 27, byte_at(a, 3));
+}

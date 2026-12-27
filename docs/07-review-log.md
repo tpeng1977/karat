@@ -4092,3 +4092,54 @@ Read against `12 § 8.95`, `00 § Path` rung F, and the seventh section of gate 
   twice and wrote '15428' at ring 3; the halt image carries one each of 'hlt', 'cli', 'sti', 'out',
   'in'`. `00`'s second table, `12 § 8.95`, `CHANGELOG` and `AGENTS.md`'s baseline moved with them.
   `fixed`.
+## Pass 143 — v1.19, and the table that was 341 rows
+
+- **R143-01 — the feature is `free` and `arena_used`, and the delivery is a table bound.** `§ 8.96`
+  is written as the allocator's chapter; the chapter that mattered came out of the gate: `karatn`
+  refused its own source at prelude byte 88 because `S_CONST` held 341 rows and the file had 349
+  constants, so the 342nd landed in the struct table and `impl Color { const WHITE: Color = Color {
+  .. } }` resolved through a constant's packed name. `§ 8.97` records both, and the layout comment
+  that claimed an `S_LIMIT` guard since v0.52 — there was none — is now a `room` guard at nine
+  sites, `check 99` when it answers no. `fixed`.
+- **R143-02 — the loop that had never run, twice.** `emit_kzeros` jumped past its own zeroing loop
+  from v1.14 to v1.18, so `zeros` inherited whatever the bytes held; the kernel's zeroed pages hid
+  it, and one reusable block exposed it. `emit_kbytes` had the same shape, and its bound read the
+  request (`n + 16`) where the count (`n`) was in the slot beside it, which is why the first fixed
+  compiler wrote images that exited 77 at `LBL_ALLOC_BAD` on their first allocation. Both are one
+  instruction changed, both are measured by the eight-section `no-os` gate. `fixed`.
+- **R143-03 — four facts that had to be established before the diagnosis was allowed to stand.**
+  The prelude precedes the crate, so a failure at its first constant cannot depend on what follows;
+  `git show HEAD:` of the same source parses with exit 0; four hundred blank lines appended to it
+  parse; and the arithmetic `S_SD - S_CONST` over three words is 341, not 349. The gate that failed
+  is 495 s long, which is why three wrong hypotheses (size sensitivity, a label-id collision, a
+  `const` in the prelude being new) were recorded and dropped in that order rather than acted on.
+  `kept` — the fourth pass over a 495-second gate should start by dividing the numbers the source
+  writes down.
+- **R143-04 — the counts, in one place.** `check` 35 crates / 37 files / 0 errors / 4 warnings,
+  `run` 6/6, `native` 26/26 over 328,704 B, `selfhost` the C fixpoint at 95,478 B (`981B1AB0E4359A36`)
+  with 4/4, `diff` 96 files / 183,554 tokens, `shape` 96 / 1,279 items, `census` 96 files / 834
+  functions / 17,548 statements, `gui` 21/21, `subset` 10/10 + 8/8 with 15 refused (the new row is
+  `no-os-free`), `bench` inside every ceiling, `agree` 19 checks / 0 failures, `ladder` 6/6,
+  `karatn` 52/52 with stage 0 at 849,408 B (341 fn) and the fixpoint at 1,092,608 B, and `no-os`
+  eight sections. `00`'s second table, `12 § 8.96`–`§ 8.97`, `CHANGELOG` and `AGENTS.md`'s baseline
+  moved with them. `fixed`.
+- **R143-05 — `subset.ps1` reported 14 refused while `00` said 15, and the row was the crate's.**
+  The count in the document was written for a table that had not gained its row; the table has it
+  now, and the pass that notices a count moving without its script is the reason the two are read
+  side by side. `fixed`.
+- **R143-06 — the gate that hung was hung on its own pipe.** `no-os` reached the free image's
+  disassembly and never returned; eight `objdump.exe` children all read the same
+  `…no-os-free-flat.bin.text.bin`, and the same command writing to a file exits in 0.5 s over 65,039
+  bytes of text. `& $objdump ... 2>&1` is a pipe the caller drains only after the child exits, and
+  5,769 bytes of `.text` is enough text to fill it. `Disasm` writes to a file now; the two hosted
+  refusals go through `Run-Say`, which writes to a file too. `fixed`.
+- **R143-07 — a count that could not count.** `Disasm-Lines` parsed mnemonics with `[a-z.]`, so
+  `ud2` was `ud` plus the operand `2` and the free image "carried 0" over an image that carries three
+  (0x8A, 0x127, 0x575). The class is `[a-z.0-9]`, and the lesson is the one `07` keeps repeating: an
+  assertion that counts something is only as honest as its parser, and a false zero looks exactly
+  like a missing feature. `fixed`. `12 § 8.98`.
+- **R143-08 — the fifteen, after both.** `check` 0, `no-os` 0 (300 checks, 0 failures, ~18 s),
+  `karatn` 0 (307 s), `agree` 0 (228 s), `proofs -Fuzz 60` 0 (322 s), `ladder` 0 (179 s), `selfhost`
+  0 (20 s), `subset` 0 (50 s), `gui` 0 (22 s), `diff` 0 (7 s), `shape` 0 (34 s), `census` 0 (46 s),
+  `bench` 0 (8 s), `run` 0 (1 s), `native` 0 (5 s). `shape` failed once at 3 s because `diff` still
+  held `bootstrap/lexer/target/c/lexer.exe`; the two share that image and must not overlap. `fixed`.

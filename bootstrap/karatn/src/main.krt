@@ -65,17 +65,17 @@ const S_SYM = 81984;    // 3 words per variable: name start, name end, frame slo
 const S_SFLAG = 106560; // 1 word per variable: 1 when it holds a `str`
 const S_LBL = 114752;   // 1 word per label: where it was marked
 const S_FN = 131136;    // 4 words per function: name, parameter count, label id, returns a str?
-const S_LOOP = 134208;  // 2 words per loop: where `continue` goes, where `break` goes
-const S_CONST = 135232; // 3 words per constant: packed name, value, the struct whose `impl` declared it
-const S_SD = 136256;    // 4 words per struct: packed name, first field, field count
-const S_SFLD = 137280;  // 4 words per field: packed name, what the field holds
-const S_MT = 141376;    // 5 words per method: struct id, packed name, label, has a receiver
-const S_SCONST = 143936; // 6 words per struct-valued constant: name start, name end, value start,
+const S_LOOP = 137280;  // 2 words per loop: where `continue` goes, where `break` goes
+const S_CONST = 139328; // 3 words per constant: packed name, value, the struct whose `impl` declared it
+const S_SD = 142400;    // 4 words per struct: packed name, first field, field count
+const S_SFLD = 144448;  // 4 words per field: packed name, what the field holds
+const S_MT = 160832;    // 5 words per method: struct id, packed name, label, has a receiver
+const S_SCONST = 171072; // 6 words per struct-valued constant: name start, name end, value start,
                          // value end, the struct whose `impl` declared it (0 for a crate-level one), and
                          // the slot its value was built into
-const S_TCONST = 146432; // 4 words per string-valued constant: name start, name end, literal start, literal end
-const S_FCONST = 147008; // 3 words per float constant: packed name, integer mantissa, fractional digits
-const S_CAP = 147392;   // one past the last region: the state array must be at least this
+const S_TCONST = 177216; // 4 words per string-valued constant: name start, name end, literal start, literal end
+const S_FCONST = 179264; // 3 words per float constant: packed name, integer mantissa, fractional digits
+const S_CAP = 180032;   // one past the last region: the state array must be at least this
 
 const FIX_OBJ = 0;     // argument: string index
 const FIX_IAT = 1;     // argument: import index
@@ -153,7 +153,8 @@ const CC_A = 135;                // `ja` — above, unsigned
 // `--arena=N` says, which the loader maps and zeroes. Its first word is the bump pointer, and
 // zero is "never used" because the loader zeroes the page — so the image needs no global, no
 // magic word, and no lock, and every byte it can allocate is a byte it was given (`12 § 8.91`).
-const BSS_HEAD = 16;             // where the first object may start, past the bump pointer
+const BSS_FREE = 8;              // the free list's head, beside the bump pointer
+const BSS_HEAD = 16;             // where the first object may start, past the bump pointer and the list
 const ARENA_BSS = 1048576;       // the default: 1 MiB, and the caller may name more
 
 // The labels inside the two routines above. Fixed ids rather than `new_lbl`, because the
@@ -355,7 +356,16 @@ const LBL_PART_END = 226;
 const LBL_PART_ZERO = 227;
 const LBL_PTH_TOP = 228;
 const LBL_PTH_DONE = 229;
-const LBL_FIRST = 230; // the first label user code may take
+const LBL_FREE = 230;    // `free`: hand a block back to the arena a bare image carries
+const LBL_BA_WALK = 231; // the labels inside the allocator's first fit
+const LBL_BA_TAKE = 232;
+const LBL_BA_BUMP = 233;
+const LBL_BA_OK = 234;
+const LBL_FR_SCAN = 235; // and the ones inside `free`
+const LBL_FR_PUSH = 236;
+const LBL_FR_DONE = 237;
+const LBL_FR_BAD = 238;
+const LBL_FIRST = 239; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -403,6 +413,13 @@ fn t32(S: [i64], C: [i64], v: i64) {
     tb(S, C, (v >> 8) & 255);
     tb(S, C, (v >> 16) & 255);
     tb(S, C, (v >> 24) & 255);
+}
+
+/// Whether `n` rows of `per` words, already in a region that ends at `end`, leave room for one
+/// more. Every item table asks before it writes: a full table sets `check 99` and the caller
+/// refuses, instead of the row landing in the region next door (`12 § 8.97`).
+fn room(n: i64, base: i64, per: i64, end: i64) -> bool {
+    base + n * per + per <= end
 }
 
 fn fx(S: [i64], kind: i64, site: i64, arg: i64) {
@@ -806,6 +823,10 @@ fn slot_new(S: [i64]) -> i64 {
 /// A fresh label id.
 fn new_lbl(S: [i64]) -> i64 {
     let n = S[S_NLBL];
+    if room(n, S_LBL, 1, S_FN) == false {
+        S[S_ERR] = 99;               // the label table is full
+        return n;
+    }
     S[S_NLBL] = n + 1;
     n
 }
@@ -854,6 +875,10 @@ fn ret_kind(src: str, S: [i64], at: i64) -> i64 {
 /// Register a function; the answer is the label its body will be marked with.
 fn fn_add(S: [i64], a: i64, b: i64, np: i64, rs: i64) -> i64 {
     let n = S[S_NFN];
+    if room(n, S_FN, 4, S_LOOP) == false {
+        S[S_ERR] = 99;               // the function table is full
+        return 0;
+    }
     let lbl = new_lbl(S);
     S[S_FN + n * 4] = pack(a, b);
     S[S_FN + n * 4 + 1] = np;
@@ -867,6 +892,10 @@ fn fn_add(S: [i64], a: i64, b: i64, np: i64, rs: i64) -> i64 {
 /// and giving its `FN` entry the empty name keeps it out of `fn_find`'s answers.
 fn fn_new(S: [i64], np: i64, rs: i64) -> i64 {
     let n = S[S_NFN];
+    if room(n, S_FN, 4, S_LOOP) == false {
+        S[S_ERR] = 99;               // the function table is full
+        return 0;
+    }
     let lbl = new_lbl(S);
     S[S_FN + n * 4] = 0;
     S[S_FN + n * 4 + 1] = np;
@@ -1769,6 +1798,8 @@ const CC_L = 140;      // jl
 const CC_GE = 141;     // jge
 const CC_G = 143;      // jg — an inclusive range breaks when the variable is past its bound
 const CC_B = 130;      // jb — unsigned, which is how a negative index reads as a huge one
+const CC_AE = 131;     // jae — the unsigned "at or above" a first-fit comparison needs
+const CC_BE = 134;     // jbe — the unsigned "at or below" the arena's end needs
 
 fn prologue(S: [i64], C: [i64], frame: i64) {
     tb(S, C, 85);                    // push rbp
@@ -2403,37 +2434,98 @@ fn epilogue(S: [i64], C: [i64]) {
 /// address in the instruction, the magic word says whether the arena is already there, and a bump
 /// past the limit falls back to asking the kernel for exactly what was wanted. Before this, every
 /// new string was its own `VirtualAlloc`: a page per character of `s[i]` in a loop.
-/// The allocator a bare image carries, where the routine below asks `VirtualAlloc`. `rdx` bytes
-/// come out of the image's own `.bss`, sixteen at a time, and a request the arena cannot hold is
-/// `ud2` — the same fault an index off the end becomes, because a bare image has nobody to ask.
+/// The allocator a bare image carries: `rdx` bytes out of the image's own `.bss`, sixteen at a
+/// time, and `ud2` when the arena is spent — the same fault an index off the end becomes, because
+/// a bare image has nobody to ask.
 ///
-/// Three things are deliberately absent: the lock (a bare image has no threads to contend with),
-/// the magic word (the loader zeroes the arena, so zero is a fact rather than a guess), and the
-/// tail word (a bare program owns its addresses, the same stance `__store8` states). What is
-/// present is one `cmovz` and two `mov`s of an address, so a program with no operating system can
-/// still build a string, a zeroed array and a byte buffer (`12 § 8.91`).
+/// Every block is an eight-byte size word and then the payload, and a payload handed back to
+/// `free` goes on a list whose head is `.bss` word one. An allocation looks at that list before it
+/// moves the bump pointer, so memory a program gives back is memory the next allocation can have,
+/// which is the difference between this and the bump allocator of `12 § 8.91`.
+///
+/// Three things are still deliberately absent: the lock (a bare image has no threads to contend
+/// with), the magic word (the loader zeroes the arena, so zero is a fact rather than a guess), and
+/// the tail word (a bare program owns its addresses, the same stance `__store8` states).
 fn emit_balloc(S: [i64], C: [i64]) {
     mark(S, LBL_ALLOC);
+    // `rdx` = the bytes wanted. A block is an eight-byte size word and then the payload, and the
+    // size counts both and is rounded to sixteen — so every block starts on a sixteen-byte
+    // boundary and every payload on an eight-byte one, which is all an `i64` or an `f64` needs.
+    // That word is what `free` needs: a block that comes back says how big it is, so the same
+    // bytes can be handed out again (`12 § 8.96`).
     tb(S, C, 72);
     tb(S, C, 131);
     tb(S, C, 194);
-    tb(S, C, 15);                    // add rdx, 15 — the size, and the sixteen-byte carve
+    tb(S, C, 23);                    // add rdx, 23 — the size word and the sixteen-byte carve
     tb(S, C, 72);
     tb(S, C, 131);
     tb(S, C, 226);
     tb(S, C, 240);                   // and rdx, -16
+    // The free list first. `.bss` word one is its head — word zero is the bump pointer and the
+    // first object starts at sixteen — and a block on that list carries the next one in its second
+    // word, because the first word is the size and has to stay where `free` left it.
+    tb(S, C, 72);
+    tb(S, C, 161);                   // mov rax, [imm64] — the free list's head
+    let f0 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, f0, BSS_FREE);
+    mark(S, LBL_BA_WALK);
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax — the list is empty
+    x_jcc(S, C, CC_E, LBL_BA_BUMP);
+    tb(S, C, 72);
+    tb(S, C, 59);
+    tb(S, C, 16);                    // cmp rdx, [rax] — is this block big enough
+    x_jcc(S, C, CC_BE, LBL_BA_TAKE);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 64);
+    tb(S, C, 8);                     // mov rax, [rax+8] — the next block on the list
+    jmp_l(S, C, LBL_BA_WALK);
+    // A block off the list is used whole even when it is bigger than the request. Splitting would
+    // leave a remainder that could not carry its own header, and a first fit that never splits is
+    // the one fragmentation rule a reader can check by hand (`12 § 8.96`).
+    mark(S, LBL_BA_TAKE);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 72);
+    tb(S, C, 8);                     // mov rcx, [rax+8] — the rest of the list
+    tb(S, C, 73);
+    tb(S, C, 137);
+    tb(S, C, 194);                   // mov r10, rax — the block
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx
+    tb(S, C, 72);
+    tb(S, C, 163);                   // mov [imm64], rax — the head moves past it
+    let f1 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, f1, BSS_FREE);
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 208);                   // mov rax, r10
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 192);
+    tb(S, C, 8);                     // add rax, 8 — past the size word, which is the payload
+    tb(S, C, 195);                   // ret
+    // Nothing on the list fits: carve the next block off the end, the way a bump allocator does.
+    mark(S, LBL_BA_BUMP);
     tb(S, C, 72);
     tb(S, C, 161);                   // mov rax, [imm64] — the bump pointer
-    let s1 = S[S_CODE];
+    let f2 = S[S_CODE];
     t32(S, C, 0);
     t32(S, C, 0);
-    fx(S, FIX_BSS, s1, 0);
+    fx(S, FIX_BSS, f2, 0);
     tb(S, C, 72);
     tb(S, C, 185);                   // mov rcx, imm64 — where the first object may start
-    let s2 = S[S_CODE];
+    let f3 = S[S_CODE];
     t32(S, C, 0);
     t32(S, C, 0);
-    fx(S, FIX_BSS, s2, BSS_HEAD);
+    fx(S, FIX_BSS, f3, BSS_HEAD);
     tb(S, C, 72);
     tb(S, C, 133);
     tb(S, C, 192);                   // test rax, rax
@@ -2443,33 +2535,149 @@ fn emit_balloc(S: [i64], C: [i64]) {
     tb(S, C, 193);                   // cmovz rax, rcx — nothing there yet: start at the head
     tb(S, C, 72);
     tb(S, C, 137);
-    tb(S, C, 193);                   // mov rcx, rax — the block to hand back
+    tb(S, C, 16);                    // mov [rax], rdx — the size word
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax — the block
     tb(S, C, 72);
     tb(S, C, 1);
     tb(S, C, 208);                   // add rax, rdx — the next bump pointer
     tb(S, C, 72);
     tb(S, C, 163);                   // mov [imm64], rax
-    let s3 = S[S_CODE];
+    let f4 = S[S_CODE];
     t32(S, C, 0);
     t32(S, C, 0);
-    fx(S, FIX_BSS, s3, 0);
+    fx(S, FIX_BSS, f4, 0);
     tb(S, C, 73);
     tb(S, C, 184);                   // mov r8, imm64 — the end of the arena
-    let s4 = S[S_CODE];
+    let f5 = S[S_CODE];
     t32(S, C, 0);
     t32(S, C, 0);
-    fx(S, FIX_BSS, s4, S[S_ARENA]);
+    fx(S, FIX_BSS, f5, S[S_ARENA]);
     tb(S, C, 76);
     tb(S, C, 57);
     tb(S, C, 192);                   // cmp rax, r8
-    tb(S, C, 118);
-    tb(S, C, 2);                     // jbe +2 — over the fault, on the bytes this routine knows
+    x_jcc(S, C, CC_BE, LBL_BA_OK);
     tb(S, C, 15);
     tb(S, C, 11);                    // ud2: the arena is spent and there is nobody to ask
+    mark(S, LBL_BA_OK);
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 193);
+    tb(S, C, 8);                     // add rcx, 8 — past the size word
     tb(S, C, 72);
     tb(S, C, 137);
-    tb(S, C, 200);                   // mov rax, rcx — the block
+    tb(S, C, 200);                   // mov rax, rcx — the payload
     tb(S, C, 195);                   // ret
+}
+
+/// `(rcx = an object pointer)` → nothing. The block behind it goes back on the free list, with its
+/// size word unchanged, so the next allocation of that size has those bytes again (`12 § 8.96`).
+///
+/// Three things are checked before anything is linked, because each of them is a program bug that
+/// would otherwise corrupt the list silently: the pointer is zero (a free of nothing does nothing),
+/// the block lies inside the arena, and the block does not overrun the bump pointer — the three
+/// facts that say "this is a block this arena carved". A pointer that is inside the arena but not
+/// at a block's start is *not* detected: that would need a walk of every block, and this allocator
+/// keeps no such index. A second `free` of the same block *is* detected, by walking the list.
+fn emit_bfree(S: [i64], C: [i64]) {
+    mark(S, LBL_FREE);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx — the payload `free` was given
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax
+    x_jcc(S, C, CC_E, LBL_FR_DONE);
+    tb(S, C, 73);
+    tb(S, C, 184);                   // mov r8, imm64 — where the first block may start
+    let g0 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, g0, BSS_HEAD);
+    tb(S, C, 76);
+    tb(S, C, 57);
+    tb(S, C, 192);                   // cmp rax, r8 — the pointer against the first block
+    x_jcc(S, C, CC_BE, LBL_FR_BAD);  // at or below it: not a payload, and not a block
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 232);
+    tb(S, C, 16);                    // sub rax, 16 — the block: the size word, and the payload word
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 193);                   // mov rcx, rax — the block
+    tb(S, C, 72);
+    tb(S, C, 161);                   // mov rax, [imm64] — the bump pointer
+    let g1 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, g1, 0);
+    tb(S, C, 72);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax — nothing was ever allocated
+    x_jcc(S, C, CC_E, LBL_FR_BAD);
+    tb(S, C, 72);
+    tb(S, C, 57);
+    tb(S, C, 193);                   // cmp rcx, rax — is the block above the bump
+    x_jcc(S, C, CC_AE, LBL_FR_BAD);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 17);                    // mov rdx, [rcx] — the size word
+    tb(S, C, 72);
+    tb(S, C, 1);
+    tb(S, C, 202);                   // add rdx, rcx — the block's end
+    tb(S, C, 72);
+    tb(S, C, 57);
+    tb(S, C, 194);                   // cmp rdx, rax
+    x_jcc(S, C, CC_A, LBL_FR_BAD);   // it ends past the bump: not a block of this arena
+    // Walking the list before linking is what turns a second `free` of the same block from a
+    // cycle the next allocation spins in into the `ud2` it is.
+    tb(S, C, 72);
+    tb(S, C, 161);                   // mov rax, [imm64] — the free list's head, once
+    let g2 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, g2, BSS_FREE);
+    mark(S, LBL_FR_SCAN);
+    tb(S, C, 133);
+    tb(S, C, 192);                   // test rax, rax — the end of the list
+    x_jcc(S, C, CC_E, LBL_FR_PUSH);
+    tb(S, C, 72);
+    tb(S, C, 57);
+    tb(S, C, 200);                   // cmp rax, rcx — the block is already on it
+    x_jcc(S, C, CC_E, LBL_FR_BAD);
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 64);
+    tb(S, C, 8);                     // mov rax, [rax+8]
+    jmp_l(S, C, LBL_FR_SCAN);
+    mark(S, LBL_FR_PUSH);
+    tb(S, C, 72);
+    tb(S, C, 161);                   // mov rax, [imm64] — the head
+    let g3 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, g3, BSS_FREE);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 65);
+    tb(S, C, 8);                     // mov [rcx+8], rax — this block's next is the old head
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 200);                   // mov rax, rcx
+    tb(S, C, 72);
+    tb(S, C, 163);                   // mov [imm64], rax — and the head is this block
+    let g4 = S[S_CODE];
+    t32(S, C, 0);
+    t32(S, C, 0);
+    fx(S, FIX_BSS, g4, BSS_FREE);
+    mark(S, LBL_FR_DONE);
+    tb(S, C, 49);
+    tb(S, C, 192);                   // xor eax, eax — a `free` answers
+    tb(S, C, 195);                   // ret
+    mark(S, LBL_FR_BAD);
+    tb(S, C, 15);
+    tb(S, C, 11);                    // ud2: this pointer is not a block of this arena
 }
 
 fn emit_kalloc(S: [i64], C: [i64]) {
@@ -5143,7 +5351,7 @@ fn emit_kzeros(S: [i64], C: [i64]) {
     // Zero the data. A fresh page from the kernel is zero, but the arena is reused, so `zeros`
     // has to mean it rather than inherit it.
     x_store0(S, C, 24);              // i = 0
-    x_jmp(S, C, LBL_ZERO_DONE);
+    x_jmp(S, C, LBL_ZERO_LOOP);      // into the loop, not past it: a re-used block is not zero
     mark(S, LBL_ZERO_LOOP);
     x_load(S, C, R_DX, 24);
     x_load(S, C, R_CX, 8);
@@ -5310,10 +5518,13 @@ fn emit_kbytes(S: [i64], C: [i64]) {
     // Zero the buffer: a page from the kernel is zero, but the arena is handed out again, so
     // `bytes(n)` has to mean "n zero bytes" rather than inherit whatever was there.
     x_store0(S, C, 24);              // i = 0
-    x_jmp(S, C, LBL_BN_DONE);
+    x_jmp(S, C, LBL_BN_LOOP);        // into the loop, not past it: a re-used buffer is not zero
     mark(S, LBL_BN_LOOP);
     x_load(S, C, R_DX, 24);
-    x_load(S, C, R_CX, 16);
+    x_load(S, C, R_CX, 8);           // the count, not the request: slot sixteen is `n + 16`, and
+                                     // zeroing that many bytes cleared the allocator's tail word
+                                     // — the reason an image written by this compiler exited 77 on
+                                     // its first allocation (`12 § 8.97`)
     x_cmp(S, C, R_DX, R_CX);
     x_jcc(S, C, CC_GE, LBL_BN_DONE);
     tb(S, C, 198);
@@ -5837,6 +6048,10 @@ fn sym_f64(S: [i64], slot: i64) -> bool {
 
 fn sd_add(S: [i64], a: i64, b: i64) -> i64 {
     let n = S[S_NSD];
+    if room(n, S_SD, 4, S_SFLD) == false {
+        S[S_ERR] = 99;               // the struct table is full
+        return 0;
+    }
     S[S_SD + n * 4] = pack(a, b);
     S[S_SD + n * 4 + 1] = S[S_NFLD];
     S[S_SD + n * 4 + 2] = 0;
@@ -5885,6 +6100,10 @@ fn sd_begin(S: [i64], sd: i64) {
 
 fn fld_add(S: [i64], sd: i64, a: i64, b: i64, kind: i64) {
     let n = S[S_NFLD];
+    if room(n, S_SFLD, 4, S_MT) == false {
+        S[S_ERR] = 99;               // the field table is full
+        return;
+    }
     S[S_SFLD + n * 4] = pack(a, b);
     S[S_SFLD + n * 4 + 1] = kind;
     S[S_NFLD] = n + 1;
@@ -5911,6 +6130,10 @@ fn fld_kind(S: [i64], sd: i64, j: i64) -> i64 {
 
 fn mt_add(S: [i64], sd: i64, a: i64, b: i64, lbl: i64, hs: i64) {
     let n = S[S_NMT];
+    if room(n, S_MT, 5, S_SCONST) == false {
+        S[S_ERR] = 99;               // the method table is full
+        return;
+    }
     S[S_MT + n * 5] = sd;
     S[S_MT + n * 5 + 1] = pack(a, b);
     S[S_MT + n * 5 + 2] = lbl;
@@ -9570,8 +9793,42 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         call_iat(S, C, 2);           // ExitProcess(status)
         return true;
     }
+    // `arena_used()`: the bytes carved out of the arena so far, one `sub` and no call (`12 § 8.96`).
+    // Reading the bump pointer here is why the answer is zero before the first allocation — the
+    // same cmovz the allocator makes, so "nothing has been asked for" is spelled the same way.
+    if byte_at(src, g) == 40 && S[S_BARE] == 1 && name_is(src, p, e, "arena_used") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 161);               // mov rax, [imm64] — the bump pointer
+        let a0 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, a0, 0);
+        tb(S, C, 72);
+        tb(S, C, 185);               // mov rcx, imm64 — where the first object may start
+        let a1 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, a1, BSS_HEAD);
+        tb(S, C, 72);
+        tb(S, C, 133);
+        tb(S, C, 192);               // test rax, rax
+        tb(S, C, 72);
+        tb(S, C, 15);
+        tb(S, C, 68);
+        tb(S, C, 193);               // cmovz rax, rcx
+        tb(S, C, 72);
+        tb(S, C, 41);
+        tb(S, C, 200);               // sub rax, rcx
+        return true;
+    }
     if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")
-        || name_is(src, p, e, "bytes")) {
+        || name_is(src, p, e, "bytes") || (S[S_BARE] == 1 && name_is(src, p, e, "free"))) {
         if !expect(src, S, "(") {
             return false;
         }
@@ -9584,13 +9841,17 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 72);
         tb(S, C, 137);
         tb(S, C, 193);               // mov rcx, rax
-        if name_is(src, p, e, "zeros") {
-            call_l(S, C, LBL_ZEROS);
+        if S[S_BARE] == 1 && name_is(src, p, e, "free") {
+            call_l(S, C, LBL_FREE);
         } else {
-            if name_is(src, p, e, "bytes") {
-                call_l(S, C, LBL_BYTES);
+            if name_is(src, p, e, "zeros") {
+                call_l(S, C, LBL_ZEROS);
             } else {
-                call_l(S, C, LBL_WBYTE);
+                if name_is(src, p, e, "bytes") {
+                    call_l(S, C, LBL_BYTES);
+                } else {
+                    call_l(S, C, LBL_WBYTE);
+                }
             }
         }
         return true;
@@ -13112,6 +13373,9 @@ fn bare_carries(lbl: i64) -> bool {
     if lbl == LBL_ALLOC {
         return true;
     }
+    if lbl == LBL_FREE {
+        return true;
+    }
     if lbl == LBL_ZEROS {
         return true;
     }
@@ -14063,6 +14327,10 @@ fn parse_const(src: str, S: [i64]) -> bool {
         }
         if fconst_find(src, S, a, b) < 0 {
             let n = S[S_NFCONST];
+            if room(n, S_FCONST, 3, S_CAP) == false {
+                S[S_ERR] = 99;           // the float-constant table is full
+                return false;
+            }
             S[S_FCONST + n * 3] = pack(a, b);
             S[S_FCONST + n * 3 + 1] = fmant;
             S[S_FCONST + n * 3 + 2] = ffrac;
@@ -14120,6 +14388,10 @@ fn parse_const(src: str, S: [i64]) -> bool {
             }
             if tconst_find(src, S, a, b) < 0 {
                 let m2 = S[S_NTCONST];
+                if room(m2, S_TCONST, 4, S_FCONST) == false {
+                    S[S_ERR] = 99;       // the string-constant table is full
+                    return false;
+                }
                 S[S_TCONST + m2 * 4] = a;
                 S[S_TCONST + m2 * 4 + 1] = b;
                 S[S_TCONST + m2 * 4 + 2] = q + 1;
@@ -14144,6 +14416,10 @@ fn parse_const(src: str, S: [i64]) -> bool {
         }
         if sconst_find(S, a, b) < 0 {
             let m = S[S_NSCONST];
+            if room(m, S_SCONST, 6, S_TCONST) == false {
+                S[S_ERR] = 99;           // the struct-constant table is full
+                return false;
+            }
             S[S_SCONST + m * 6] = a;
             S[S_SCONST + m * 6 + 1] = b;
             S[S_SCONST + m * 6 + 2] = q;
@@ -14163,6 +14439,10 @@ fn parse_const(src: str, S: [i64]) -> bool {
     // twice would be a second copy of the same name and value, and a table is not a set.
     if const_find(src, S, a, b, S[S_CURSD]) < 0 {
         let n = S[S_NCONST];
+        if room(n, S_CONST, 3, S_SD) == false {
+            S[S_ERR] = 99;               // the constant table is full
+            return false;
+        }
         S[S_CONST + n * 3] = pack(a, b);
         S[S_CONST + n * 3 + 1] = v;
         S[S_CONST + n * 3 + 2] = S[S_CURSD];
@@ -15537,6 +15817,7 @@ fn emit_runtime(S: [i64], C: [i64], bare: i64) {
         // and the fault an index off the end becomes. Everything else ends in an import, and
         // `call_l` refuses those by name at the site that asks for them (`12 § 8.90`, `§ 8.91`).
         emit_balloc(S, C);
+        emit_bfree(S, C);
         emit_kzeros(S, C);
         emit_kbytes(S, C);
         emit_kcat(S, C);

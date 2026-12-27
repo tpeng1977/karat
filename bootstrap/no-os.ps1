@@ -473,10 +473,14 @@ function Load-Run([string]$path, [bool]$patchSyscall, [byte[]]$want, [bool]$uses
             Check (($next -gt ($bssVa + 16)) -and ($next -le $end)) ("$name's bump pointer is inside the arena it was given (offset {0})" -f ($next - $bssVa))
             Check ((($next - $bssVa) % 16) -eq 0) "$name's bump pointer is sixteen-byte aligned"
             $used = $next - $bssVa
+            # The block's eight-byte size word is first, then the object: a string built by '+'
+            # takes the payload at block+8, so the count is at offset 8 of this copy and the bytes
+            # at 16 — sixteen bytes past the arena's start is where the first block begins
+            # (`12 § 8.96`).
             $first = New-Object byte[] 32
             [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($bssVa + 16)), $first, 0, 32)
-            $count = [BitConverter]::ToUInt64($first, 0)
-            $word = [Text.Encoding]::ASCII.GetString($first, 8, 6)
+            $count = [BitConverter]::ToUInt64($first, 8)
+            $word = [Text.Encoding]::ASCII.GetString($first, 16, 6)
             Check ($count -eq 6 -and $word -eq 'katrat') ("$name's first object is the six-byte string the program built ('{0}')" -f $word)
         } else {
             # A program that allocates nothing leaves the arena alone: the section is declared by
@@ -533,7 +537,20 @@ function Text-Of([string]$path, [uint64]$text) {
 function Disasm([string]$path, [uint64]$text) {
     $bin = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.bin')
     [IO.File]::WriteAllBytes($bin, (Text-Of $path $text))
-    return (& $objdump -D -b binary -m i386:x86-64 -M intel $bin 2>&1)
+    # The disassembly goes to a file, not through a pipe. A few thousand bytes of code is tens of
+    # kilobytes of text, and a child whose stdout is a pipe that the caller only drains once the
+    # child exits blocks when the pipe's buffer fills, while the caller blocks waiting for the exit:
+    # five thousand seven hundred and sixty-nine bytes of '.text' was enough to do exactly that, and
+    # the eight 'objdump' processes the hung gate left behind were all reading this one image.
+    # '12 § 8.98'.
+    $out = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.dis')
+    $err = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.err')
+    Remove-Item $out, $err -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $objdump -ArgumentList @('-D', '-b', 'binary', '-m', 'i386:x86-64', '-M', 'intel', $bin) -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $rows = New-Object 'System.Collections.Generic.List[string]'
+    if (Test-Path $out) { foreach ($l in [IO.File]::ReadAllLines($out)) { $rows.Add($l) } }
+    if ((Test-Path $err) -and ((Get-Item $err).Length -gt 0)) { foreach ($l in [IO.File]::ReadAllLines($err)) { $rows.Add($l) } }
+    return $rows.ToArray()
 }
 
 # The disassembly as rows: address, mnemonic, operand text. A checker that only counted mnemonics
@@ -550,13 +567,28 @@ function Disasm-Lines($dis) {
         $cols = $line -split "`t"
         if ($cols.Count -ge 3 -and $cols[0] -match '^\s*([0-9a-f]+):\s*$') {
             $text = $cols[2].Trim()
-            if ($text -match '^([a-z][a-z.]*)\s*(.*)$') {
+            if ($text -match '^([a-z][a-z.0-9]*)\s*(.*)$') {
                 $at = [Convert]::ToInt64(($cols[0] -replace ':', '').Trim(), 16)
                 $out += [pscustomobject]@{ at = $at; mn = $Matches[1]; arg = $Matches[2].Trim() }
             }
         }
     }
     return $out
+}
+
+# A refusal, run and read: the sentence an engine prints is a fact of the gate, and a native command
+# whose output is piped into 'Out-String' can leave the caller waiting on a pipe that the child fills
+# — the same shape as 'Disasm' above, so the same answer, a file ('12 § 8.98').
+function Run-Say([string]$exe, [string[]]$argv) {
+    $out = Join-Path ([IO.Path]::GetTempPath()) 'karat-say.out'
+    $err = Join-Path ([IO.Path]::GetTempPath()) 'karat-say.err'
+    Remove-Item $out, $err -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $rows = @()
+    if (Test-Path $out) { $rows += [IO.File]::ReadAllLines($out) }
+    if (Test-Path $err) { $rows += [IO.File]::ReadAllLines($err) }
+    if ($rows.Count -eq 0) { $rows = @('') }
+    return [pscustomobject]@{ code = $p.ExitCode; text = ($rows -join "`n") }
 }
 
 function Mnemonic-Count($dis, [string]$mn) {
@@ -567,7 +599,7 @@ function Mnemonic-Count($dis, [string]$mn) {
     return $n
 }
 
-function Load-Run-Flat([string]$path, [bool]$patchSyscall, [byte[]]$want, [uint64]$wantBase) {
+function Load-Run-Flat([string]$path, [bool]$patchSyscall, [byte[]]$want, [uint64]$wantBase, [int]$probeAt = -1, [byte[]]$probeWant = $null, [uint64]$wantBump = 0) {
     $bytes = [IO.File]::ReadAllBytes($path)
     $name = Split-Path $path -Leaf
 
@@ -660,11 +692,25 @@ function Load-Run-Flat([string]$path, [bool]$patchSyscall, [byte[]]$want, [uint6
     [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($dev + $want.Length)), $tail, 0, 1)
     Check ($tail[0] -eq 0) "$name left the byte after the message at zero"
 
+    # ---- the two things a window cannot say: a literal still where it was, and the bump pointer ----
+    if ($probeAt -ge 0) {
+        $gotb = New-Object byte[] $probeWant.Length
+        [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($dev + $probeAt)), $gotb, 0, $probeWant.Length)
+        Check (Same $gotb $probeWant) ("{0} wrote '{1}' at window+{2} — the block a static object came from still holds it after free linked it" -f $name, [Text.Encoding]::ASCII.GetString($gotb), $probeAt)
+    }
+    $bumpUsed = [uint64]0
+    if ($wantBump -gt 0 -and $bss -ne 0) {
+        $head8 = New-Object byte[] 8
+        [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($base + $bssAt)), $head8, 0, 8)
+        $bumpUsed = [uint64]([BitConverter]::ToUInt64($head8, 0)) - $base - $bssAt
+        Check ($bumpUsed -eq ($wantBump + 16)) ("{0}'s bump pointer is {1:N0} bytes past the arena's start — 16 for the head and word, then the {2:N0} the crate's 'arena_used' records" -f $name, $bumpUsed, $wantBump)
+    }
+
     # ---- give the address space back ----
     [void][NoOs.Native]::VirtualFree($window, [UIntPtr]0, $MEM_RELEASE)
     [void][NoOs.Native]::VirtualFree($at, [UIntPtr]0, $MEM_RELEASE)
 
-    return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $base; entry = $entry; text = $text; rdata = $rdata; bss = $bss; image = $image; patched = $patched }
+    return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $base; entry = $entry; text = $text; rdata = $rdata; bss = $bss; image = $image; patched = $patched; bump = $bumpUsed }
 }
 # ---- 1. the Rust backend's image, then the Karat-written compiler's ---------------------
 
@@ -977,8 +1023,57 @@ Check ($LASTEXITCODE -eq 3 -and $nSaid -match 'is not in the direct subset yet')
 $rSaid = (& $Karat run $haltCrate 2>&1 | Out-String)
 Check ($LASTEXITCODE -ne 0 -and $rSaid -match 'unknown function') ("'karat run' has no such instruction either: {0}" -f ($rSaid -split "`n")[0].Trim())
 
+# ---- 8. memory a program gives back ---------------------------------------------------------
+#
+# Section 6 left the arena a bump pointer: memory comes out of '.bss' and never goes back. That is
+# enough for a compiler, which allocates once and keeps everything, and not enough for a program
+# that builds and drops a buffer in a loop. The allocator now writes each block's size in front of
+# it and keeps a list of the blocks a program hands back, and 'arena_used()' is the number that
+# shows the list being used — the only way a crate with no imports can report it is the window
+# ('12 § 8.96').
+#
+# What is proved here, in one run:
+#   - 48 and 80 and 144 bytes wanted are carved as 64, 96 and 160 (the size word, then sixteen);
+#     a join of seven bytes asks for 16, which is one 32-byte block;
+#   - a 64-byte block that went back serves the next 48-byte request, and a 96-byte block serves
+#     one too, and a 224-byte block serves 24 — the bump pointer does not move for any of them;
+#   - a 160-byte block does not serve 224, so that one request is carved at the end;
+#   - the block a re-used allocation lands in reads zero before it is written, which is the re-used
+#     bytes being clean rather than the old contents being handed over;
+#   - a literal's bytes are still there after the frees, and the bump pointer read straight out of
+#     '.bss' agrees with the crate's own 'arena_used' count.
+
+$freeCrate = Join-Path $repo 'examples\no-os-free'
+$freeSrc = Join-Path $freeCrate 'src\main.krt'
+$freeImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-free-flat.bin'
+Remove-Item $freeImage -ErrorAction SilentlyContinue
+& $Karatn --bare --image=flat $freeSrc $freeImage 2>&1 | Out-Null
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $freeImage)) "'karatn --bare --image=flat' builds examples/no-os-free"
+
+$freeWant = Read-Expected (Join-Path $freeCrate 'expected')
+# 576 is the crate's own claim: 64 + 96 + 160 for the three zeroed arrays, 32 for the join, and 224
+# for the one block that had to be carved after three blocks went back — the other three requests
+# were served from the list, so the bump pointer did not move for them.
+$free = Load-Run-Flat $freeImage $false $freeWant ([uint64]0x140000000) 24 ([Text.Encoding]::ASCII.GetBytes('racy')) ([uint64]576)
+
+# The three refusals a program's own bug reaches are not run here: a zero is a no-op, and a pointer
+# outside the arena, or one already on the list, is the same 'ud2' an index off the end becomes — a
+# fault ends the process, and a gate cannot catch that. What can be counted is that the two routines
+# end in one, so the image carries two more 'ud2's than the source's index checks would explain. The
+# count is measured, not assumed: the message says what it found.
+$freeHead = Flat-Head $freeImage
+$freeDis = Disasm $freeImage $freeHead.text
+Check ((Mnemonic-Count $freeDis 'ud2') -ge 2) ("the free image carries {0} 'ud2' — one where the arena ends and one where a pointer is refused" -f (Mnemonic-Count $freeDis 'ud2'))
+
+# Both hosted engines refuse the crate, each in its own words, and the evaluator has no arena to
+# count: the names belong to a bare image, the same way the six instructions do ('12 § 8.95').
+$fC = Run-Say $Karat @('build', $freeCrate)
+Check ($fC.code -eq 3 -and $fC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-free, exit 3: {0}" -f ($fC.text -split "`n")[0].Trim())
+$fR = Run-Say $Karat @('run', $freeCrate)
+Check ($fR.code -ne 0 -and $fR.text -match 'unknown function') ("'karat run' has no arena either: {0}" -f ($fR.text -split "`n")[0].Trim())
+
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh -ErrorAction SilentlyContinue
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -995,6 +1090,8 @@ if ($failures.Count -eq 0) {
         $flatDef.bytes, $flatDef.base, $flatLow.base, $flatBig.base, $flatDef.entry, ($diff - $inHeader)) -ForegroundColor Green
     Write-Host ("machine: {0:N0} B and {1:N0} B — the clock read 'rdtsc' twice and wrote '{2}' at ring 3; the halt image carries one each of 'hlt', 'cli', 'sti', 'out', 'in'" -f
         $clock.bytes, $haltHead.bytes, [Text.Encoding]::ASCII.GetString($clockWant)) -ForegroundColor Green
+    Write-Host ("free: {0:N0} B, the bump pointer {1:N0} B past the arena's start after four blocks went back and four requests were served from them, '{2}' in the window and 'racy' where the literal was" -f
+        $free.bytes, $free.bump, [Text.Encoding]::ASCII.GetString($freeWant)) -ForegroundColor Green
     exit 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red
