@@ -9827,7 +9827,83 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 200);               // sub rax, rcx
         return true;
     }
-    if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")
+    // `arena_mark()`: the address the next object will start at, which is the one number a
+    // `release` needs and the one number `arena_used` is a difference of. Same cmovz as the
+    // allocator, so a mark taken before anything was asked for is the arena's first object rather
+    // than zero — a mark of zero would mean "there is no arena", and there is one (`12 § 8.99`).
+    if byte_at(src, g) == 40 && S[S_BARE] == 1 && name_is(src, p, e, "arena_mark") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 161);               // mov rax, [imm64] — the bump pointer
+        let m0 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, m0, 0);
+        tb(S, C, 72);
+        tb(S, C, 185);               // mov rcx, imm64 — where the first object may start
+        let m1 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, m1, BSS_HEAD);
+        tb(S, C, 72);
+        tb(S, C, 133);
+        tb(S, C, 192);               // test rax, rax
+        tb(S, C, 72);
+        tb(S, C, 15);
+        tb(S, C, 68);
+        tb(S, C, 193);               // cmovz rax, rcx
+        return true;
+    }
+    // `arena_release(mark)`: the bump pointer goes back to a mark, and the free list is emptied.
+    // Both words, because a release is a stack pop and not a second allocator: a block freed
+    // before the mark is *forgotten* by it — the same stance `free` states about a second free,
+    // said once here instead of discovered later (`12 § 8.99`). A mark below the first object is
+    // raised to it, so releasing a number that never came from `arena_mark` cannot carve below
+    // the arena's own head.
+    if byte_at(src, g) == 40 && S[S_BARE] == 1 && name_is(src, p, e, "arena_release") {
+        if !expect(src, S, "(") {
+            return false;
+        }
+        if !expr(src, S, C) {
+            return false;
+        }
+        if !expect(src, S, ")") {
+            return false;
+        }
+        tb(S, C, 72);
+        tb(S, C, 185);               // mov rcx, imm64 — where the first object may start
+        let r0 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, r0, BSS_HEAD);
+        tb(S, C, 72);
+        tb(S, C, 57);
+        tb(S, C, 200);               // cmp rax, rcx
+        tb(S, C, 72);
+        tb(S, C, 15);
+        tb(S, C, 66);
+        tb(S, C, 193);               // cmovb rax, rcx — a mark under the head is the head
+        tb(S, C, 72);
+        tb(S, C, 163);               // mov [imm64], rax — the bump pointer
+        let r1 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, r1, 0);
+        tb(S, C, 49);
+        tb(S, C, 192);               // xor eax, eax
+        tb(S, C, 72);
+        tb(S, C, 163);               // mov [imm64], rax — the free list is empty again
+        let r2 = S[S_CODE];
+        t32(S, C, 0);
+        t32(S, C, 0);
+        fx(S, FIX_BSS, r2, BSS_FREE);
+        return true;
+    }    if byte_at(src, g) == 40 && (name_is(src, p, e, "zeros") || name_is(src, p, e, "write_byte")
         || name_is(src, p, e, "bytes") || (S[S_BARE] == 1 && name_is(src, p, e, "free"))) {
         if !expect(src, S, "(") {
             return false;

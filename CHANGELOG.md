@@ -1,3 +1,56 @@
+## v1.20 — memory a program takes back in one step
+
+A block at a time was the wrong unit for the thing a kernel actually does. A request handler builds
+a scratch buffer, three strings and a page-table walk's worth of nodes, and when the request is
+answered it wants *all* of it back — not one block per call site, and not a list of every allocation
+it made. v1.19 answered "these bytes again" with a list; v1.20 answers "everything since here" with
+two names, and only inside a bare image.
+
+`arena_mark()` is the address the next object will start at — the bump word, with the allocator's own
+`cmovz` answering the arena's head (16) before the first allocation, because the bump word is still
+zero then. `arena_release(mark)` writes that word back and *empties the list*: `cmp` against the
+head, `cmovb` up to the head (a mark below the arena would carve its own size word), `mov [bump]`,
+`mov [free], 0`. The list is emptied rather than filtered on purpose — an entry may point below the
+mark, and a list that kept such an entry would hand out memory the release has just taken back — so
+the contract is written down instead of smoothed over: a release invalidates every block freed since
+the process began, not only those freed since the mark. That is the whole reason a handler needs
+nothing but its mark: between a mark and its release, it owns everything.
+
+The crate that makes the difference visible is `examples/no-os-mark`: eight digits of
+`arena_used()`, the mark showing that a mark allocates nothing (160 stays 160), the release taking
+320 back to 160, and the next `zeros(4)` carved *at the mark* rather than served from the 64-byte
+block freed before it — byte 6 is 224, and it would be 160 if the release had kept the list. A
+`zeros(24)` then takes the count to 448, the four words sum to 6, the twenty-four to 552, the
+literal beside the raised bump pointer is still `racy`, and the bump word reads 464. `karatn --bare
+--image=flat --base=0x150000000` writes 12,864 B; the window says `0:88@8BV6P`. Both hosted engines
+refuse the crate by name, each in its own words, and `bootstrap/subset.ps1` records it as refused
+alongside `no-os-free`.
+
+**The expectation was wrong, not the tool.** The first `expected` said byte 7 was `'N'`, from a count
+of 464 — the bump pointer's offset, read out of `.bss` and called the count. The measurement said
+`'V'`: `arena_used` is the bump pointer minus the sixteen bytes of head and word, so the count is
+448, `448 % 40` is 8, `448 / 40` is 11, `(8 + 11) * 2` is 38, `48 + 38` is 86. The crate, the gate
+and `12 § 8.99` carry 448 and `'V'`. Writing the expectation from arithmetic rather than from output
+is what caught it; the arithmetic was the wrong part.
+
+**Two facts about calling an image, both measured in this delivery, both now in the gate.** Section
+9 of `bootstrap/no-os.ps1` is a sixth image in a host that has already called five:
+
+- a host that has mapped and unmapped an image at a base cannot map a second one at *that* base —
+  the call ends the process with no window read and no status a test can see. So the mark image is
+  built for `0x150000000`, a base no other section uses, and called by a child process of its own:
+  `no-os.ps1` has a hidden `-FlatProbe <image>` mode that does one image, writes the window, the
+  probe bytes and the bump pointer to `KARAT_FLAT_REPORT`, and ends.
+- a host that has called an image cannot shut down: `GC.Collect` waits forever for a thread that
+  never reaches a safepoint, and so does the exit itself. The gate now ends through
+  `TerminateProcess(GetCurrentProcess(), status)` — `ExitProcess`'s own call, with the status the
+  gate means to report and without the wait. The same is true of the child.
+
+Also in this delivery, from the same root: every file the gate writes goes under one directory named
+for the run (`no-os-<pid>`), because the images outlive the script and a later run found its own
+files locked by an earlier one. Measured: the whole gate is 21.5 s and exits 0, with a ninth summary
+line for the mark image.
+
 ## v1.19 — a block that can come back
 
 The arena a bare image carried had one direction. `zeros`, `bytes`, a `+` on two strings and a `push`

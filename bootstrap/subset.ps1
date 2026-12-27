@@ -160,6 +160,9 @@ $refused = @(
     # v1.19 adds the crate with the two names the arena answers: `free` and `arena_used` are bare-image
     # builtins, so `karatc` refuses them the way it refuses `__store8` (`12 § 8.96`).
     @{ name = 'no-os-free' }
+    # v1.20 adds the crate with the two names a release answers: `arena_mark` and
+    # `arena_release` are bare-image builtins too, refused the way `free` is (`12 § 8.99`).
+    @{ name = 'no-os-mark' }
 )
 
 

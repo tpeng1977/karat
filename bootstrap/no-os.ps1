@@ -52,10 +52,19 @@
 
 param(
     [string]$Karat = (Join-Path $PSScriptRoot '..\tools\karat\target\release\karat.exe'),
-    [string]$Karatn = (Join-Path $PSScriptRoot 'karatn\target\c\karatn.exe')
+    [string]$Karatn = (Join-Path $PSScriptRoot 'karatn\target\c\karatn.exe'),
+    # A hidden mode, for the one thing a gate host can do exactly once: map a given base and call the
+    # image there. Section 9 runs the mark image through it, in its own process ('12 § 8.99').
+    [string]$FlatProbe = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Every image and log this gate writes goes under one directory named for this run, because the
+# images keep the process alive after the summary (a delegate and its threads outlive the script), and
+# a later run then found its own files locked by the earlier one (12 § 8.99).
+$gateTemp = Join-Path ([IO.Path]::GetTempPath()) ('no-os-' + $PID)
+New-Item -ItemType Directory -Force -Path $gateTemp | Out-Null
 
 if (-not (Test-Path $Karat)) {
     Write-Error "no karat binary at $Karat — build it with: cd tools/karat; cargo build --release -j4"
@@ -67,13 +76,13 @@ $heapCrate = Join-Path $repo 'examples\no-os-heap'
 $entryCrate = Join-Path $repo 'examples\no-os-entry'
 $printCrate = Join-Path $repo 'examples\no-os-print'
 $rustImage = Join-Path $crate 'target\exe\no-os.exe'
-$krtnImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-karatn.exe'
-$heapImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap.exe'
-$heapSmall = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-64k.exe'
-$entryImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry.exe'
-$entryAlt = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-alt.exe'
-$printImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.exe'
-$dumpFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-heap-window.bin'
+$krtnImage = Join-Path $gateTemp 'no-os-karatn.exe'
+$heapImage = Join-Path $gateTemp 'no-os-heap.exe'
+$heapSmall = Join-Path $gateTemp 'no-os-heap-64k.exe'
+$entryImage = Join-Path $gateTemp 'no-os-entry.exe'
+$entryAlt = Join-Path $gateTemp 'no-os-entry-alt.exe'
+$printImage = Join-Path $gateTemp 'no-os-print.exe'
+$dumpFile = Join-Path $gateTemp 'no-os-heap-window.bin'
 
 # ---- the machine ---------------------------------------------------------------------
 #
@@ -87,6 +96,10 @@ Add-Type -Namespace NoOs -Name Native -MemberDefinition @'
 public static extern IntPtr VirtualAlloc(IntPtr addr, UIntPtr size, uint allocType, uint protect);
 [DllImport("kernel32", SetLastError = true)]
 public static extern bool VirtualFree(IntPtr addr, UIntPtr size, uint freeType);
+[DllImport("kernel32", SetLastError = true)]
+public static extern IntPtr GetCurrentProcess();
+[DllImport("kernel32", SetLastError = true)]
+public static extern bool TerminateProcess(IntPtr process, uint code);
 '@
 
 $MEM_COMMIT = 0x1000
@@ -103,6 +116,64 @@ function Map([UInt64]$base, [UInt64]$size, [uint32]$protect) {
 function U16([byte[]]$b, [int]$at) { [BitConverter]::ToUInt16($b, $at) }
 function U32([byte[]]$b, [int]$at) { [BitConverter]::ToUInt32($b, $at) }
 function U64([byte[]]$b, [int]$at) { [BitConverter]::ToUInt64($b, $at) }
+
+# ---- ending ---------------------------------------------------------------------------------
+#
+# A host that has called a 'KRTIMG01' image cannot shut down: the next 'GC.Collect', and the exit
+# itself, wait forever for a thread that never reaches a safepoint. So the gate does not exit — it
+# terminates itself with the status it means to report, which is the same call a process makes when
+# it exits, minus the wait ('12 § 8.99').
+function Finish([int]$code) {
+    [void][NoOs.Native]::TerminateProcess([NoOs.Native]::GetCurrentProcess(), [uint32]$code)
+    Start-Sleep -Seconds 10
+}
+# ---- the one-image mode ('-FlatProbe') ---------------------------------------------------
+#
+# Measured, and the reason this exists: a host that has mapped and unmapped one 'KRTIMG01' image at
+# a base cannot map a second one at that base — the call ends the process with no window read and no
+# exit status a test can see. A fresh process does the first image of its life perfectly, so the
+# image that needs a base of its own is called from a process of its own. The child writes what the
+# window says, names the bump pointer, and ends by killing itself: an image also leaves this host
+# unable to shut down ('12 § 8.99').
+if ($FlatProbe -ne '') {
+    $bytes = [IO.File]::ReadAllBytes($FlatProbe)
+    if ([Text.Encoding]::ASCII.GetString($bytes, 0, 8) -ne 'KRTIMG01') { [Environment]::Exit(3) }
+    $base = U64 $bytes 16
+    $entry = [uint64](U64 $bytes 24)
+    $text = [int](U64 $bytes 32)
+    $rdata = [int](U64 $bytes 40)
+    $image = [uint64](U64 $bytes 56)
+    $tpad = [int]([math]::Floor(($text + 4095) / 4096) * 4096)
+    $rdataAt = 64 + $tpad
+    $at = Map $base $image $PAGE_EXECUTE_READWRITE
+    if ([IntPtr]::Zero -eq $at -or [uint64]$at.ToInt64() -ne $base) { [Environment]::Exit(4) }
+    $code = New-Object byte[] $text
+    [Array]::Copy($bytes, 64, $code, 0, $text)
+    [Runtime.InteropServices.Marshal]::Copy($code, 0, [IntPtr]([int64]($base + 64)), $text)
+    $rd = New-Object byte[] $rdata
+    [Array]::Copy($bytes, $rdataAt, $rd, 0, $rdata)
+    [Runtime.InteropServices.Marshal]::Copy($rd, 0, [IntPtr]([int64]($base + $rdataAt)), $rdata)
+    $dev = [uint64]0x0000200000000000
+    $window = Map $dev ([uint64](1 -shl 20)) $PAGE_READWRITE
+    if ([IntPtr]::Zero -eq $window -or [uint64]$window.ToInt64() -ne $dev) { [Environment]::Exit(5) }
+    $entryAt = [IntPtr]([int64]($base + $entry))
+    $fn = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($entryAt, [Action])
+    $fn.Invoke()
+    $win = New-Object byte[] 32
+    [Runtime.InteropServices.Marshal]::Copy($window, $win, 0, 32)
+    $bssAt = [uint64]([math]::Floor(($rdataAt + $rdata + 4095) / 4096) * 4096)
+    $head8 = New-Object byte[] 8
+    [Runtime.InteropServices.Marshal]::Copy([IntPtr]([int64]($base + $bssAt)), $head8, 0, 8)
+    $bump = [uint64]([BitConverter]::ToUInt64($head8, 0)) - $base - $bssAt
+    $lines = @(
+        ('window=' + [Text.Encoding]::ASCII.GetString($win, 0, 10)),
+        ('probe=' + [Text.Encoding]::ASCII.GetString($win, 24, 4)),
+        ('bump=' + $bump)
+    )
+    [IO.File]::WriteAllLines($env:KARAT_FLAT_REPORT, $lines)
+    Finish 0
+}
+
 
 $failures = @()
 function Check([bool]$ok, [string]$what) {
@@ -181,7 +252,7 @@ $altExpected = [Text.Encoding]::ASCII.GetBytes('ALT!')
 # name the Rust backend uses for it, so that one crate's build line does not have to know which
 # compiler builds it. Two spellings, and the images must be the same bytes.
 
-$aliasImg = Join-Path ([IO.Path]::GetTempPath()) 'no-os-alias.exe'
+$aliasImg = Join-Path $gateTemp 'no-os-alias.exe'
 Remove-Item $aliasImg -ErrorAction SilentlyContinue
 $alias = & $Karatn --no-os (Join-Path $crate 'src\main.krt') $aliasImg 2>&1
 Check ($LASTEXITCODE -eq 0) "``karatn --no-os`` builds the same crate"
@@ -202,7 +273,7 @@ Check (($withOs | Out-String) -match '__store8') "the ``c`` backend names ``__st
 $plain = & $Karat native $crate 2>&1
 Check ($LASTEXITCODE -ne 0) "``karat native examples/no-os`` (without --no-os) is refused"
 Check (($plain | Out-String) -match 'operating system') "the direct backend says an operating system is the reason"
-$knos = & $Karatn (Join-Path $crate 'src\main.krt') (Join-Path ([IO.Path]::GetTempPath()) 'no-os-os.exe') 2>&1
+$knos = & $Karatn (Join-Path $crate 'src\main.krt') (Join-Path $gateTemp 'no-os-os.exe') 2>&1
 Check ($LASTEXITCODE -eq 65) "``karatn`` without --bare refuses examples/no-os (exit 65)"
 Check (($knos | Out-String) -match 'operating system') "``karatn`` says an operating system is the reason, in the direct backend's words"
 
@@ -269,8 +340,8 @@ if ((Test-Path $entryImage) -and (Test-Path $entryAlt)) {
 
 # A name the source does not have: a refusal, and no image — the same shape as `--entry`'s other
 # mistake, which is a function that wants arguments the loader has none of.
-$badName = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-bad.exe'
-$badArgs = Join-Path ([IO.Path]::GetTempPath()) 'no-os-entry-args.exe'
+$badName = Join-Path $gateTemp 'no-os-entry-bad.exe'
+$badArgs = Join-Path $gateTemp 'no-os-entry-args.exe'
 Remove-Item $badName, $badArgs -ErrorAction SilentlyContinue
 $missing = & $Karatn --bare --entry=nope (Join-Path $entryCrate 'src\main.krt') $badName 2>&1
 Check ($LASTEXITCODE -eq 65) "``--entry=nope`` exits 65"
@@ -306,8 +377,8 @@ Check ($LASTEXITCODE -eq 0) "``karat build examples/no-os-print`` is accepted: a
 # A number is the one thing a bare image still refuses to print: turning one into text allocates,
 # and the byte-at-a-time routine a hosted print ends in is an import. The refusal is by name, at the
 # site, and it writes no image.
-$numSrc = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-num.krt'
-$numImg = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-num.exe'
+$numSrc = Join-Path $gateTemp 'no-os-print-num.krt'
+$numImg = Join-Path $gateTemp 'no-os-print-num.exe'
 Remove-Item $numImg -ErrorAction SilentlyContinue
 Set-Content -LiteralPath $numSrc -NoNewline -Encoding ascii -Value @'
 fn main() -> i64 {
@@ -535,7 +606,7 @@ function Text-Of([string]$path, [uint64]$text) {
 # objdump, because "the image carries 'hlt'" is a claim about instructions and the honest way to read
 # instructions back is a disassembler this repository already uses for its PE images.
 function Disasm([string]$path, [uint64]$text) {
-    $bin = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.bin')
+    $bin = Join-Path $gateTemp ((Split-Path $path -Leaf) + '.text.bin')
     [IO.File]::WriteAllBytes($bin, (Text-Of $path $text))
     # The disassembly goes to a file, not through a pipe. A few thousand bytes of code is tens of
     # kilobytes of text, and a child whose stdout is a pipe that the caller only drains once the
@@ -543,8 +614,8 @@ function Disasm([string]$path, [uint64]$text) {
     # five thousand seven hundred and sixty-nine bytes of '.text' was enough to do exactly that, and
     # the eight 'objdump' processes the hung gate left behind were all reading this one image.
     # '12 § 8.98'.
-    $out = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.dis')
-    $err = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.err')
+    $out = Join-Path $gateTemp ((Split-Path $path -Leaf) + '.text.dis')
+    $err = Join-Path $gateTemp ((Split-Path $path -Leaf) + '.text.err')
     Remove-Item $out, $err -ErrorAction SilentlyContinue
     $p = Start-Process -FilePath $objdump -ArgumentList @('-D', '-b', 'binary', '-m', 'i386:x86-64', '-M', 'intel', $bin) -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     $rows = New-Object 'System.Collections.Generic.List[string]'
@@ -580,8 +651,8 @@ function Disasm-Lines($dis) {
 # whose output is piped into 'Out-String' can leave the caller waiting on a pipe that the child fills
 # — the same shape as 'Disasm' above, so the same answer, a file ('12 § 8.98').
 function Run-Say([string]$exe, [string[]]$argv) {
-    $out = Join-Path ([IO.Path]::GetTempPath()) 'karat-say.out'
-    $err = Join-Path ([IO.Path]::GetTempPath()) 'karat-say.err'
+    $out = Join-Path $gateTemp 'karat-say.out'
+    $err = Join-Path $gateTemp 'karat-say.err'
     Remove-Item $out, $err -ErrorAction SilentlyContinue
     $p = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     $rows = @()
@@ -833,8 +904,8 @@ Check (-not ([Text.Encoding]::ASCII.GetString($pbytes) -match 'kernel32')) "'ker
 $printExpected = Read-Raw (Join-Path $printCrate 'expected')
 $printErrExpected = Read-Raw (Join-Path $printCrate 'expected-err')
 
-$pout = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.out'
-$perr = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print.err'
+$pout = Join-Path $gateTemp 'no-os-print.out'
+$perr = Join-Path $gateTemp 'no-os-print.err'
 Remove-Item $pout, $perr -ErrorAction SilentlyContinue
 $rp = Start-Process -FilePath $printImage -NoNewWindow -Wait -PassThru `
     -RedirectStandardOutput $pout -RedirectStandardError $perr
@@ -851,8 +922,8 @@ Remove-Item $pout, $perr -ErrorAction SilentlyContinue
 
 # The evaluator is the same crate and the same claim: what 'karat run' writes is what the image
 # wrote, so a difference between the two engines would be a row here, not a surprise later.
-$outFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-run.out'
-$errFile = Join-Path ([IO.Path]::GetTempPath()) 'no-os-print-run.err'
+$outFile = Join-Path $gateTemp 'no-os-print-run.out'
+$errFile = Join-Path $gateTemp 'no-os-print-run.err'
 Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
 $pr = Start-Process -FilePath $Karat -ArgumentList @('run', $printCrate) -NoNewWindow -Wait -PassThru `
     -WorkingDirectory $printCrate -RedirectStandardOutput $outFile -RedirectStandardError $errFile
@@ -874,10 +945,10 @@ Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
 # because a header with no import table cannot describe an image whose imports need one, and no
 # image is written at all ('12 § 8.94').
 
-$flatImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat.bin'
-$flatAlt = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat-400000.bin'
-$flatHigh = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat-1g.bin'
-$flatRefuse = Join-Path ([IO.Path]::GetTempPath()) 'no-os-flat-refused.exe'
+$flatImage = Join-Path $gateTemp 'no-os-flat.bin'
+$flatAlt = Join-Path $gateTemp 'no-os-flat-400000.bin'
+$flatHigh = Join-Path $gateTemp 'no-os-flat-1g.bin'
+$flatRefuse = Join-Path $gateTemp 'no-os-flat-refused.exe'
 $src = Join-Path $crate 'src\main.krt'
 
 function Write-Flat([string]$out, [string]$extra) {
@@ -963,9 +1034,9 @@ $clockCrate = Join-Path $repo 'examples\no-os-clock'
 $haltCrate = Join-Path $repo 'examples\no-os-halt'
 $clockSrc = Join-Path $clockCrate 'src\main.krt'
 $haltSrc = Join-Path $haltCrate 'src\main.krt'
-$clockImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-clock-flat.bin'
-$haltImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-halt-flat.bin'
-$haltHosted = Join-Path ([IO.Path]::GetTempPath()) 'no-os-halt-hosted.exe'
+$clockImage = Join-Path $gateTemp 'no-os-clock-flat.bin'
+$haltImage = Join-Path $gateTemp 'no-os-halt-flat.bin'
+$haltHosted = Join-Path $gateTemp 'no-os-halt-hosted.exe'
 
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
 & $Karatn --bare --image=flat $clockSrc $clockImage 2>&1 | Out-Null
@@ -1045,10 +1116,19 @@ Check ($LASTEXITCODE -ne 0 -and $rSaid -match 'unknown function') ("'karat run' 
 
 $freeCrate = Join-Path $repo 'examples\no-os-free'
 $freeSrc = Join-Path $freeCrate 'src\main.krt'
-$freeImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-free-flat.bin'
+$freeImage = Join-Path $gateTemp 'no-os-free-flat.bin'
 Remove-Item $freeImage -ErrorAction SilentlyContinue
 & $Karatn --bare --image=flat $freeSrc $freeImage 2>&1 | Out-Null
 Check ($LASTEXITCODE -eq 0 -and (Test-Path $freeImage)) "'karatn --bare --image=flat' builds examples/no-os-free"
+# The mark image is compiled here, before section 8's image is called: a child process started
+# after a bare image has run in this host does not come back — measured, and the reason the
+# compile sits beside the other one rather than beside the run that reads its window.
+$markCrate = Join-Path $repo 'examples\no-os-mark'
+$markSrc = Join-Path $markCrate 'src\main.krt'
+$markImage = Join-Path $gateTemp 'no-os-mark-flat.bin'
+Remove-Item $markImage -ErrorAction SilentlyContinue
+& $Karatn --bare --image=flat --base=0x150000000 $markSrc $markImage 2>&1 | Out-Null
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $markImage)) "'karatn --bare --image=flat' builds examples/no-os-mark"
 
 $freeWant = Read-Expected (Join-Path $freeCrate 'expected')
 # 576 is the crate's own claim: 64 + 96 + 160 for the three zeroed arrays, 32 for the join, and 224
@@ -1072,8 +1152,64 @@ Check ($fC.code -eq 3 -and $fC.text -match 'is not a builtin the .c. backend imp
 $fR = Run-Say $Karat @('run', $freeCrate)
 Check ($fR.code -ne 0 -and $fR.text -match 'unknown function') ("'karat run' has no arena either: {0}" -f ($fR.text -split "`n")[0].Trim())
 
+# ---- 9. memory a program takes back in one step ---------------------------------------------
+#
+# Section 8 kept a list of the blocks a program hands back, which answers "these bytes again". A
+# kernel's per-request work asks the other question — "everything since here" — and a list cannot
+# answer it: it holds blocks, not an order. 'arena_mark()' is the address the next object will
+# start at; 'arena_release(mark)' puts the bump pointer back there and empties the list. The crate
+# writes the numbers that make the difference visible ('12 § 8.99').
+#
+# What is proved here, in one run:
+#   - a mark allocates nothing: the count at the mark is the count before it;
+#   - a release puts it back — 320 becomes 160 — and the next 64-byte request is carved *at the
+#     mark* rather than served from the block freed before it: byte 6 is 224, and it would be 160
+#     if the release had kept the list;
+#   - the twenty-four words a 'zeros(24)' handed out sum to 552, the four words to 6;
+#   - the literal beside the raised bump pointer is still 'racy';
+#   - and the release is one 'cmp' and one 'cmovb' more than the allocator's own 'cmovz', so a
+#     mark under the arena's head is raised rather than carved below it.
+
+
+
+$markWant = Read-Expected (Join-Path $markCrate 'expected')
+# 448 is the crate's own count: 160 (the block the release forgot), 64 for the request after the
+# release, and 224 for the twenty-four words after it. The bump pointer is at 464 and the count
+# starts sixteen bytes past the arena's head.
+#
+# The image is built for 0x150000000 and called from a process of its own: one host maps one base
+# once ('-FlatProbe' above), and the free image took 0x140000000 in section 8.
+$markReport = Join-Path $gateTemp 'no-os-mark-report.txt'
+Remove-Item $markReport -ErrorAction SilentlyContinue
+$env:KARAT_FLAT_REPORT = $markReport
+$markProc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-FlatProbe', $markImage) -PassThru -WindowStyle Hidden
+$markEnded = $markProc.WaitForExit(60000)
+Check $markEnded "the process that called the mark image ended within 60 s"
+Remove-Item Env:\KARAT_FLAT_REPORT -ErrorAction SilentlyContinue
+$markLines = if (Test-Path $markReport) { @(Get-Content $markReport) } else { @() }
+Check ($markLines.Count -eq 3) "the child wrote three lines: the window, the probe bytes, the bump pointer"
+$markWin = if ($markLines.Count -ge 1) { ($markLines[0] -split '=', 2)[1] } else { '' }
+$markProbe = if ($markLines.Count -ge 2) { ($markLines[1] -split '=', 2)[1] } else { '' }
+$markBump = if ($markLines.Count -ge 3) { [uint64](($markLines[2] -split '=', 2)[1]) } else { [uint64]0 }
+$markBytes = if (Test-Path $markImage) { (Get-Item $markImage).Length } else { 0 }
+# The child's Process object is disposed and dropped: a handle a script still names keeps this host
+# from ending, and the gate has to end with a status ('12 § 8.99').
+$markProc.Dispose()
+$markProc = $null
+Check ($markWin -eq [Text.Encoding]::ASCII.GetString($markWant)) ("the mark image wrote '{0}', which is what 'expected' says — {1} byte(s)" -f $markWin, $markWant.Length)
+Check ($markProbe -eq 'racy') ("the literal at window+24 is still '{0}' after the release" -f $markProbe)
+Check ($markBump -eq [uint64]464) ("the mark image's bump pointer is {0:N0} bytes past the arena's start — 16 for the head and word, then the crate's 448" -f $markBump)
+
+$markHead = Flat-Head $markImage
+$markDis = Disasm $markImage $markHead.text
+Check ((Mnemonic-Count $markDis 'cmovb') -ge 1) ("the mark image carries {0} 'cmovb' — the release raising a mark under the arena's head" -f (Mnemonic-Count $markDis 'cmovb'))
+
+$mC = Run-Say $Karat @('build', $markCrate)
+Check ($mC.code -eq 3 -and $mC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-mark, exit 3: {0}" -f ($mC.text -split "`n")[0].Trim())
+$mR = Run-Say $Karat @('run', $markCrate)
+Check ($mR.code -ne 0 -and $mR.text -match 'unknown function') ("'karat run' has no arena either: {0}" -f ($mR.text -split "`n")[0].Trim())
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage -ErrorAction SilentlyContinue
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1092,7 +1228,9 @@ if ($failures.Count -eq 0) {
         $clock.bytes, $haltHead.bytes, [Text.Encoding]::ASCII.GetString($clockWant)) -ForegroundColor Green
     Write-Host ("free: {0:N0} B, the bump pointer {1:N0} B past the arena's start after four blocks went back and four requests were served from them, '{2}' in the window and 'racy' where the literal was" -f
         $free.bytes, $free.bump, [Text.Encoding]::ASCII.GetString($freeWant)) -ForegroundColor Green
-    exit 0
+    Write-Host ("mark: {0:N0} B, the bump pointer {1:N0} B past the arena's start after a release put it back at the mark, '{2}' in the window and 'racy' where the literal was" -f
+        $markBytes, $markBump, [Text.Encoding]::ASCII.GetString($markWant)) -ForegroundColor Green
+    Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red
-exit 1
+Finish 1

@@ -1,0 +1,110 @@
+//! no-os-mark: `arena_mark()` and `arena_release(mark)` in an image that imports nothing
+//! (`12 § 8.99`).
+//!
+//! `12 § 8.96` gave a bare image a free list, which answers "this block again". A kernel's per
+//! request work answers a different question — "everything I asked for since here" — and a free
+//! list cannot say it: it holds blocks, not an order. So the arena grew a second word pair: a mark
+//! is the address the next object will start at, and a release puts the bump pointer back there
+//! and empties the list.
+//!
+//!   karatn --bare examples/no-os-mark/src/main.krt out.exe
+//!
+//! The image imports nothing, so the window is the only place a fact can be written: `put`/`fold`
+//! are the same two helpers `examples/no-os-free` uses, and `fold(o, v, v)` writes the number and
+//! the number it must be into one printable character, so a wrong value moves the digit.
+//!
+//! What the window holds, one fact per byte, with the six numbers this file's comments work out:
+//!
+//!   0  '0'    nothing asked for yet: `arena_used()` is zero before the first allocation
+//!   1  ':'    64 after `zeros(4)`
+//!   2  '8'    160 after `zeros(8)` — and then `x` goes back on the free list
+//!   3  '8'    160 at the mark: taking a mark allocates nothing
+//!   4  '@'    320 after `zeros(16)` past the mark (160 carved)
+//!   5  '8'    160 after `arena_release(mark)`: the bump pointer is back, and the list is empty
+//!   6  'B'    224 after `zeros(4)`: carved *at the mark*, because the release emptied the list —
+//!              had the 64-byte block `x` left behind survived, this number would still be 160
+//!   7  'V'    448 after `zeros(24)` (224 carved): the bump pointer is at 464, and the count
+//!              starts sixteen bytes past the arena's own head
+//!   8  '6'    the sum of the four words `zeros(4)` handed out, filled 0..3
+//!   9  'P'    the sum of the twenty-four words `zeros(24)` handed out, filled 0,2,…46
+//!  24..27 'racy'  the first four bytes of a literal, read after the block beside it was released
+
+const DEV: i64 = 0x0000200000000000;
+
+/// One fact to one window byte, as a printable character: `48 + (v % 40)`.
+fn put(off: i64, v: i64) {
+    __store8(DEV + off, 48 + v % 40);
+}
+
+/// Two facts folded into one byte: a wrong `a` and a wrong `b` both move the digit.
+fn fold(off: i64, a: i64, b: i64) {
+    __store8(DEV + off, 48 + (a % 40 + a / 40 + b % 40 + b / 40) % 40);
+}
+
+fn fill(p: [i64], n: i64, step: i64) {
+    let i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        p[i] = i * step;
+        i = i + 1;
+    }
+}
+
+fn sum_of(p: [i64], n: i64) -> i64 {
+    let s = 0;
+    let i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        invariant { 0 <= s }
+        decreases { n - i }
+    {
+        s = s + p[i];
+        i = i + 1;
+    }
+    s
+}
+
+fn main() {
+    put(0, arena_used());
+
+    let x = zeros(4);
+    fold(1, arena_used(), arena_used());
+
+    let y = zeros(8);
+    fold(2, arena_used(), arena_used());
+
+    // A block goes back on the list *before* the mark is taken. That is the case the release has
+    // to answer: the list is not part of the mark, so a release that keeps it would hand the very
+    // same block to the next request and leave the bump pointer where the mark is — two facts
+    // that disagree. The next `zeros(4)` is what tells them apart (byte 6).
+    free(x);
+    let mark = arena_mark();
+    fold(3, arena_used(), arena_used());
+
+    let z = zeros(16);
+    fold(4, arena_used(), arena_used());
+
+    arena_release(mark);
+    fold(5, arena_used(), arena_used());
+
+    let d = zeros(4);
+    fold(6, arena_used(), arena_used());
+
+    let e = zeros(24);
+    fold(7, arena_used(), arena_used());
+
+    fill(d, 4, 1);
+    put(8, sum_of(d, 4));
+    fill(e, 24, 2);
+    put(9, sum_of(e, 24));
+
+    let a = "racy";
+    __store8(DEV + 24, byte_at(a, 0));
+    __store8(DEV + 25, byte_at(a, 1));
+    __store8(DEV + 26, byte_at(a, 2));
+    __store8(DEV + 27, byte_at(a, 3));
+}

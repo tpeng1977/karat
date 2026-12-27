@@ -5922,6 +5922,78 @@ by a parent that waits on it, the process can outlive its own summary — the `M
 `Load-Run-Flat` runs the image inside this pwsh, and a lingering thread keeps the process alive after
 `exit 0`. The verdict is the summary line and the exit code the gate returns, not the parent's
 `WaitForExit`; polling the log for the final line is the reliable signal.
+### 8.99 Memory a program takes back in one step: `arena_mark` and `arena_release`
+
+`§ 8.96` answered "these bytes again" with a list of the blocks a program hands back. A kernel's
+per-request work asks the other question — "everything since here" — and a list cannot answer it:
+it holds blocks, not an order, so the only way to answer with a list is to remember every block the
+request made. v1.20 adds the two names that answer it in one step.
+
+| what | emitted as | answer |
+| --- | --- | --- |
+| `arena_mark()` | `mov rax, [bump]`, then `cmovz` against `BSS_HEAD` | the address the next object will start at; `BSS_HEAD` (16) when nothing has been allocated |
+| `arena_release(mark)` | `cmp` against `BSS_HEAD`, `cmovb` to raise a mark under the head, `mov [bump], mark`, `mov [free], 0` | the bump pointer back at the mark, and the list emptied |
+
+- **A mark allocates nothing and frees nothing.** It reads the one word the allocator already keeps,
+  and the `cmovz` is the allocator's own zero case: before the first allocation the bump word is 0,
+  which is not an address in the arena, so the answer is the arena's head. A mark is therefore the
+  same number `arena_used() + 16` is, and both are `i64`s like every pointer in a bare image.
+- **A release forgets the blocks freed before it, on purpose.** The list is emptied rather than
+  filtered: an entry may point *below* the mark, and a list that keeps such an entry would hand out
+  memory the release has just taken back — the next `zeros` would return bytes two owners think are
+  theirs. So the contract is written down instead of smoothed over: *a release invalidates every
+  block freed since the process began, not only those freed since the mark.* A program that wants a
+  block it freed earlier to survive a release must not release past it. This is the difference
+  between the two names, and it is the reason a kernel's request handler ends with a release and
+  needs nothing else: the handler owns everything between its mark and its release.
+- **A mark under the arena's head is raised, not obeyed.** `arena_release(0)` and any argument below
+  `BSS_HEAD` are `cmovb`-ed up to `BSS_HEAD`, because a bump pointer below the head would carve the
+  size word of the arena itself. The release is one `cmp` and one `cmovb` more than the allocator's
+  own `cmovz`, and the gate counts the `cmovb` in the emitted code rather than trusting the prose.
+
+**Measured.** `karatn --bare --image=flat --base=0x150000000 examples/no-os-mark/src/main.krt out.bin`
+writes a 12,864-byte image whose window says `0:88@8BV6P` and whose bump word reads 464. The crate
+writes one digit per step: `arena_used()` is 0, then 64 and 160 for two zeroed arrays, `free(x)` does
+not move the count, `arena_mark()` is the count before it (160 — a mark allocates nothing), `zeros(16)`
+takes it to 320, `arena_release(mark)` puts it back to 160, and the next `zeros(4)` is carved *at the
+mark* rather than served from the 64-byte block that was freed before it — byte 6 reads 224, and it
+would read 160 if the release had kept the list. A `zeros(24)` then takes the count to 448, the four
+words sum to 6 and the twenty-four to 552, and the literal beside the raised bump pointer is still
+`racy` at offset 24.
+
+**The expectation was wrong, not the tool.** The first version of the crate's `expected` said byte 7
+was `'N'`, because the count at that point had been worked out as 464 — the bump pointer's own
+offset, read straight out of `.bss`. The measurement said `'V'`: `arena_used` is the bump pointer
+minus the sixteen bytes of head and word, so the count is 448, `448 % 40` is 8, `448 / 40` is 11,
+`(8 + 11) * 2` is 38 and `48 + 38` is 86. `'N'` came from measuring the pointer and calling it the
+count. The crate, the gate and this paragraph carry 448 and `'V'`; the episode is in `CHANGELOG.md`
+because it is the rule "write the expectation before you run the tool" doing its job — here the
+expectation was written from arithmetic rather than copied from output, and the arithmetic was what
+was wrong.
+
+**Refused, by name, wherever an operating system exists.** `arena_mark` and `arena_release` are the
+arena's, so `karat build` refuses `examples/no-os-mark` with `is not a builtin the .c. backend
+implements` (exit 3) and `karat run` stops with `unknown function`; `karatc` refuses the crate with
+its own sentence, which is how `bootstrap/subset.ps1` records it. `karat check` accepts the names —
+the same asymmetry the six instructions and the two arena names already have (`§ 8.95`, `§ 8.96`).
+
+**Two things the gate learned about calling an image, both measured.** Section 9 of
+`bootstrap/no-os.ps1` needs a sixth image in a host that has already called five, and two hard
+facts came out of trying:
+
+- **A host that has mapped and unmapped an image at a base cannot map a second one at that base.**
+  The call ends the process with no window read and no status a test can see. So the mark image is
+  built for `0x150000000` — a base no earlier section uses — and it is called by a *child process of
+  its own*: `no-os.ps1` has a hidden `-FlatProbe <image>` mode that does exactly one image, writes
+  what the window said to `KARAT_FLAT_REPORT`, and ends. The parent asserts the window, the probe
+  bytes and the bump pointer from those three lines.
+- **A host that has called an image cannot shut down.** `GC.Collect` waits forever, and so does the
+  exit itself: a thread of the runspace never reaches a safepoint. The gate therefore ends through
+  `TerminateProcess(GetCurrentProcess(), status)` — the same call `ExitProcess` makes, with the
+  status the gate means to report and without the wait. The child does the same. Measured: the whole
+  gate is 21.5 s and exits 0; the same gate before this change printed its summary and never
+  returned, which is how the fact was found.
+
 ## 9. Every core, and the device when there is one
 
 

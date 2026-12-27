@@ -4160,3 +4160,28 @@ Read against `12 § 8.95`, `00 § Path` rung F, and the seventh section of gate 
   full — `fn room` guards the fixup, symbol, label, function, struct, field and method tables). The
   document says what each means and what its cure is, with the sentence that mattered: the failure
   the guard replaces was reported as `60`, not as `99`. `fixed`.
+Pass 145 — the two names a regression test needs, and the two facts a gate found (2026-12-27, v1.20)
+
+- **R145-01 — the obligation table had no row for "a release forgets the blocks freed before it".**
+  `12 § 8.99` left the emptying of the list as an implementation detail beside `free`, which is where
+  a reader would look for it and not where a kernel author would. It is now the contract the section
+  states in one sentence, with the reason: a list entry may point below the mark, and one that kept
+  it would hand out memory the release has already taken back. `fixed`.
+- **R145-02 — the crate's `expected` was written from the bump pointer, not from the count.** The
+  first version said byte 7 was `'N'` (count 464); the tool said `'V'` (count 448, because
+  `arena_used` is the pointer minus the sixteen bytes of head and word). The crate, the gate and
+  `12 § 8.99` now carry 448 and `'V'`, and `CHANGELOG.md` keeps the episode because it is the rule
+  "write the expectation before you run the tool" being tested rather than quoted. `fixed`.
+- **R145-03 — the gate could not be made to fail on the thing it was written to check, for reasons
+  that are not the gate's.** Section 9 was stuck, not wrong: a host that has mapped and unmapped an
+  image at a base cannot map a second one at that base (measured, three base orders), and a host that
+  has called any image cannot shut down (`GC.Collect` and the exit both wait for a thread that never
+  reaches a safepoint). `12 § 8.99` records both with the shape the gate uses instead — a base of its
+  own (`0x150000000`), a child process (`-FlatProbe`), and `TerminateProcess(GetCurrentProcess(),
+  status)` for the ending — and the whole gate is 21.5 s with exit 0. `fixed`.
+- **R145-04 — `docs/00` was a version behind.** Its "example crates" row said 26 and knew nothing of
+  `no-os-free`, and its `karatc` row said "10 of 27" while 28 crates sat in `examples/`. Both rows
+  now carry 27 and 28, the two arena crates, and `12 § 8.96`/`§ 8.99` beside them; the freestanding
+  row's gap sentence ("a bump allocator with no free or realloc above it") was already false when it
+  was written and now names what exists instead. `fixed`.
+

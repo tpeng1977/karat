@@ -2760,3 +2760,32 @@ outlive its own summary, because `Load-Run-Flat` runs the image inside the same 
 the last line instead of trusting `WaitForExit`. `diff` and `shape` both rebuild
 `bootstrap/lexer/target/c/lexer.exe` and must not overlap — the second one gets `Permission denied`
 at 3 s and passes alone in 34 s.
+## Baseline, re-measured 2026-12-27, after the arena learned to take a step back
+
+v1.20 adds `arena_mark()` and `arena_release(mark)` to a bare image: the first is the address the
+next object will start at (`mov rax, [bump]`, `cmovz` to `BSS_HEAD` for the zero case), the second is
+`cmp`/`cmovb` against the arena's head, the bump word written back and the free list emptied — a
+release invalidates every block freed since the process began, which is the contract `12 § 8.99`
+states rather than hides. `examples/no-os-mark` is the crate that shows it: window `0:88@8BV6P`, bump
+464 (`arena_used` 448 — the pointer minus the sixteen bytes of head and word), the mark allocating
+nothing, the release taking 320 to 160, the next `zeros(4)` carved at the mark (byte 6 reads 224),
+`zeros(24)` taking it to 448, sums 6 and 552, and `racy` still at offset 24. Both hosted engines
+refuse the crate by name and `bootstrap/subset.ps1` records it beside `no-os-free`.
+
+`bootstrap/no-os.ps1` gains § 9 and, with it, two facts about calling an image that are now written
+in the emitters' document: a host that has mapped and unmapped an image at a base cannot map a second
+one at that base (so the mark image is built for `0x150000000` and called by a child process —
+`-FlatProbe` — that writes the window, the probe and the bump pointer to `KARAT_FLAT_REPORT`), and a
+host that has called an image cannot shut down (`GC.Collect` waits forever for a thread that never
+reaches a safepoint), so the gate ends through `TerminateProcess(GetCurrentProcess(), status)` with
+the status it means to report. Measured: the gate is 21.5 s, exits 0, and prints a ninth summary
+line. Every file the gate writes now lives under `no-os-<pid>`, because the images outlive the
+script.
+
+`karat check examples vendor bootstrap` exits 0 over **28 example crates** (the two new ones are
+`no-os-free` and `no-os-mark`); `bootstrap/subset.ps1` approves ten crates by `karatc` and refuses
+eighteen by name, the two arena crates among them. The `expected` of the new crate was wrong on the
+first run — `'N'` where the image wrote `'V'` — because the count had been read off the bump pointer
+instead of measured as the pointer minus the head; the tool was right and the arithmetic was not, and
+`CHANGELOG.md` keeps the episode for the reason the rule exists.
+
