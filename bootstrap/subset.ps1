@@ -152,6 +152,11 @@ $refused = @(
     # exists to be built twice with two entry points, which is a thing only the image writer does
     # (`12 § 8.92`).
     @{ name = 'no-os-entry' }
+    # v1.18 adds the two crates whose names are machine instructions: `no-os-clock` and
+    # `no-os-halt` call `rdtsc`, `hlt`, `cli`, `sti`, `outb` and `inb`, and this compiler declares
+    # no function of those names — the sentence is its own, exit 65, no C worth building (`12 § 8.95`).
+    @{ name = 'no-os-clock' }
+    @{ name = 'no-os-halt' }
 )
 
 

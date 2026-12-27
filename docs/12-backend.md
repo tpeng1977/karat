@@ -5502,7 +5502,7 @@ function the loader lands in is as much a property of the build as the arena siz
   case in the code: `en` is the empty string, `is_main` falls back to the old test
   (`b - a == 4 && deq(src, a, "main")`), and the images are byte for byte what they were — which is
   why the fixpoint in `§ 8.90` read 1,047,552 bytes on both sides until `§ 8.93` gave
-  the image a console, and reads 1,064,960 since.
+  the image a console, reads the counter twice and halts since `§ 8.95`, and reads 1,072,128 since.
 - **The name travels to the parser.** `parse_fn`, `parse_fn_at` and `parse_impl` each take one more
   `en: str`, and the predicate is
   `sd == 0 && (if len(en) > 0 { same(src, a, b, en) } else { b - a == 4 && deq(src, a, "main") })`:
@@ -5687,6 +5687,79 @@ row reads `flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000)
 byte(s) of code carry the base`. The default PE path is unchanged: `--bare` still writes the 9,728 B
 of `§ 8.90` and `examples/no-os-print` the 58,368 B of `§ 8.93`, both byte-identical to the images
 v1.16 wrote.
+### 8.95 Six instructions a kernel starts with: `hlt`, `cli`, `sti`, `outb`, `inb`, `rdtsc`
+
+Rung F's remaining item (`00 § Path`) was not a library and could not be one: an operating system is,
+at the bottom, a program that executes instructions no call can express. `karat` had no name for the
+six that come first — waiting for an interrupt, masking them, unmasking them, writing a device port,
+reading one, and reading the processor's own counter — so the honest state of "this language compiles
+kernels" was: it can write the arithmetic, and it cannot halt. v1.18 adds the six names to the bare
+image, and to nothing else.
+
+| name | bytes | how it is written |
+| --- | --- | --- |
+| `hlt()` | `F4` | one instruction, and `mov_imm(0)` as its unit answer |
+| `cli()` | `FA` | the same, one byte |
+| `sti()` | `FB` | the same, one byte |
+| `rdtsc()` | `0F 31`, `48 C1 E2 20`, `48 09 D0` | the counter, then `shl rdx, 32` and `or rax, rdx` to join `edx:eax` into one `i64` |
+| `inb(port)` | `EC`, `0F B6 C0` | `in al, dx` then `movzx eax, al`; the port goes to `dx` first |
+| `outb(port, byte)` | `EE` | `out dx, al`, with the port staged in the frame while the byte is computed |
+
+- **Names are lowered where they are written.** Like `__store8` (`§ 8.88`), the six are intercepted in
+  `expr_prim` before any lookup: they emit bytes inline and no runtime label stands behind them, so
+  `bare_carries` — the table that decides which *functions* a bare image may call — is not what
+  decides them. What decides them is `S[S_BARE]`, the same flag the rest of the freestanding surface
+  reads.
+- **The one instruction with an order to get right.** `out dx, al` needs the port in `dx` and the byte
+  in `al`, and both arguments may be calls that clobber either register. `outb` therefore stages the
+  port in the frame first and computes the byte second, then moves them into place with three
+  register moves — the same order `__store8` uses for its address, for the same reason (`§ 8.88`).
+  Getting this wrong is silent: the port would be the byte and the byte the low half of the port.
+- **Why the names are refused wherever an operating system exists.** At ring 3 `hlt`, `cli` and `out`
+  are privileged: the first one executed does not do what the source says, it raises `#GP` and ends
+  the process. A compiler that emitted them anyway would turn a program that compiles into a program
+  that dies at its first `hlt`, with the fault address inside the program's own code and nothing to
+  explain it. So all three engines with an operating system refuse by name, each in its own sentence,
+  and `karatn` without `--bare` refuses in one line of its own:
+
+  ```
+  karatn: `inb` is a machine instruction, and this image has an operating system (12 § 8.95)   exit 65
+  karat build:    `c` backend: `inb` is not a builtin the `c` backend implements                exit 3
+  karat native:   direct backend: the call `inb(..)` is not in the direct subset yet (12 § 8.8) exit 3
+  karat run:      runtime: unknown function `cli`                                              exit 1
+  ```
+
+  The refusal is not `fail_name`'s ("not a name this unit declares") and not `fail_os`'s ("writes to
+  an address"): the name exists, nothing is missing from the language, and what is missing is the
+  machine's permission — so it gets `fail_machine` and its own sentence, the same way two backends
+  that disagree about a name each get their own (`§ 8.13`).
+- **`karat check` is silent about them, and that is the existing rule.** The front end parses a call
+  to any name and resolves none of them; a name becomes an address in a backend, which is where the
+  refusal belongs (`§ 8.13`). Both new crates are therefore check-clean — 0 errors, **0 warnings** —
+  and the two loops that cannot have a measure carry `#[spin]` instead of a muted warning: a device's
+  readiness and an interrupt that has not come are waits whose progress is the hardware's. `#[spin]`
+  is honored today; `#[allow(W-0501)]` is specified in `08 § 5` and is *not* (`07 Pass 142`, R142-04).
+- **The half that is run, and the half that is not.** `examples/no-os-clock` reads the counter twice
+  around a 200-turn spin that writes and reads one byte of the window, and writes `1` when the second
+  reading was later than the first, then four digits of the spin's sum computed by the program. The
+  counter is readable from ring 3, so this crate's claim is a *run*: gate 15 maps the image at
+  `0x140000000`, calls the entry, and reads `15428` back out of the window — the first byte `1` is the
+  clock having moved. `examples/no-os-halt` is the half that must not be run: `cli`, `sti`, `hlt`,
+  `outb` and `inb` around COM1, ending in a wait. Its claim is the bytes, read back with objdump:
+  one `in al, dx` at `0x542`, one `out dx, al` at `0x5F4`, one `hlt` at `0x65D`, one `cli` at `0x693`,
+  one `sti` at `0x6E8`, no `rdtsc` — and the first jump after the `hlt` is at `0x668` and goes back to
+  `0x625`, at or below the `hlt` itself, so what the machine does after waiting is wait again.
+
+**Measured.** `karatn --bare --image=flat examples/no-os-clock/src/main.krt out.bin` writes **8,256 B**
+(header 64, entry `0x605`, text `2,700`, rdata `4,096`, bss `1,048,576`, mapped `1,060,864`), and the same command on
+`examples/no-os-halt` writes **8,256 B** with entry `0x6AF` and text `1,801`. The gate's rows read
+`machine: 8,256 B and 8,256 B — the clock read 'rdtsc' twice and wrote '15428' at ring 3; the halt
+image carries one each of 'hlt', 'cli', 'sti', 'out', 'in'`. The hosted side is four sentences and
+four exit codes, measured in the same section; the Karat-compiled `karatc` adds a fifth, refusing both
+crates at exit 65 with the same shape of sentence — ``a call to `__store8`: this unit declares no
+function of that name (12 § 8.13)`` for the clock, which reaches the bare store before any machine
+name, and ``a call to `inb`: this unit declares no function of that name`` for the halt — which is why
+both are in `bootstrap/subset.ps1`'s refused table, twelve rows becoming fourteen.
 ## 9. Every core, and the device when there is one
 
 

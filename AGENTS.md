@@ -2656,46 +2656,58 @@ Examples are 24 crates, 16 of which also build and run natively, and four of the
 (one source, two images, two entry points, the first crate whose *build* chooses where the image
 begins), and `no-os-print` (7,168 B, no import table, a console: the first crate whose bare image
 says what it computed, in the same 43 and 28 bytes the evaluator and the `karat build` binary write).
-## Baseline, re-measured 2026-12-27, after an image got a header of its own
+## Baseline, re-measured 2026-12-27, after a kernel's first six instructions
 
-v1.17 answers rung F's third missing item: the image can be one this repository defines rather than
-one it borrows. `--image=flat` writes a 64-byte header — magic `KRTIMG01`, its own length, flags, the
-base in 64 bits, the entry as an offset from it, the lengths of `.text`, `.rdata` and `.bss`, and the
-mapped size — then the bytes, so a byte's file offset is its offset from the base; `--base=0xADDR`
-builds the same source for any address. `build()` gained `tva`/`tfo` and `S[S_BASE]`, the PE header
-block moved under `if flat == 0`, and the default path stayed the same bytes: the two images v1.16
-wrote (9,728 B and 58,368 B) are what v1.17 writes, compared by hash.
+v1.18 answers a question rung F had left open: which instructions can a Karat program write that no
+call can express? `hlt`, `cli`, `sti`, `outb(port, byte)`, `inb(port)` and `rdtsc()` are names in a
+bare image and nowhere else — `F4`, `FA`, `FB`, `0F 31` joined by `shl rdx, 32` / `or rax, rdx`, `EC`
+then `movzx eax, al`, and `EE` after the port is staged in the frame — lowered at the site that
+writes them beside `__store8`, not through `bare_carries`. Every engine with an operating system
+refuses them by name: `karatn` in a sentence of its own at exit 65, and the `c` backend, the direct
+backend and the evaluator each in theirs.
 
+Two crates are that claim in both halves. `examples/no-os-clock` reads the counter twice around a
+200-turn spin, and its 8,256 B image runs at `0x140000000` and writes `15428` into the window.
+`examples/no-os-halt` is the half that is not run — objdump reads one `in al, dx`, one `out dx, al`,
+one `hlt`, one `cli`, one `sti` and no `rdtsc` out of its 8,256 B, and the first jump after the `hlt`
+goes back to or below the `hlt` itself, so the wait has no exit.
+
+`tools/karat` did not move (17,239 lines, 11 files), and neither did `karatc`: the six names live in
+the one engine the bootstrap does not compile from, so `stage1.c` is still 159,399 B and still hashes
+`D53FB452B7EE1D43`. `bootstrap/karatn/src/main.krt` is 15,592 lines, 339 fn, 166 goals (+144 lines,
++2 fn on `machine_name`, `fail_machine` and the call site).
 `tools/karat` did not move (17,239 lines, 11 files). Everything that changed is Karat:
 `bootstrap/karatn/src/main.krt` is 15,448 lines, 337 fn, 166 goals (+106 lines, +2 fn, +1 goal on
 the two flags and the two headers); `bootstrap/karatc/src/main.krt` unchanged at 4,565 / 137 / 79.
 
-- `karat check` — 32 crates, 34 files, 0 errors, 4 warnings (the same four `W-0501`/`W-0502` in
+- `karat check` — 34 crates, 36 files, 0 errors, 4 warnings (the same four `W-0501`/`W-0502` in
   `bootstrap/karatn`; `--deny-warnings` still exits 2 on them, unchanged and not silenced).
 - `tests/run.ps1` — 6/6 fixtures failed exactly as specified.
-- `tests/agree.ps1` — 31 checks, 0 failures: 10 crates inside `karatc`'s subset, 17 refused with a
-  named sentence, and the ladder's last rung producing the native image (1,064,960 B).
-- `bootstrap/subset.ps1` — 10/10 through `karatc`, 8/8 through `karat build`, 12 refused by name.
+- `tests/agree.ps1` — 33 checks, 0 failures: 10 crates inside `karatc`'s subset, 19 refused with a
+  named sentence, and the ladder's last rung producing the native image (1,072,128 B).
+- `bootstrap/subset.ps1` — 10/10 through `karatc`, 8/8 through `karat build`, 14 refused by name.
 - `bootstrap/selfhost.ps1` — `stage1.c` 159,399 B, FNV-1a `D53FB452B7EE1D43`, `stage2.c` byte for
   byte, 4/4; the runtime header 91,653 B / 2,393 lines, unchanged.
-- `bootstrap/karatn.ps1` — 191/191 (stage 0 826,880 B, its own image 1,064,960 B, the `c` route
-  834,235 B, the C it writes for `karatn` 538,483 B, `karatc`'s image 341,504 B and its C 159,399 B,
+- `bootstrap/karatn.ps1` — 191/191 (stage 0 833,536 B, its own image 1,072,128 B, the `c` route
+  837,878 B, the C it writes for `karatn` 542,325 B, `karatc`'s image 341,504 B and its C 159,399 B,
   `gui-demo`'s frames identical, the bare image 6,656 B with status 4950, the print image 7,168 B
   writing 43 and 28 bytes).
-- `bootstrap/no-os.ps1` — five answers: the Rust backend's 4,608 B and `karatn --bare`'s 9,728 B at
+- `bootstrap/no-os.ps1` — six answers: the Rust backend's 4,608 B and `karatn --bare`'s 9,728 B at
   `140000000` (entries `1000` and `15C5`) reading the same 24 bytes; `no-os-heap` 10,240 B with
   three sections and 256 B of its arena used, 16 bytes three ways; `no-os-entry` entries `1570`
   and `16AA` writing `MAIN` and `ALT!`; `no-os-print` 7,168 B with no import table, 43 and 28 bytes
-  on the two streams; and **flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000),
+  on the two streams; **flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000),
   entry 0x605, 12 byte(s) of code carry the base**, with `--image=flat` alone refused in one
-  sentence at exit 65 and no file written.
+  sentence at exit 65 and no file written; and **machine: 8,256 B and 8,256 B — the clock read
+  'rdtsc' twice and wrote '15428' at ring 3; the halt image carries one each of 'hlt', 'cli', 'sti',
+  'out', 'in'**, with the four hosted engines' sentences measured beside it (exit 65, 3, 3, non-zero).
 - `tests/native.ps1` — 26/26 over 328,704 B of image.
 - `tests/proofs.ps1` — 20 crates, 152 comparisons at `-Fuzz 60`, 0 failures.
-- `bootstrap/diff.ps1` — 93 files, 180,129 tokens, 0 mismatches.
-- `bootstrap/shape.ps1` — 93 files, 1,249 items, 1 declaration form outside the census, 0 mismatches.
-- `bootstrap/census.ps1` — 93 files, 819 functions, 17,204 statements, 0 mismatches.
+- `bootstrap/diff.ps1` — 95 files, 181,205 tokens, 0 mismatches.
+- `bootstrap/shape.ps1` — 95 files, 1,260 items, 1 declaration form outside the census, 0 mismatches.
+- `bootstrap/census.ps1` — 95 files, 828 functions, 17,315 statements, 0 mismatches.
 - `bootstrap/gui.ps1` — 21/21.
-- `bootstrap/ladder.ps1` — 7/7 (stage 1 538,483 B of C, stages 3 and 4 1,064,960 B, stage 5
-  341,504 B for `karatc`), no Rust after stage 0.
+- `bootstrap/ladder.ps1` — 7/7 (stage 0b 240,640 B of code, stage 1 542,325 B of C, stage 2 549,407 B, stages 3
+  and 4 1,072,128 B, and stage 5 341,504 B for `karatc`), no Rust after stage 0.
 - `tests/bench.ps1` — both engines agree, every kernel inside its ceiling.
-- `docs/` — 13 files, 11,553 lines.
+- `docs/` — 13 files, 11,686 lines.

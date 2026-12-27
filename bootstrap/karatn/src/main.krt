@@ -9125,6 +9125,22 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         mov_imm(S, C, 0);            // `__store8` answers unit
         return true;
     }
+    // `hlt`, `cli`, `sti`, `outb(port, byte)`, `inb(port)` and `rdtsc()`: the six instructions a
+    // kernel starts with (`12 § 8.95`). They are machine instructions rather than calls — each
+    // lowers to one or two bytes, and no label stands behind them — so what decides them is the
+    // image's own flag, not the list of names a bare image carries. With an operating system
+    // present they are refused by name: `hlt`, `cli`, `sti`, `out` and `in` are instructions a
+    // ring-3 program is not allowed to execute, and emitting them would write an image whose
+    // first such instruction kills the process instead of doing what the source says.
+    if byte_at(src, g) == 40 {
+        let mn = machine_name(src, S, C, p, e, g);
+        if mn == 1 {
+            return true;
+        }
+        if mn == 2 {
+            return false;
+        }
+    }
     // `sqrt(x)` and `abs(x)`: one instruction each on a double. `vendor/math` computes a length
     // with `sqrt(self.dot(self))` and a colour distance with `abs(..)`, so a library the whole
     // repository imports was `check 21` — "a name is expected" — at the first of them (`12 § 8.38`).
@@ -12958,6 +12974,134 @@ fn fail_os(src: str, a: i64, b: i64) {
 /// two routines an index check needs. Every label here is marked by `emit_runtime` under
 /// `S_BARE`, and a label outside this set has no bytes at all, so a call to it would land on the
 /// image's first instruction (`12 § 8.90`, `§ 8.91`).
+/// The six instructions a kernel starts with, lowered where they are written (`12 § 8.95`).
+///
+/// Answers 0 for a name that is not one of them, 1 after emitting the bytes, and 2 when the name
+/// is theirs and the emission failed — the caller's answer to a failed primitive. A name of theirs
+/// with an operating system present never answers at all: `fail_machine` exits 65, because the
+/// instruction exists and what is missing is the machine's permission, not the spelling.
+///
+/// Nothing here allocates, imports or calls: `hlt` is `F4`, `cli` is `FA`, `sti` is `FB`, and
+/// `rdtsc` is `0F 31` plus two shifts that join `edx:eax` into one `i64`. `inb` is `EC` and then
+/// `movzx eax, al`. `outb` is the only one with an order to get right: `out dx, al` needs the
+/// port in `dx` and the byte in `al`, and both arguments may be calls that clobber either
+/// register, so the port is staged in the frame first — the same order `__store8` uses, for the
+/// same reason.
+fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
+    let is_hlt = name_is(src, p, e, "hlt");
+    let is_cli = name_is(src, p, e, "cli");
+    let is_sti = name_is(src, p, e, "sti");
+    let is_out = name_is(src, p, e, "outb");
+    let is_in = name_is(src, p, e, "inb");
+    let is_tsc = name_is(src, p, e, "rdtsc");
+    if !is_hlt && !is_cli && !is_sti && !is_out && !is_in && !is_tsc {
+        return 0;
+    }
+    if S[S_BARE] == 0 {
+        fail_machine(src, p, e);
+    }
+
+    // `hlt()`, `cli()` and `sti()`: one byte each, no operand, and unit for an answer.
+    if is_hlt || is_cli || is_sti {
+        if !expect(src, S, "(") {
+            return 2;
+        }
+        if !expect(src, S, ")") {
+            return 2;
+        }
+        if is_hlt {
+            tb(S, C, 244);               // F4 — hlt
+        }
+        if is_cli {
+            tb(S, C, 250);               // FA — cli
+        }
+        if is_sti {
+            tb(S, C, 251);               // FB — sti
+        }
+        mov_imm(S, C, 0);
+        return 1;
+    }
+
+    // `rdtsc()`: the processor's time-stamp counter, both halves joined into one `i64`.
+    if is_tsc {
+        if !expect(src, S, "(") {
+            return 2;
+        }
+        if !expect(src, S, ")") {
+            return 2;
+        }
+        tb(S, C, 15);                    // 0F 31 — rdtsc: edx:eax
+        tb(S, C, 49);
+        tb(S, C, 72);                    // 48 C1 E2 20 — shl rdx, 32
+        tb(S, C, 193);
+        tb(S, C, 226);
+        tb(S, C, 32);
+        tb(S, C, 72);                    // 48 09 D0 — or rax, rdx
+        tb(S, C, 9);
+        tb(S, C, 208);
+        return 1;
+    }
+
+    // `inb(port)`: `in al, dx`, then the byte zero-extended into `rax`.
+    if is_in {
+        if !expect(src, S, "(") {
+            return 2;
+        }
+        if !expr(src, S, C) {
+            return 2;
+        }
+        if !expect(src, S, ")") {
+            return 2;
+        }
+        x_mov(S, C, R_DX, R_AX);         // dx = port
+        tb(S, C, 236);                   // EC — in al, dx
+        tb(S, C, 15);                    // 0F B6 C0 — movzx eax, al
+        tb(S, C, 182);
+        tb(S, C, 192);
+        return 1;
+    }
+
+    // `outb(port, byte)`: `EE` is `out dx, al`, so the port is staged while the byte is computed.
+    if !expect(src, S, "(") {
+        return 2;
+    }
+    let d = S[S_DEPTH];
+    if !expr(src, S, C) {
+        return 2;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 1;
+    if !expect(src, S, ",") {
+        S[S_DEPTH] = d;
+        return 2;
+    }
+    if !expr(src, S, C) {
+        S[S_DEPTH] = d;
+        return 2;
+    }
+    x_mov(S, C, R_DX, R_AX);             // rdx = the byte
+    mov_load_r(S, C, R_AX, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d;                      // rax = the port
+    x_mov(S, C, R_CX, R_AX);             // rcx = the port
+    x_mov(S, C, R_AX, R_DX);             // rax = the byte
+    x_mov(S, C, R_DX, R_CX);             // rdx = the port
+    if !expect(src, S, ")") {
+        return 2;
+    }
+    tb(S, C, 238);                       // EE — out dx, al
+    mov_imm(S, C, 0);
+    return 1;
+}
+
+/// The refusal for a machine instruction with an operating system present (`12 § 8.95`): the name
+/// is not misspelled and nothing is missing from the language, so it does not get `fail_name`'s
+/// sentence; the image is not allowed to carry the instruction, so it does not get `fail_os`'s
+/// either. `tools/karat`'s two backends say the same thing in their own words.
+fn fail_machine(src: str, a: i64, b: i64) {
+    eprintln!("karatn: `{}` is a machine instruction, and this image has an operating system (12 § 8.95)", substr(src, a, b));
+    exit(65);
+}
+
 fn bare_carries(lbl: i64) -> bool {
     // `LBL_FIRST` is where user code begins: a function of this program, or a label inside one.
     // Those are marked by this program's own emission, not by `emit_runtime`, so they are always

@@ -4028,3 +4028,67 @@ Read against `12 § 8.94`, `00 § Path` rung F, and the sixth section of gate 15
   `flat: 8,768 B at three addresses (0x140000000, 0x400000, 0x100000000), entry 0x605, 12 byte(s)
   of code carry the base`. `00`'s second table, `09 § 2`, `CHANGELOG` and `AGENTS.md`'s baseline
   moved with them. `fixed`.
+
+## Pass 142 — v1.18, the six instructions a kernel starts with
+
+Read against `12 § 8.95`, `00 § Path` rung F, and the seventh section of gate 15.
+
+- **R142-01 — an instruction is not a function, and the table that admits functions cannot admit it.**
+  `bare_carries` answers "may a bare image call this *label*", which is the right question for `len`
+  or `push` and the wrong one for `hlt`, because `hlt` has no label to call: it is a byte in the
+  instruction stream at the place the source wrote it. So the six are intercepted in `expr_prim`
+  beside `__store8` (`§ 8.88`), before any lookup, and the only flag they read is `S[S_BARE]`. Had
+  they gone through `bare_carries`, the writer would have had to invent a label for each and the
+  reader would have had to find it, and the failure mode would be "the call went to an address where
+  nothing was written". `kept`.
+- **R142-02 — `out dx, al` has an order, and getting it wrong is silent.** The port must be in `dx`
+  and the byte in `al`, both arguments may be calls, and calls clobber registers. `outb` therefore
+  stages the port in the frame slot first, computes the byte second, and only then moves them into
+  place — the order `__store8` already uses for its address, for the same reason (`§ 8.88`). Swapped,
+  `out` writes the low half of the port number to the port that is the byte: no fault, no diagnostic,
+  a device that behaves strangely at a distance. This is the one instruction of the six whose bytes
+  cannot be read off the arguments, which is why it is the one with a paragraph of its own. `kept`.
+- **R142-03 — "the name exists and the machine will not allow it" is a fourth kind of refusal.**
+  `fail_name` says this unit declares no such function; `fail_os` says the image has an operating
+  system, so it cannot write to an address. Neither is true here: the name is in the language and
+  nothing is being written. What is missing is privilege, and a reader told "not a name" goes looking
+  for a typo. So `karatn` gets `fail_machine` and one sentence that names the instruction and
+  `12 § 8.95`, exit 65, no file written, while the three hosted engines keep their own sentences
+  beside it. Four engines, four sentences, one name. `kept`.
+- **R142-04 — `#[allow]` is specified and not implemented; `#[spin]` is both.** `08 § 5` defines
+  `#[allow(W-0501)]` and `#[allow(E-0301, reason: "…")]`, and neither suppresses anything today:
+  measured on a draft crate, an `allow` on the `fn` and an `allow` on the `while` both leave the two
+  loop warnings in place, while `#[spin]` on the same function removes them. `hello-os` reads as
+  clean only because it writes `loop {}`, which is not a `while` and raises nothing. The halt crate
+  therefore carries `#[spin]` on both of its waits and is 0 errors and 0 warnings on its own merits,
+  and `08 § 5` now ends with a paragraph that says which of the specified suppressions is real. A
+  spec silent about its own status is how a suppression becomes a comment. Implementing `allow` is a
+  separate version. `fixed`.
+- **R142-05 — a wait check that passes at zero is not a check.** The first version asserted that the
+  byte after `hlt` was `EB` or `E9`, which is false: `65d: F4` is followed by `65e: 48 b8 00 …`, the
+  `movabs` of the unit answer, and the jump is at `668: e9 b8 ff ff ff`, which goes to `0x625`.
+  Worse, the test that replaced it was `$back -le 0 -and $back -ge -1048576`, which is *true* when
+  `$back` is zero — a jump to nowhere would have passed. What is asserted now is the property that
+  matters: the first jump after the `hlt` targets an address at or below the `hlt` itself, so the
+  machine cannot leave the wait. `fixed`.
+- **R142-06 — objdump's columns cannot be split by a pattern; they have to be split by the tab.** The
+  byte column is hexadecimal, so `e9 d9 ff ff ff` matched a lazy `[0-9a-f ]+?` and handed `d9` to the
+  mnemonic group: the gate counted four `jmp` where the listing has twelve, and a count that comes out
+  too small passes any comparison nobody thought to write. The parser now splits on the tab, takes
+  only lines with three columns (a two-column line is objdump's wrapped tail), and reads the address
+  from the first column with the colon removed. `fixed`.
+- **R142-07 — an output file and `Select-Object -First` do not mix.** `& $kc file.krt out.c |
+  Select-Object -First 3` truncates the pipeline, so the compiler is killed while writing its C, and
+  the file the next step reads is the *previous* run's `%TEMP%\c1.c` — a stale green. The gate now
+  deletes the target, runs the compiler once with `*>` into a log, and reads the file afterwards; the
+  one `Select-Object -First` left in the script is on `Get-Command`, where there is no file to
+  truncate. `fixed`.
+- **R142-08 — every count that moved moved in the same commit.** `check` 34 crates / 36 files / 0
+  errors / 4 warnings, `run` 6/6, `diff` 95 files / 181,205 tokens, `shape` 95 / 1,260 items,
+  `census` 95 files / 828 functions / 17,315 statements, `selfhost` the fixpoint unchanged at 159,399
+  B (`D53FB452B7EE1D43`) with 4/4, `native` 26/26 over 328,704 B, `proofs` 20 crates / 152
+  comparisons at `-Fuzz 60`, `karatn` 191/191 (stage 0 833,536 B, its image 1,072,128 B, the `c`
+  route 837,878 B), and gate 15's new row `machine: 8,256 B and 8,256 B — the clock read 'rdtsc'
+  twice and wrote '15428' at ring 3; the halt image carries one each of 'hlt', 'cli', 'sti', 'out',
+  'in'`. `00`'s second table, `12 § 8.95`, `CHANGELOG` and `AGENTS.md`'s baseline moved with them.
+  `fixed`.

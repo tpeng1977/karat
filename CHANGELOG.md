@@ -1,3 +1,46 @@
+## v1.18 — the six instructions a kernel starts with
+
+Rung F's remaining item was not a library and could not be one. Every rung below F is a language that
+can describe work; an operating system is, at the bottom, a program that executes instructions no
+call can express. `karat` could write the arithmetic and could not halt: there was no name for
+waiting for an interrupt, for masking one, for unmasking it, for writing a device port, for reading
+one, or for reading the counter the processor keeps for itself.
+
+Six names now exist, and only inside a bare image — `hlt()`, `cli()`, `sti()`, `outb(port, byte)`,
+`inb(port)`, `rdtsc()`. They are lowered where they are written, like `__store8` in `§ 8.88`, and
+not through `bare_carries`: they emit bytes inline and no runtime label stands behind them, so what
+admits them is `S[S_BARE]` and nothing else. `hlt`, `cli` and `sti` are one byte each (`F4`, `FA`,
+`FB`) with `mov_imm(0)` as their unit answer; `rdtsc()` is `0F 31` and then `shl rdx, 32` / `or rax,
+rdx` to join `edx:eax` into one `i64`; `inb(port)` is `mov dx, port`, `in al, dx`, `movzx eax, al`;
+`outb(port, byte)` is `out dx, al` with the port staged in the frame while the byte is computed — the
+same order `__store8` uses for its address, because both arguments may be calls that clobber either
+register, and a port and a byte that arrive swapped do not fault, they just do the wrong thing.
+
+At ring 3 these are privileged: the first `hlt` does not wait, it raises `#GP` and ends the process
+with the fault address inside the program's own code. So every engine that has an operating system
+refuses them by name, each in its own sentence, and `karatn` without `--bare` gets a sentence of its
+own — ``karatn: `inb` is a machine instruction, and this image has an operating system (12 § 8.95)``,
+exit 65 — beside the `c` backend's "not a builtin", the direct backend's "not in the direct subset"
+and the evaluator's "unknown function". It is a fourth kind of refusal, not `fail_name`'s and not
+`fail_os`'s: the name exists, the language is complete, and what is missing is the machine's
+permission.
+
+Two crates are the two halves of the claim. `examples/no-os-clock` builds an **8,256 B** flat image
+(entry `0x605`, text `2,700`) that reads the counter twice around a 200-turn spin and writes `15428`
+into the window — gate 15 maps it at `0x140000000`, calls it, and reads that back, the first byte
+`1` being the clock having moved. `examples/no-os-halt` builds an **8,256 B** image (entry `0x6AF`,
+text `1,801`) that must *not* be run: objdump reads back one `in al, dx` at `0x542`, one `out dx,
+al` at `0x5F4`, one `hlt` at `0x65D`, one `cli` at `0x693`, one `sti` at `0x6E8` and no `rdtsc`, and
+the first jump after the `hlt` at `0x668` goes to `0x625` — back to or below the `hlt` itself, so
+what the machine does after waiting is wait again.
+
+Nothing else moved, and that is the point of choosing this brick: `karatc` and the three Rust
+engines are untouched, so `stage1.c` is still 159,399 B and still hashes `D53FB452B7EE1D43`, while
+the compiler written in Karat grew by 144 lines (15,448 → 15,592, 337 → 339 functions) and its own
+image from 1,064,960 to **1,072,128 B** from 833,536 B of stage 0 (`karatn` 191/191). The census
+follows the two new crates: `check` 34 crates / 36 files / 0 errors / 4 warnings, `diff` 95 files /
+181,205 tokens, `shape` 95 / 1,260 items, `census` 95 files / 828 functions / 17,315 statements, and
+`subset` now refuses fourteen crates by name instead of twelve.
 ## v1.17 — an image of this repository's own, at any base
 
 Every image this compiler wrote until now was a PE, and a PE is a negotiation with a loader somebody

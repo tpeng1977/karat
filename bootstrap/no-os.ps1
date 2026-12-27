@@ -34,6 +34,11 @@
 #   8. the same crate under '--image=flat' — this repository's own 64-byte header — runs at three
 #      addresses, one of them above four gigabytes, and the three images differ only in the bytes
 #      the base is written in; '--image=flat' without '--bare' is refused in one sentence ('12 § 8.94')
+#   9. six instructions a kernel starts with — 'hlt', 'cli', 'sti', 'outb', 'inb', 'rdtsc' — are names
+#      in a bare image and refused by name in every engine that has an operating system; the cycle
+#      counter is read twice around a spin and measured by *running* the image, and the five privileged
+#      ones are read back with objdump as one 'F4', one 'FA', one 'FB', one 'EE' and one 'EC' inside a
+#      wait with no exit ('12 § 8.95')
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -492,6 +497,76 @@ function Load-Run([string]$path, [bool]$patchSyscall, [byte[]]$want, [bool]$uses
 # and the property to assert is the one the format exists for — every byte's file offset is its offset
 # from the base, which makes the file one contiguous span a loader can copy in (`12 § 8.94`). The rest
 # of the run is the loader above with three numbers changed.
+# A flat image read without running it: the header's own arithmetic, which is the whole of what this
+# repository's format claims, and no call. The halt image needs this one, because an instruction
+# the operating system owns is not something this script may execute ('12 § 8.95').
+function Flat-Head([string]$path) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $name = Split-Path $path -Leaf
+    Check ([Text.Encoding]::ASCII.GetString($bytes, 0, 8) -eq 'KRTIMG01') "$name begins with the magic 'KRTIMG01'"
+    Check ((U32 $bytes 8) -eq 64) "$name's header is 64 bytes long, and says so"
+    Check ((([uint64](U32 $bytes 12)) -band 1) -ne 0) "$name's flags say it imports nothing (bit 0)"
+    $base = U64 $bytes 16
+    $entry = [uint64](U64 $bytes 24)
+    $text = [uint64](U64 $bytes 32)
+    $rdata = [uint64](U64 $bytes 40)
+    $bss = [uint64](U64 $bytes 48)
+    $image = [uint64](U64 $bytes 56)
+    $tpad = [uint64]([math]::Floor(($text + 4095) / 4096) * 4096)
+    $rpad = [uint64]([math]::Floor(($rdata + 511) / 512) * 512)
+    $rdataAt = [uint64](64 + $tpad)
+    Check ($entry -ge 64 -and ($entry - 64) -lt $text) ("$name's entry 0x{0:X} is the {1}th byte of the code the file holds" -f $entry, ($entry - 64))
+    Check ([uint64]$bytes.Length -eq ($rdataAt + $rpad)) ("$name is the header, then '.text' padded to a page, then '.rdata' — {0} bytes" -f $bytes.Length)
+    Check ((($image % 4096) -eq 0) -and ($image -ge ($rdataAt + $rdata + $bss))) ("$name's mapped size 0x{0:X} is page-aligned and holds every section" -f $image)
+    return [pscustomobject]@{ name = $name; bytes = $bytes.Length; base = $base; entry = $entry; text = $text; rdata = $rdata; bss = $bss; image = $image }
+}
+
+# The code the file holds, as bytes: '.text' starts at file offset 64, which is the format's one
+# departure from a PE and the reason a flat image can be mapped by copying bytes.
+function Text-Of([string]$path, [uint64]$text) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    return $bytes[64..(64 + [int]$text - 1)]
+}
+
+# objdump, because "the image carries 'hlt'" is a claim about instructions and the honest way to read
+# instructions back is a disassembler this repository already uses for its PE images.
+function Disasm([string]$path, [uint64]$text) {
+    $bin = Join-Path ([IO.Path]::GetTempPath()) ((Split-Path $path -Leaf) + '.text.bin')
+    [IO.File]::WriteAllBytes($bin, (Text-Of $path $text))
+    return (& $objdump -D -b binary -m i386:x86-64 -M intel $bin 2>&1)
+}
+
+# The disassembly as rows: address, mnemonic, operand text. A checker that only counted mnemonics
+# could not say *where* the wait goes, and "the byte after 'hlt' is a jump" is exactly the kind of
+# claim that quietly passes when it is not true — objdump wraps a long instruction over two lines and
+# the byte that follows 'F4' here is the first byte of `movabs`, not a jump.
+function Disasm-Lines($dis) {
+    # objdump separates its three columns with tabs, and the columns have to be split on those
+    # rather than pattern-matched: the byte column is hex, so a byte can start with a letter that
+    # reads exactly like the start of a mnemonic (`e9 d9 ff ff ff`). A line with two columns is the
+    # tail of an instruction objdump wrapped, and it carries no mnemonic of its own.
+    $out = @()
+    foreach ($line in $dis) {
+        $cols = $line -split "`t"
+        if ($cols.Count -ge 3 -and $cols[0] -match '^\s*([0-9a-f]+):\s*$') {
+            $text = $cols[2].Trim()
+            if ($text -match '^([a-z][a-z.]*)\s*(.*)$') {
+                $at = [Convert]::ToInt64(($cols[0] -replace ':', '').Trim(), 16)
+                $out += [pscustomobject]@{ at = $at; mn = $Matches[1]; arg = $Matches[2].Trim() }
+            }
+        }
+    }
+    return $out
+}
+
+function Mnemonic-Count($dis, [string]$mn) {
+    $n = 0
+    foreach ($row in (Disasm-Lines $dis)) {
+        if ($row.mn -eq $mn) { $n += 1 }
+    }
+    return $n
+}
+
 function Load-Run-Flat([string]$path, [bool]$patchSyscall, [byte[]]$want, [uint64]$wantBase) {
     $bytes = [IO.File]::ReadAllBytes($path)
     $name = Split-Path $path -Leaf
@@ -816,6 +891,93 @@ $refuse = (& $Karatn --image=flat $src $flatRefuse 2>&1 | Out-String)
 Check ($LASTEXITCODE -eq 65) ("'--image=flat' without '--bare' exits 65 (got {0})" -f $LASTEXITCODE)
 Check ($refuse -match 'add --bare \(12 . 8\.94\)') "and says which flag is missing, in the words the doc prints"
 Check (-not (Test-Path $flatRefuse)) "and writes no image at all"
+# ---- 7. the six instructions a kernel starts with ---------------------------------------------
+#
+# A program that is an operating system needs six instructions this language had no name for:
+# 'hlt', 'cli', 'sti', 'outb(port, byte)', 'inb(port)' and 'rdtsc()'. Each is one or two bytes of
+# code and no import, so they belong to a bare image and to nothing else: with an operating system
+# present those instructions are the operating system's to issue, and the three hosted engines refuse
+# the names — 'karat build', 'karat native' and 'karat run' each in its own words — and both sides of
+# that line are measured here ('12 § 8.95').
+#
+# 'no-os-clock' is the half that can be measured by running it: two 'rdtsc' readings around a spin,
+# and a byte saying whether the second was later than the first. The counter is readable from ring 3,
+# which is why this half is a run rather than a disassembly. 'no-os-halt' is the half that cannot be
+# run here — the first 'cli' would end the process — so its claim is the bytes, read back with
+# objdump: one 'F4', one 'FA', one 'FB', one 'EE', one 'EC', and a 'hlt' inside a loop whose jump
+# goes back to or below it, which is what waiting for an interrupt looks like.
+
+$objdump = (Get-Command objdump -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $objdump -and (Test-Path 'C:\msys64\ucrt64\bin\objdump.exe')) {
+    $objdump = 'C:\msys64\ucrt64\bin\objdump.exe'
+}
+Check ($null -ne $objdump) "objdump is here to read the eight bytes back as instructions"
+
+$clockCrate = Join-Path $repo 'examples\no-os-clock'
+$haltCrate = Join-Path $repo 'examples\no-os-halt'
+$clockSrc = Join-Path $clockCrate 'src\main.krt'
+$haltSrc = Join-Path $haltCrate 'src\main.krt'
+$clockImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-clock-flat.bin'
+$haltImage = Join-Path ([IO.Path]::GetTempPath()) 'no-os-halt-flat.bin'
+$haltHosted = Join-Path ([IO.Path]::GetTempPath()) 'no-os-halt-hosted.exe'
+
+Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
+& $Karatn --bare --image=flat $clockSrc $clockImage 2>&1 | Out-Null
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $clockImage)) "'karatn --bare --image=flat' builds examples/no-os-clock"
+& $Karatn --bare --image=flat $haltSrc $haltImage 2>&1 | Out-Null
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $haltImage)) "'karatn --bare --image=flat' builds examples/no-os-halt"
+
+# ---- 7a. the clock: mapped, called, the window read back ----
+$clockWant = Read-Expected (Join-Path $clockCrate 'expected')
+Check ([Text.Encoding]::ASCII.GetString($clockWant) -eq '15428') ("examples/no-os-clock's 'expected' is the five bytes '15428'")
+$clock = Load-Run-Flat $clockImage $true $clockWant ([uint64]0x140000000)
+Check ($clock.patched -eq 1) "the clock image ends its entry point with one exit syscall, patched to a call here"
+
+$clockHead = Flat-Head $clockImage
+$clockDis = Disasm $clockImage $clockHead.text
+Check ((Mnemonic-Count $clockDis 'rdtsc') -eq 2) ("objdump finds exactly two 'rdtsc' in the clock image's {0} bytes of code" -f $clockHead.text)
+Check (((Mnemonic-Count $clockDis 'hlt') + (Mnemonic-Count $clockDis 'cli') + (Mnemonic-Count $clockDis 'sti') + (Mnemonic-Count $clockDis 'out') + (Mnemonic-Count $clockDis 'in')) -eq 0) "and none of the five privileged instructions, because this crate names none of them"
+
+# ---- 7b. the halt: the header, then the instructions, and no call ----
+$haltHead = Flat-Head $haltImage
+$haltDis = Disasm $haltImage $haltHead.text
+Check ((Mnemonic-Count $haltDis 'hlt') -eq 1) "the halt image carries one 'hlt'"
+Check ((Mnemonic-Count $haltDis 'cli') -eq 1) "one 'cli'"
+Check ((Mnemonic-Count $haltDis 'sti') -eq 1) "one 'sti'"
+Check ((Mnemonic-Count $haltDis 'out') -eq 1) "one 'out dx, al', which is what 'outb(COM1, byte)' lowers to"
+Check ((Mnemonic-Count $haltDis 'in') -eq 1) "one 'in al, dx', which is what 'inb(COM1 + 5)' lowers to"
+Check ((Mnemonic-Count $haltDis 'rdtsc') -eq 0) "and no 'rdtsc': a crate gets the instructions it names, not the six it could name"
+
+# The wait has no exit: the first jump after 'hlt' goes back to the loop's head, which is at or
+# below 'hlt' itself — so the next thing the machine does after waiting is wait again.
+$lines = Disasm-Lines $haltDis
+$hltAt = -1
+$jmpAt = -1
+$jmpTo = -1
+foreach ($row in $lines) {
+    if ($hltAt -lt 0 -and $row.mn -eq 'hlt') { $hltAt = $row.at }
+    elseif ($hltAt -ge 0 -and $jmpAt -lt 0 -and $row.mn -eq 'jmp') {
+        $jmpAt = $row.at
+        if ($row.arg -match '0x([0-9a-f]+)') { $jmpTo = [Convert]::ToInt64($Matches[1], 16) }
+    }
+}
+Check ($hltAt -ge 0) "objdump finds the 'hlt' this crate wrote"
+Check ($jmpAt -gt $hltAt -and $jmpTo -ge 0 -and $jmpTo -le $hltAt) ("the first jump after 'hlt' is at 0x{0:X} and goes back to 0x{1:X}, at or below the 'hlt' itself, so the wait has no exit" -f $jmpAt, $jmpTo)
+
+# ---- 7c. with an operating system present, one sentence and no image ----
+$said = (& $Karatn $haltSrc $haltHosted 2>&1 | Out-String)
+Check ($LASTEXITCODE -eq 65) ("'karatn' without '--bare' exits 65 (got {0})" -f $LASTEXITCODE)
+Check ($said -match 'is a machine instruction, and this image has an operating system') "'karatn' says the instruction is the machine's, not the language's"
+Check (-not (Test-Path $haltHosted)) "and writes no image at all"
+
+$cSaid = (& $Karat build $haltCrate 2>&1 | Out-String)
+Check ($LASTEXITCODE -eq 3 -and $cSaid -match 'is not a builtin the .c. backend implements') ("'karat build' refuses the crate through C, exit 3: {0}" -f ($cSaid -split "`n")[0].Trim())
+$nSaid = (& $Karat native $haltCrate --no-os --out $haltHosted 2>&1 | Out-String)
+Check ($LASTEXITCODE -eq 3 -and $nSaid -match 'is not in the direct subset yet') ("'karat native --no-os' refuses it too, exit 3: {0}" -f ($nSaid -split "`n")[0].Trim())
+$rSaid = (& $Karat run $haltCrate 2>&1 | Out-String)
+Check ($LASTEXITCODE -ne 0 -and $rSaid -match 'unknown function') ("'karat run' has no such instruction either: {0}" -f ($rSaid -split "`n")[0].Trim())
+
+Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
 Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh -ErrorAction SilentlyContinue
 
 Write-Host ""
@@ -831,6 +993,8 @@ if ($failures.Count -eq 0) {
         $pbytes.Length, $printExpected.Length, $printErrExpected.Length) -ForegroundColor Green
     Write-Host ("flat: {0:N0} B at three addresses (0x{1:X}, 0x{2:X}, 0x{3:X}), entry 0x{4:X}, {5} byte(s) of code carry the base" -f
         $flatDef.bytes, $flatDef.base, $flatLow.base, $flatBig.base, $flatDef.entry, ($diff - $inHeader)) -ForegroundColor Green
+    Write-Host ("machine: {0:N0} B and {1:N0} B — the clock read 'rdtsc' twice and wrote '{2}' at ring 3; the halt image carries one each of 'hlt', 'cli', 'sti', 'out', 'in'" -f
+        $clock.bytes, $haltHead.bytes, [Text.Encoding]::ASCII.GetString($clockWant)) -ForegroundColor Green
     exit 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

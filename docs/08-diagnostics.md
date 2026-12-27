@@ -112,6 +112,14 @@ report the same way an `unsafe` reason does — otherwise "allow the safety chec
 unlogged escape hatch. An `allow` for a code that was not emitted in that item is `W-0602`
 (unused allowance), because silent allowances are how a codebase stops being checkable.
 
+**Status as of v1.18.** This section is the specification; the front end parses `#[allow(..)]` and
+does *not* honor it yet, on the item or on the loop, so a suppression written here is currently a
+comment. `#[spin]` — the freestanding dialect's "this loop is a wait" — *is* honored, and it is what
+`examples/no-os-halt` uses for its two device loops rather than muting `W-0501`/`W-0502`
+(`07 Pass 142`, R142-04). The difference matters for how a warning is read: a warning that cannot be
+suppressed is a warning that has to be answered, and "the hardware's business" is a better answer
+than an empty attribute.
+
 ## 6. Language and tone
 
 Diagnostics are English in v1, and the message is written for two readers at once: a person

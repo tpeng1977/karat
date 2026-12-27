@@ -1,0 +1,56 @@
+//! no-os-clock: an image with no imports that reads the processor's own clock, and writes what it
+//! measured into the window the machine mapped for it (`12 § 8.95`).
+//!
+//! Build it with `bootstrap/karatn --bare --image=flat` and call the entry: the counter is the
+//! one instruction in x86-64 that answers "how long ago", and it is readable from ring 3, which
+//! is why this crate can also be *run* rather than only disassembled. `bootstrap/no-os.ps1` maps
+//! it, calls it, and compares the window byte for byte.
+//!
+//! What the window ends up holding:
+//!
+//!   "1"      the second reading was later than the first
+//!   "5428"   the sum of the bytes the spin wrote, computed rather than written as a literal
+
+/// The window the machine maps for the program, the same address everything with no operating
+/// system is given (`12 § 8.88`).
+const DEV: i64 = 0x0000200000000000;
+
+/// One byte to one address.
+fn put(off: i64, v: i64) {
+    __store8(DEV + off, v);
+}
+
+/// One byte back from one address.
+fn get(off: i64) -> i64 {
+    __load8(DEV + off)
+}
+
+/// Read the counter, spend 200 turns writing and reading one byte of the window, read it again,
+/// and write the answer down. The spin exists so that the two readings are far enough apart for a
+/// clock of any frequency to have moved, and the sum exists so that no backend can fold the spin
+/// away and still agree with the others.
+fn main() {
+    let t0 = rdtsc();
+    let i = 0;
+    let spin = 0;
+    while i < 200
+        invariant { 0 <= i }
+        invariant { i <= 200 }
+        decreases { 200 - i }
+    {
+        put(16, 65 + i % 26);
+        spin = spin + get(16);
+        i = i + 1;
+    }
+    let t1 = rdtsc();
+
+    let advanced = 0;
+    if t1 > t0 {
+        advanced = 1;
+    }
+    put(0, 48 + advanced);
+    put(1, 48 + spin / 1000 % 10);
+    put(2, 48 + spin / 100 % 10);
+    put(3, 48 + spin / 10 % 10);
+    put(4, 48 + spin % 10);
+}

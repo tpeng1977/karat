@@ -1,0 +1,52 @@
+//! no-os-halt: the five instructions a bare image needs and a program with an operating system
+//! cannot have (`12 § 8.95`).
+//!
+//! `cli` and `sti` are the interrupt flag; `hlt` is the instruction a kernel waits in; `out` and
+//! `in` are the only way a kernel reaches a device, and COM1 is the device every x86-64 PC still
+//! has at `0x3F8`. Each is one byte of code and no import, so an image built here imports nothing
+//! and could be called at ring 0 — which is exactly why it must never be called at ring 3: the
+//! first `cli` would end the process. `bootstrap/no-os.ps1` therefore disassembles this image
+//! instead of calling it, and `karat build` refuses the same source by name.
+//!
+//! Build it with `bootstrap/karatn --bare --image=flat`. The last thing `main` does is wait in a
+//! loop, so the image has a place to stop and no place to return to.
+//!
+//! Two loops here carry `#[spin]`, and that is the honest attribute rather than a muted warning:
+//! a device's readiness and an interrupt that has not come yet are both waits whose progress is
+//! the hardware's, not a measure this crate could invent (`04 § 5`, `W-0501`/`W-0502`).
+
+/// The legacy 16550 UART every x86-64 PC still exposes at this port.
+const COM1: i64 = 0x3F8;
+
+/// Wait for the transmitter to drain: bit 5 of the line status register, one port above COM1.
+#[irq_safe]
+#[no_alloc]
+#[spin]
+fn drain() {
+    while (inb(COM1 + 5) & 32) == 0 {
+    }
+}
+
+/// One byte out of the serial port, once the transmitter is ready for it.
+fn say(byte: i64) {
+    drain();
+    outb(COM1, byte);
+}
+
+/// Wait for an interrupt in `hlt`, which is what a kernel does when it has nothing left to do.
+#[spin]
+fn park() {
+    while 1 == 1 {
+        hlt();
+    }
+}
+
+/// Turn the interrupt flag off, say two bytes, turn it back on, and then wait forever. The two
+/// bytes are what a terminal watching COM1 would show if this image were given a ring.
+fn main() {
+    cli();
+    say(107);
+    say(97);
+    sti();
+    park();
+}
