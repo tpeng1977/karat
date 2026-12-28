@@ -1,3 +1,88 @@
+## v1.25 — a run queue, a quantum, and the two instructions ring 3 may not execute
+
+`v1.24` made a context that finishes and hands control back to whoever made it. A demo can stop
+there; a scheduler cannot, because a context that never finishes is a machine that never comes
+back, and a context that finishes must be replaced by another. This delivery is the first queue:
+three contexts, a root that walks them in a fixed order, one quantum per turn, twelve switches, and
+a clock read that says the slices happened. It is also the delivery where the ring boundary
+`§ 8.95` had been *asserting* since v1.18 becomes a number the machine itself returns.
+
+**`examples/no-os-slice`.** `main` makes three contexts out of `zeros(3)` and the same `task` body,
+with arguments 1, 2 and 3; each task takes four slices of eight units of work and switches back
+between the first three, exiting instead of the fourth. The root walks the queue `a, b, c` five
+times, but it hands a turn only to a context whose **state word is still `0`** — the word `8.104`
+writes — because a switch into a finished context is the refusal, status 72. The image is
+**10,752 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in it; it writes **187 bytes** equal
+to its `expected` with an empty stderr, and exits **12**, which is `main`'s value and the number of
+switches: three tasks, four slices each.
+
+**The quantum is a budget of work and not of time, and that is a measurement.** A slice that ended
+on a timer would end at a different point on every machine, and a gate compares bytes; so a task
+counts its own units in its own frame and gives the machine back after eight of them. The clock is
+the other half of the claim rather than the thing that decides it: each task reads `rdtsc` once at
+its entry and once at its exit and prints `clock 1` when the difference was positive, and no
+program can fold that away, because a unit is a forty-turn loop and a slice is eight of them. The
+digits are the arithmetic and not a run: one unit for argument `a` is `2340 + 40 * ((a + k) % 7)`
+summed over eight `k`, so a slice is 19,600, 19,640 and 19,680 for 1, 2 and 3, four slices give
+78,400, 78,560 and 78,720, and the ten lines — `round 0..4 state`, three `task` lines, `switches 12`
+— are the `expected` file byte for byte.
+
+**One defect, and the handle has three elements.** The first draft kept `slices`, `work` and
+`cycles` in `me[3]`, `me[4]` and `me[6]`. The image started and was gone — **0xC000001D**,
+`STATUS_ILLEGAL_INSTRUCTION`, nothing on either stream — because `__ctx_new` builds `zeros(3)` and
+`me[3]` is an index off the end, which the index check turns into `ud2`. Five probes narrowed it
+(print → one switch and one exit → three handles in a loop → a write and a read of `me[3]` → a
+`while` on `me[3]`), and the fix is the one the crate's comment states: counters are locals,
+because the handle belongs to the routines in `8.103`/`8.104` and a scheduler reads it, it does not
+live in it.
+
+**Ring 3, measured: 0xC0000096.** Three one-instruction programs — `fn main() -> i64 { cli(); 0 }`,
+`hlt()`, `sti()` — each built with `--bare` into **7,168 B** with no import table, each run as a
+process and each ending with **0xC0000096**, `STATUS_PRIVILEGED_INSTRUCTION`, and nothing on either
+stream. The encoding is right (section 9 proves the bytes `FA`, `F4`, `FB`), so the fault is the
+machine's, and `lidt` — the instruction that would install an interrupt table — is the same class.
+`§ 8.95` said the process "would end"; it now says with which status.
+
+**What a preemptive slice still needs, in order.** An interrupt table at ring 0 (`lidt`, and a gate
+to load it with), a timer (the PIT or the APIC's), a planner that chooses the next context at the
+interrupt rather than at the return, and a way back into ring 3 (`iretq` with a TSS behind it) —
+because the switch this delivery does is a `ret` in the same ring the caller was in. `§ 8.105`
+writes the four down, with what each one costs, and what this delivery is not: no timer, no
+interrupt, no preemption, no supervisor that frees a finished context's stack, and a quantum of
+work that a real-time scheduler would call unacceptable.
+
+**One claim in the record corrected.** `§ 8.95` has carried "a ring-3 image that executes `cli`
+would end the process" since v1.18 without a number beside it and with no run at ring 3 behind it.
+The claim was right and the evidence was missing; the same three programs that measure it are now
+gate rows, and the section says "measured at v1.25" in the place where it used to reason.
+
+**Fifteen gates green on this tree.** `karat check` over **41 crates (43 files)**: 0 errors, the
+four `W-0501`/`W-0502` in `karatn` the only warnings; `tests/run.ps1` 6/6; `tests/agree.ps1`
+**40 checks / 0 failures** (11 crates inside `karatc`'s subset, 25 refused by name), its last row
+the ladder reproducing the same **1,141,248**-byte image; `diff` **102 files / 190,827 tokens /
+0**; `shape` **1,330 items**, 1 skipped declaration form, **0**; `census` **868 functions /
+18,263 statements / 0**; `selfhost` the C fixpoint at **159,399** B (stage 2 353,074 B, FNV-1a
+`D53FB452B7EE1D43`) and 4/4; `tests/native.ps1` **26/26** over **328,704** B of image;
+`tests/proofs.ps1 -Fuzz 30` **21 crates / 123 comparisons / 0**; `bootstrap/karatn.ps1`
+**191/191**; `tests/bench.ps1` four kernels inside their ceilings; `bootstrap/ladder.ps1` **7/7**
+— `karat build` 422,838 B, the C for `karatn` **571,989** B, one `cc -O2` 566,294 B, then
+**1,141,248** bytes from that compiler and the same from the one it wrote, and `karatc` as machine
+code **341,504** B writing the same 571,989; `bootstrap/subset.ps1` **11/11** by `karatc`, **8/8**
+by `karat build`, **20** refused by name; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1`
+**426 ok / 0 known / 0 fail** (the 394 of v1.24 plus the 32 rows of the two new sections).
+
+`karatn` is unchanged by this delivery — **603,578 B / 16,620 lines / 353 functions / 167 goals**;
+`karat build` writes it as **881,892 B**, `karat native` as **887,808 B** (853,923 B of x86-64,
+770 strings), and it compiles itself into **1,141,248 B**, identical from the pipe, from an
+argument, from the file it writes and from the C route. Nothing in the Rust front end or in
+`bootstrap/karatn/src/main.krt` moved: the two new gate sections are programs the compiler is
+asked to refuse or to build, which is the other half of a claim about what it can do.
+
+`karat run` refuses the crate because `` `task` is a function; call it with `()` ``, `karat build`
+because ``cannot infer the type of `rdtsc()` `` (exit 3), `karatn` without `--bare` because
+`` `rdtsc` is a machine instruction, and this image has an operating system `` (exit 65, no image
+written), and `karatc` with **14 errors and no C** — each refusal the sentence the crate is
+written to earn.
 ## v1.24 — a context that finishes: `__ctx_exit`, a state word, and status 72
 
 `v1.23` gave a bare image a second stack and one instruction that changes stacks, and it said the

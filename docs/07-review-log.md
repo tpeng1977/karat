@@ -4400,3 +4400,73 @@ Pass 145 — the two names a regression test needs, and the two facts a gate fou
   printed, which is what `R149-08` claimed for them before the file had been changed. The rule
   this pass keeps re-learning: a number that appears in two places is two chances to be wrong,
   and the one that is checked by a gate is the one to copy from. `fixed`.
+
+## Pass 150 — a queue, a quantum, and the status a privileged instruction returns (2026-12-28, v1.25)
+
+- **R150-01 — the ending `v1.24` built had no program that used it for the thing an ending is
+  for.** `§ 8.104` gave a context a way to finish and hand control back, and every crate that
+  called `__ctx_exit` called it once, at the end of a straight line: nothing scheduled anything.
+  A mechanism with no user is a claim about a shape of code, not about a machine. `v1.25` is the
+  user: `examples/no-os-slice` walks three contexts in a queue the root owns, reads each handle's
+  state word to decide whether to hand it a turn, and counts the switches — the state word
+  `8.104` writes, read by the program that scheduled the context rather than by a gate. `fixed`.
+- **R150-02 — the quantum is a budget of work and not of time, and the reason is the gate's need
+  for identical bytes.** A slice that ended on a clock would end at a different instruction on
+  every machine, so a slice is eight units of a forty-turn loop and a task gives the machine back
+  after eight of them; `rdtsc` is read at each task's entry and exit and printed as `clock 1`, a
+  witness that the slice cost time and not the thing that ends it. `§ 8.105` states the limit
+  plainly — a real-time scheduler would call this quantum unacceptable — instead of presenting an
+  implementation constraint as a design choice. `fixed`.
+- **R150-03 — the handle is three elements, and a scheduler's counters are not in it.**
+  The crate's first draft kept `slices`, `work` and `cycles` in `me[3]`, `me[4]` and `me[6]`; the
+  image started and was gone with **0xC000001D** and nothing on either stream, because `__ctx_new`
+  builds `zeros(3)` and `me[3]` is an index off the end that the index check turns into `ud2`.
+  Five probes narrowed it in the order a reader would (print, then one switch and one exit, then
+  three handles in a loop, then a write and a read of `me[3]`, then a `while` on `me[3]`), and the
+  rule is now written in the crate's header and in `§ 8.105`: the handle belongs to the routines
+  and a program reads it, it does not live in it. `fixed`.
+- **R150-04 — the ring boundary `§ 8.95` asserted since v1.18 is now measured, and the number is
+  0xC0000096.** Three one-instruction programs — `cli()`, `hlt()`, `sti()` — each **7,168 B**,
+  `PE32+`, no import table, each run as a process: **`STATUS_PRIVILEGED_INSTRUCTION`, nothing on
+  either stream**. Section 9 of `bootstrap/no-os.ps1` proves the bytes are `FA`, `F4` and `FB`,
+  so the fault is the machine's and not an encoding's, and `lidt` — the instruction that would
+  install an interrupt table — is the same class. `§ 8.95` keeps its paragraph and gains the
+  measurement where it used to reason; `§ 8.105` uses the number as the definition of the
+  boundary a preemptive slice would have to cross. `fixed`.
+- **R150-05 — a string replace into a 1,765-line gate script landed inside a helper.**
+  The block for the new section was inserted at every match of a line the file contains twice:
+  `Finish 0`, once in the summary and once inside `FlatProbe`. The second insertion was inside a
+  function body and swallowed the newline that separated it from the next statement, which the
+  PowerShell parser reports as an unexpected token 40 lines from the real damage. The fix was
+  two reverts and one insertion anchored on the `super:` line plus `Finish 0`, and
+  `Parser::ParseFile` over the file is what said the script parsed again. An anchor for an
+  edit is a string that occurs once, and `Select-String -SimpleMatch` is what counts it before
+  the edit rather than after. `fixed`.
+- **R150-06 — an assertion on a diagnostic failed on punctuation.** The gate matched
+  ``cannot infer the type of `rdtsc` `` and the compiler writes ``cannot infer the type of
+  `rdtsc()` `` — the name with its parentheses, because the message quotes the call. The regex
+  now includes `\(\)`, and the row that asserts `karat build`'s refusal passes. A diagnostic
+  quoted in a test is a substring of a sentence someone can change; the quote is the whole
+  clause, not the name. `fixed`.
+- **R150-07 — a pipeline reports the last command's status, not the program's.**
+  `karat build` on the new crate exits **3** and `karatn` without `--bare` exits **65**, and both
+  read as **1** when their output goes through `Select-Object`/`2>&1` into a variable: the
+  pipeline's `$LASTEXITCODE` is the tail's. The gate reads `Start-Process -PassThru`'s `ExitCode`
+  instead, which is the process's own status; this is the third version in a row where a claim
+  about a status had to be re-measured because the shell answered a different question. `fixed`.
+- **R150-08 — one new file moves the censuses, the document count and the canonical table.**
+  `diff` **102 files / 190,827 tokens / 0**; `shape` **1,330 items**, 1 skipped form, **0**;
+  `census` **868 functions / 18,263 statements / 0**; `docs/` **13 files, 12,728 lines**; and
+  `00 § Canonical numbers` carries 33 example crates, 11 of 33 compiled by `karatc`, 22 refused,
+  20 in the subset gate's tail, **41 crates (43 files)** checked, and the slice crate's own row.
+  The shape gate also failed once with `lexer.exe: Permission denied` when it ran in the same
+  second as `diff` had finished, and passed alone — a file lock between two gates, not a defect
+  in either, and the row is recorded here so the next person does not look for a bad byte. `fixed`.
+- **R150-09 — two shapes `karatn`'s front end still does not parse, found by writing probes and
+  never written down until now.** A function body that is empty fails `cannot parse near byte 10
+  (check 60)`, and a body that ends in `return 0` with no tail expression fails `cannot parse near
+  byte 65 (check 0)` — both were hit while narrowing R150-03 and both cost time that a sentence
+  here would have saved. They are limits of the subset and not of the language, and neither is a
+  defect this delivery is entitled to fix; they are recorded so the next delivery that writes a
+  probe crate does not read its own prologue as a fault. `fixed` (documented).
+

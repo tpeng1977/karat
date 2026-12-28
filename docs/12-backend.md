@@ -5742,6 +5742,13 @@ image, and to nothing else.
   karat run:      runtime: unknown function `cli`                                              exit 1
   ```
 
+  **Measured at v1.25 (`8.105`).** "Ends the process" now has a number: three one-instruction
+  programs built with `--bare` — `cli()`, `hlt()` and `sti()` — each end with status **0xC0000096**,
+  `STATUS_PRIVILEGED_INSTRUCTION`, and **nothing on either stream**, from an image of **7,168 B**
+  that imports nothing. The encoding is right (section 9 of `bootstrap/no-os.ps1` proves the bytes
+  `FA`, `F4` and `FB`) and the fault is the machine's, so this section's claim is measured rather
+  than argued, and `8.105` uses it as the definition of the ring boundary a preemptive slice would
+  have to cross.
   The refusal is not `fail_name`'s ("not a name this unit declares") and not `fail_os`'s ("writes to
   an address"): the name exists, nothing is missing from the language, and what is missing is the
   machine's permission — so it gets `fail_machine` and its own sentence, the same way two backends
@@ -6442,6 +6449,119 @@ interrupt-driven switch, no supervisor that frees a finished context's stack, no
 control-word save and no guard page: `8.103`'s list stands. This delivery removes exactly one entry
 from it. "A context that returns ends the process" is still true; a program now chooses between
 the two endings, and the choice is written in the source.
+
+### 8.105 A run queue, a quantum, and the two instructions ring 3 may not execute
+
+`8.104` gave a context an ending that is not the end of the process, and a single hand-off does not
+use it: a program that switches once and never again is a demo. This delivery is the scheduler that
+does use it — three contexts, a queue walked in a fixed order, and a **quantum** after which a task
+hands the machine back and is resumed at the instruction it stopped on — and the other half of the
+delivery is a measurement rather than a feature: what a ring-3 process may *not* do, read off the
+machine instead of asserted in a comment.
+
+**The queue, and how a turn is decided.** `examples/no-os-slice` makes three contexts with
+`__ctx_new`, keeps their handles in three locals, and walks them in creation order `ROUNDS` times.
+A turn goes to a context whose state word is still `0`:
+
+```
+if a[2] == 0 { __ctx_switch(root, a); switches = switches + 1; }
+```
+
+That is the one guard a scheduler needs and the reason `8.104`'s state word exists: a finished
+context is a block `__ctx_switch` refuses with status 72, so a queue that hands it a turn is asking
+for the refusal. The last round of the run proves the guard works: nothing is switched into, the
+counts do not move, and the line is still printed — `round 4 state 1 1 1`.
+
+**The quantum is a budget of work, and that is a measured limit rather than a preference.** A slice
+is `SLICE` units of a 40-turn loop; a task takes `TURNS` slices and exits on the last one instead of
+switching. A slice that ended on `rdtsc` would end at a different instruction on every machine, and
+this crate's output is compared byte for byte by the gate, so time cannot be the scheduler's
+decision here — the clock is the *witness* instead: each task reads it once at its entry and once at
+its exit, and prints `clock 1` when the difference was positive. Three tasks, three `clock 1`s, and
+no program can fold that away, because the work is four slices of eight units and a unit is a
+40-turn loop.
+
+**What the image is.** **10,752 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the bytes,
+**187 bytes** on stdout equal to its `expected` — ten lines, each with its newline — an empty
+stderr, and exit **12**, which is the number of switches `main` counted: three tasks, four slices
+each. `objdump` counts **six** `syscall`s — three writes and three exits, exactly as `8.103` and
+`8.104`), **three** `mov $0x2c,%eax`, **two** `mov $0xffffffffffffffff,%rcx`, **one** `call *%rax`
+(the trampoline every fresh context is entered through), and **two** `rdtsc`s.
+
+The ten lines are worked out in the crate before the tool is asked, and the arithmetic is the
+scheduler's own:
+
+```
+round 0 state 0 0 0     each task took its first slice and handed the machine back
+round 1 state 0 0 0     and its second
+round 2 state 0 0 0     and its third
+task 1 sum 78400 clock 1    the fourth slice is the last, so the task exits instead of
+task 2 sum 78560 clock 1    switching; element 2 of its handle reads 1 by the time the round's
+task 3 sum 78720 clock 1    line is printed, and the sum is the work it did in four slices
+round 3 state 1 1 1
+round 4 state 1 1 1     the queue is walked again and nothing is switched into
+switches 12
+```
+
+**A handle is three elements, and a scheduler that wants a fourth is out of bounds.** The first
+draft of this crate kept its slice count, its work count and its cycles in `me[3]`, `me[4]` and
+`me[6]`, because a `[i64]` that `__ctx_new` returns is an array and arrays have whatever length they
+were made with. They do not: `__ctx_new` makes `zeros(3)` and writes elements 0, 1 and 2 (`8.104`),
+so the first store to `me[3]` was an index off the end, and the index check turned it into a `ud2`
+fault — **status 0xC000001D**, `STATUS_ILLEGAL_INSTRUCTION`, with nothing on either stream. The
+counters are locals now, and the crate carries the fact in its comment because the next program that
+schedules will want the same mistake: a handle has room for what the routines put in it, not for
+what the program would put there.
+
+**Ring 3, measured.** `8.95` has said since v1.18 that a bare image "could be called at ring 0" and
+"must never be called at ring 3: the first `cli` would end the process" — and the gate disassembled
+those five instructions rather than running them, so the sentence had no number behind it. The
+number is **0xC0000096**, `STATUS_PRIVILEGED_INSTRUCTION`, and it is the same for all three of the
+kernel's own instructions:
+
+| program | image | when run as a process |
+|---|---|---|
+| `fn main() -> i64 { cli(); 0 }` | 7,168 B, no import table | status **0xC0000096**, nothing on either stream |
+| `fn main() -> i64 { hlt(); 0 }` | 7,168 B, no import table | status **0xC0000096** |
+| `fn main() -> i64 { sti(); 0 }` | 7,168 B, no import table | status **0xC0000096** |
+
+The encoding is right — section 9 of the gate proves the bytes `FA`, `F4` and `FB` — the image
+imports nothing, and the instruction faults because CPL is 3. That is the ring boundary in the
+machine's own words, and it is the sentence a reader of `8.95` needed: not "would end the process"
+but "ends it with 0xC0000096, on the first instruction, with nothing on either stream".
+
+**What a preemptive slice would need.** A slice that ends on a timer's interrupt needs four things
+this layer does not have, and none of them is a limit of the language:
+
+- an **interrupt table** — `lidt` is a ring-0 instruction, so the table cannot be installed from a
+  process, and an image that executed `lidt` would fault exactly as the three above do;
+- a **timer** — programming the PIT or the local APIC is port I/O or MMIO at an address a process is
+  not given, which is the same ring boundary `8.95` measured for `outb`/`inb`;
+- a **planner** — a switch taken from an interrupt handler needs the interrupted context's frame
+  saved in a shape a later `iretq` can resume, which is a kernel's own object and not a coroutine's;
+- **ring 3 to return to** — a TSS, a stack per privilege level, and the `iretq` that carries the
+  frame back down.
+
+So the freestanding milestone (`03 § 2`) is unchanged and now measured from both sides: the
+instructions exist in the encoder and are refused by the machine at CPL 3, and the scheduler this
+delivery builds is the part of a kernel that a process *can* have — a run queue, a quantum, and a
+switch that saves six registers and a stack pointer.
+
+**On the gate, in rows.** `bootstrap/no-os.ps1` reports **426 ok / 0 known / 0 fail** — the 394 of
+v1.24 plus **32** for the two sections this delivery adds: its fourteenth builds and runs the three
+one-instruction programs and asserts each status and each empty stream, and its fifteenth builds
+this crate, reads its ten lines byte for byte against `expected`, counts six mnemonics in the image
+and asserts the four refusals above (`karat run`, `karat build`, `karatn` without `--bare`, and
+`karatc`, which writes no C). A row that exists because an earlier document asserted something is
+the row worth having; the 32 are that kind.
+**What this is not.** No preemption and no timer. No priority, no fairness measurement beyond the
+queue's order (each task gets one turn per walk, which is round-robin by construction and not by
+measurement), no sleeping, no blocking on anything. No supervisor: a finished task's stack block is
+still leaked (`8.104`), and a queue that drops a handle without freeing its block leaks one arena
+block per task. No interrupt-driven switch, no TLS, no floating-point state, no guard page. Three
+of those four lists are `8.104`'s and this delivery does not shorten them; it shortens the list of
+things *nobody had measured* by one — the ring boundary — and it makes the one next item a
+measurement instead of a promise.
 
 ## 9. Every core, and the device when there is one
 

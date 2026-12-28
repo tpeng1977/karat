@@ -2967,3 +2967,69 @@ fns, 853,923 B of x86-64, 770 strings), its own image **1,141,248 B**. What it s
 preemption, no switch from an interrupt, no supervisor that frees a finished context's stack (one
 arena block leaks per finished context), no TLS, no floating-point state in a context, no guard page
 under one — the first two need a timer and an interrupt table, which this delivery did not build.
+
+## Baseline, re-measured 2026-12-28, after a bare image ran a queue
+
+`v1.24` built an ending and no program used it for what an ending is for. `v1.25` is the first
+scheduler: `examples/no-os-slice` makes three contexts from the same `task` body with arguments
+1, 2 and 3, and the root walks `a, b, c` five times, handing a turn only to a context whose state
+word — the `[2]` that `__ctx_exit` writes — is still `0`, because a switch into a finished context
+is the refusal and status 72. A task takes four slices of eight units of work and switches back
+between the first three, exiting instead of the fourth. The image is **10,752 B**, `PE32+`,
+import directory `(0, 0)`, no `kernel32`; it writes **187 bytes** equal to its `expected` with an
+empty stderr and exits **12**, `main`'s value and the number of switches; `objdump` counts six
+`syscall`, three `mov $0x2c,%eax`, two `mov $-1`, one `call *%rax`, two `rdtsc`, five `ud2` and
+61 `movabs`.
+
+The quantum is **a budget of work and not of time**, and the crate says why in its header: a slice
+that ended on a clock would end at a different instruction on every machine, and a gate compares
+bytes. `rdtsc` is the witness, not the decider — one read at each task's entry and one at its exit,
+printed as `clock 1` when the difference was positive — and the numbers are arithmetic a reader
+can check: one unit is `2340 + 40 * ((a + k) % 7)` over eight `k`, so a slice is 19,600 / 19,640 /
+19,680 and four slices 78,400 / 78,560 / 78,720.
+
+The bug of the delivery, recorded because it was a sentence the crate had to learn: the first
+draft kept `slices`, `work` and `cycles` in `me[3]`, `me[4]` and `me[6]`, and the image was gone
+with **0xC000001D** and nothing on either stream — `__ctx_new` builds `zeros(3)`, `me[3]` is an
+index off the end, and the index check turns it into `ud2`. Five probes narrowed it (a print; one
+switch and one exit; three handles in a loop; a write and a read of `me[3]`; a `while` on `me[3]`),
+and counters are locals: the handle belongs to the routines and a program reads it.
+
+**The ring boundary is measured now, and the status is 0xC0000096.** `§ 8.95` had asserted since
+v1.18 that a ring-3 image executing `cli` "would end the process", with no run behind it. Three
+one-instruction programs — `cli()`, `hlt()`, `sti()` — each **7,168 B** with no import table, each
+run as a process, each end with `STATUS_PRIVILEGED_INSTRUCTION` and nothing on either stream; section
+9 proves the bytes are `FA`, `F4`, `FB`, so the fault is the machine's. `lidt` is the same class of
+instruction, which is why an interrupt table belongs to a milestone and not to a process. `§ 8.95`
+keeps its paragraph and gains a "measured at v1.25" block where it used to reason; `§ 8.105` is
+the delivery itself, and it lists what a preemptive slice would still need: an interrupt table at
+ring 0, a timer (PIT or APIC), a planner that chooses at the interrupt rather than at the return,
+and a way back into ring 3 (`iretq` behind a TSS), because this switch is a `ret` in the caller's
+own ring.
+
+`check examples vendor bootstrap` exits 0 over **41 crates / 43 files**, 0 errors and the four
+long-standing `W-0501`/`W-0502` in `karatn`'s own source (`--deny-warnings` is exit 2; the plain
+form is the exit-0 claim); `tests/run.ps1` 6/6; `tests/agree.ps1` **40 checks / 0 failures** (11
+crates inside `karatc`'s subset, **25** refused by name); `bootstrap/diff.ps1` **102 files /
+190,827 tokens / 0**; `bootstrap/shape.ps1` **102 files / 1,330 items / 0** (1 declaration form
+skipped); `bootstrap/census.ps1` **102 files / 868 functions / 18,263 statements / 0**;
+`bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`), stage 2 353,074 B,
+4/4; `tests/native.ps1` **26/26 over 328,704 B**; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123
+comparisons / 0 failures**; `tests/bench.ps1` inside every ceiling; `bootstrap/ladder.ps1` **7/7**
+— `karat build` 422,838 B, the C for `karatn` **571,989 B**, one `cc -O2` 566,294 B, the image
+**1,141,248 B** from that compiler and the same from the one it wrote, `karatc` as machine code
+**341,504 B**; `bootstrap/karatn.ps1` **191/191**; `bootstrap/subset.ps1` **11/11 by `karatc`,
+8/8 by `karat build`, 20 refused**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **426
+rows, 0 known, 0 failures**, its fourteenth section the ring boundary and its fifteenth the queue.
+
+`karatn` is untouched by this delivery: source **603,578 B / 16,620 lines / 353 functions / 167
+goals**, `karat build` **881,892 B** (`202 proved / 1480 kept · index 0 / 1065 / 452`), `karat
+native` **887,808 B** (353 fns, 853,923 B of x86-64, 770 strings), its own image **1,141,248 B**.
+
+What the compiler still is not, in the order a scheduler would hit them: no preemption and no
+switch from an interrupt (needs a table and a timer), no supervisor that frees a finished context's
+stack (one arena block leaks per finished context), no TLS, no floating-point state in a context,
+no guard page under one. And two shapes its own front end still will not parse, recorded here so
+the next delivery does not read them as its own defect: an empty function body (`cannot parse near
+byte 10 (check 60)`) and a body ending in `return 0` with no tail expression (`cannot parse near
+byte 65 (check 0)`).

@@ -96,7 +96,11 @@ keeps a heap and gives memory back (`§ 8.91`, `§ 8.96`), holds a task table (`
 since v1.23 — runs a second context of its own and switches stacks to reach it, with no
 operating system in the way (`§ 8.103`), and since v1.24 ends one and hands control back to its
 parent, so three nested contexts run on three stacks and a finished one says so in its handle
-(`§ 8.104`). What the milestone still wants is what the list names:
+(`§ 8.104`), and since v1.25 walks three of them in a run queue with a quantum (`§ 8.105`) — a
+quantum of work and not of a timer, because the ring boundary is measured rather than assumed:
+`cli`, `hlt` and `sti` each end a ring-3 process with status 0xC0000096, and the instruction that
+installs an interrupt table is the same class of instruction (`§ 8.105`). What the milestone still
+wants is what the list names:
 a bootloader, paging, an interrupt table and a timer.
 
 ## 3. Network services
