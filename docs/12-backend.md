@@ -6212,7 +6212,7 @@ floating-point state in a context yet, and `KFIX` is the only thing in this back
 x87 at all), and there is no guard page under the new stack (a context that overflows runs into
 the arena's blocks — the arena's behaviour, not the stack's).
 
-**The trampoline.** `LBL_CTX_ENTER` is eight words: it sets `rbp` to the fresh `rsp`, drops `rsp` to
+**The trampoline.** `LBL_CTX_ENTER` is fifteen instructions: it sets `rbp` to the fresh `rsp`, drops `rsp` to
 the 16-byte boundary, moves the three frame words into the three argument registers (`rcx ← r12`,
 `rdx ← r14`, `r8 ← r15`), `call rax` with `rax ← r13`, and then ends the process:
 

@@ -4312,3 +4312,9 @@ Pass 145 — the two names a regression test needs, and the two facts a gate fou
   common is that the kernel does it. `§ 8.103` and the changelog say "with no operating system in the
   way", which is the claim that survives a hostile reader — and the one that matters, because a
   second context in a bare image is the first step of a kernel that schedules. `fixed`.
+- **R148-08 — a new section said the trampoline was "eight words", which was a number nobody had
+  counted.** `objdump` says fifteen instructions from `push %rbp` to `ud2`, at `0x14000183c` through
+  `0x140001866`; the count is in the section now because it was measured, and the eight was the
+  frame's word count borrowed for a sentence about code. The same disassembly is what shows the two
+  absolute addresses `no-os.ps1` asserts — the trampoline at `0x14000183c` and `worker` at
+  `0x140001868` — so the row and the sentence describe the same fifteen instructions. `fixed`.
