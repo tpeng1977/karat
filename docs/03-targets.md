@@ -94,7 +94,9 @@ interrupts → timer → serial console → a small shell, every crate `#[no_all
 shell's one arena, and the shell itself written in Karat. A bare image already carries the pieces below that list: it prints a number (`12 § 8.101`),
 keeps a heap and gives memory back (`§ 8.91`, `§ 8.96`), holds a task table (`§ 8.100`) and —
 since v1.23 — runs a second context of its own and switches stacks to reach it, with no
-operating system in the way (`§ 8.103`). What the milestone still wants is what the list names:
+operating system in the way (`§ 8.103`), and since v1.24 ends one and hands control back to its
+parent, so three nested contexts run on three stacks and a finished one says so in its handle
+(`§ 8.104`). What the milestone still wants is what the list names:
 a bootloader, paging, an interrupt table and a timer.
 
 ## 3. Network services

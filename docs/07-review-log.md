@@ -4318,3 +4318,85 @@ Pass 145 — the two names a regression test needs, and the two facts a gate fou
   frame's word count borrowed for a sentence about code. The same disassembly is what shows the two
   absolute addresses `no-os.ps1` asserts — the trampoline at `0x14000183c` and `worker` at
   `0x140001868` — so the row and the sentence describe the same fifteen instructions. `fixed`.
+
+## Pass 149 — a context that finishes, and two words a switch must read (2026-12-28, v1.24)
+
+- **R149-01 — the hole this delivery fills was named by the last one, and naming it was the whole
+  fix.** `§ 8.103` ended with "a context that returns ends the process, so a program that wants
+  scheduling has to be its own scheduler and never return", and called a timer and an interrupt
+  table "the next delivery's problem". v1.24 spent itself on the other half of the ending instead:
+  `__ctx_exit` marks a context finished and hands control to its parent, so a context can end
+  without ending the machine, and root → mid → leaf works. The correction is written in place
+  (`§ 8.103`'s closing paragraph) and the feature in `§ 8.104`; the timer is still owed, and
+  `§ 8.103` now says so rather than promising it. `fixed`.
+- **R149-02 — a store of a small constant to memory is two instructions, and one instruction
+  produced a state word of `0xffffffffc18b4801`.** `mov qword [rcx+24], 1` was emitted as `48 C7
+  41 18 01`: `C7 /0` takes a **sign-extended imm32** and there is no imm8 form of `mov r/m64`, so
+  the bytes that followed (`48 8b c1`, `mov rax, rcx`) were decoded as the immediate and the
+  context's state word became a negative number with a `mov` opcode in it. The crate printed
+  `mid sees leaf state -1047836671` — the encoding, printed — and `objdump` is what found it. The
+  fix is `mov $0x1,%eax; mov %rax,0x18(%rcx)`, and `§ 8.104` writes the encoding rule down beside
+  the routine, because this is the second delivery in a row where a hand-written encoding and a
+  hand-written comment disagreed (R148-02 was the first). `fixed`.
+- **R149-03 — the parent came out of `%r15`, which is a promise to the caller and not a fact about
+  the callee.** `§ 8.103`'s trampoline leaves the handle in `%r14` and the parent in `%r15`,
+  and a context body is entitled to use both: callee-saved says what a function preserves for
+  whoever called it, not what it may keep for itself. So `__ctx_exit` reads element 1 out of the
+  handle it was handed, at the cost of one load, and `§ 8.104` states the reason rather than
+  leaving a reader to infer that registers are a protocol. `fixed`.
+- **R149-04 — "the two ways a switch cannot resume" was a count nobody had exercised.**
+  `__ctx_switch`'s guard refuses two different blocks — one whose state word says finished, one
+  whose stack pointer was never saved — and the gate had a program for the first and none for the
+  second, so the arm was a branch with a comment. A third program (`__ctx_switch(root, zeros(3))`)
+  was built and run: **status 72, zero bytes on stdout, zero on stderr**. The gate's comment,
+  its claim line in the header and its summary row all said "two" and now say three, and `§ 8.104`
+  names each of the three in one sentence. `fixed`.
+- **R149-05 — a guard that reads a third element breaks a crate whose handle had one.** The v1.23
+  crate `examples/no-os-ctx` hands its root to a worker with `__ctx_switch(me, root)`, so the
+  worker's switch reads `root[2]` — and the root was `zeros(1)`, which is an out-of-bounds read
+  that happens to land on the next block's head, and the run ended with status 72 where the
+  crate's own `expected` says 3. The root is `zeros(3)` now, with the reason written in the crate
+  and in `§ 8.104` (a root a context hands control back to is switched *into* as well), and the
+  34 bytes on stdout and the status 3 did not change — which is the point: the fix was in the
+  program, not in what the program proves. `fixed`.
+- **R149-06 — the "nothing is paid for by crates that do not ask" claim had to be re-measured,
+  because two routines and a third scanned name were added.** `names_ctx` looks for `__ctx_exit`
+  beside `__ctx_new` and `__ctx_switch`, and `emit_ctx_exit`/`emit_ctx_bad` are emitted only
+  inside `if S[S_CTX] == 1`. `examples/no-os` is still **10,752 B** and `examples/no-os-num`
+  still **8,704 B** — the sizes v1.22 wrote — while the crate that asks is 9,728 B and the one
+  from v1.23 is 9,216 B. Two numbers a reader can re-measure, in `§ 8.104` and in the changelog. `fixed`.
+- **R149-07 — a new label is a new number in two places, and the second one is the one that gets
+  forgotten.** `LBL_CTX_EXIT` and `LBL_CTX_BAD` are 242 and 243, so `LBL_FIRST` moved 242 → 244,
+  and `bare_carries` has to name both or a bare image's call to `__ctx_exit` is refused as a call
+  to a routine it does not have. The two places are stated in `§ 8.104` by name (`bare_carries`
+  and the `emit_runtime` block), so a reader adding a fourth name knows there are two lists and
+  both are checked by section 13 of the freestanding gate, which builds the crate that calls all
+  three. `fixed`.
+- **R149-08 — `00 § Canonical numbers` was a version behind in nine rows, and four of them had
+  been behind since v1.16.** Thirty-one example crates → **thirty-two**; the row that read
+  "11 of 31" reads "11 of **32**" and the remaining 20 is **21**; the subset gate's tail read
+  17 refused → **19**; `39 crates (41 files)` → **40 (42)**; the direct fixpoint 879,616 → **887,808**
+  B and its image 1,131,008 → **1,141,248**; karatn's source 16,462 → **16,620** lines and 350 →
+  **353** functions; the three censuses 100 files / 189,128 tokens / 859 functions / 18,094
+  statements → **101 / 190,379 / 865 / 18,220** with **1,323** items on the shape side; and
+  `karatn`'s C for itself 538,483 → **571,989** B, while the `karat build` binary that writes
+  `karatn-c.exe` is **881,892** B and writes the same **1,141,248** bytes as the native one. The
+  instructions did not move; the count of what exists did, and that is what the table is for. `fixed`.
+- **R149-09 — four rows of the canonical table were measured at the version that wrote them
+  and never re-measured, so three claims in it were false.** `00 § Canonical numbers` said
+  `no-os-heap` is a **10,240**-byte image with **256 B** of its arena used and `no-os-print` a
+  **7,168**-byte image, and that `no-os-entry`'s two images start at entries `14FE` and `1623`.
+  Built again today: **10,752 B** with **320 B** used (`12 § 8.91`'s own gate row prints both
+  numbers), **8,192 B**, and entries **`17F5`** and **`192F`**. The sizes moved when the crates
+  did — `no-os-heap` grew a `free` list in v1.19 and `no-os-print` grew a number printer in v1.22
+  — and nobody re-read the row. The four rows now carry what the gate prints, and `§ 8.91`,
+  `§ 8.92` and the changelog keep the numbers of the version that measured them, because a dated
+  record is a record and the canonical table is not. `fixed`.
+- **R149-10 — the freestanding gate's row count was written down as 391 and the gate printed
+  394.** The same delivery's `§ 8.104` said "391 ok" and "22 rows more than v1.23's 369"; two
+  numbers that cannot both be right (394 − 369 = 25), and the gate prints 394. The sentence now
+  reads **394** and **25**, and the three census rows in `00` — 101 files / 190,379 tokens /
+  1,323 items / 865 functions / 18,220 statements — carry what `diff`, `shape` and `census`
+  printed, which is what `R149-08` claimed for them before the file had been changed. The rule
+  this pass keeps re-learning: a number that appears in two places is two chances to be wrong,
+  and the one that is checked by a gate is the one to copy from. `fixed`.

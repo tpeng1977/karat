@@ -1,3 +1,95 @@
+## v1.24 — a context that finishes: `__ctx_exit`, a state word, and status 72
+
+`v1.23` gave a bare image a second stack and one instruction that changes stacks, and it said the
+honest thing about what it lacked: a context that returns ends the process, because there is no
+supervisor to hand its value back to. That is right for a demo whose last line is the answer, and
+wrong for a scheduler — a task that finishes must not stop the machine. This delivery is the other
+half: a context says it is done, and control goes back to whoever made it.
+
+**A third name, and one element the program can read.** `__ctx_exit(me)` takes the handle a context
+was handed — the second argument of every context function — so a context that made children passes
+its own along and a child's exit comes back to it. The handle is three elements now:
+
+- `[0]` — the stack pointer a later switch loads. Written by `__ctx_switch` and by `__ctx_exit` on
+  their way out.
+- `[1]` — the parent, written once by `__ctx_new`. `__ctx_exit` reads it here rather than from
+  `%r15`, because callee-saved is a promise to the caller and not a fact about a body that is
+  entitled to use the register.
+- `[2]` — `0` while the context is live, `1` once it has finished. An ordinary array read, so a
+  program checks what it scheduled: `a[2]` after a handoff is the fact "this finished".
+
+**`__ctx_exit` is 23 instructions and 60 bytes**, with no frame of its own — a frame would be written
+on the stack it is about to hand over. Six pushes, the parent out of element 1, `1` into element 2,
+this `rsp` into `[0]`, the parent's `rsp` out of its `[1]`, six pops, `ret` into the parent's own
+switch. A root has no parent (`[1]` is `0`), and an exit from a root is refused.
+
+**Two blocks a switch may not resume, and status 72.** `__ctx_switch` grew a guard before it loads a
+stack pointer, because `ret` into nothing is the failure mode of every hand-written scheduler: a
+context whose state word says finished (`[2] != 0`), or a block whose stack has never been saved
+(`[0] == 0`), ends the process with **status 72 and no output** — no words, because neither routine
+has a frame to assemble a sentence in (the precedent is `§ 8.11`'s silent store trap). 72 and not
+70, so a test can tell a switch handed an impossible block from an index that was out of bounds.
+
+**`examples/no-os-super`** is the crate that proves nesting: `main` makes `mid` from the root and
+`mid` makes `leaf` from itself, so `leaf`'s exit returns into a context suspended inside a switch it
+made. Five lines come out — `root spawns mid state 0`, `mid 7 spawns leaf state 0`, `leaf 107
+running state 0`, `mid sees leaf state 1`, `root sees mid state 1` — the image is **9,728 B**,
+`PE32+`, import directory `(0, 0)`, no `kernel32` in it, it writes **119 bytes** equal to its
+`expected` with an empty stderr and exits **7** (`main`'s value, reached after both children handed
+control back). Three programs the gate writes and builds on the spot — a second switch into a
+finished context, an `__ctx_exit` on a root, and a switch into a `zeros(3)` nothing has ever been
+saved into — each end with status 72 and nothing on either stream.
+
+**One crate had to change, and its claim did not.** `examples/no-os-ctx` hands its root to a worker
+with `__ctx_switch(me, root)`, and the guard now reads `root[2]`; with the v1.23 root of `zeros(1)`
+that read was out of bounds and the run ended 72 where the crate's own expectation says 3. The root
+is `zeros(3)`, with the reason written beside it — a root a context hands control back to is
+switched *into* as well — and the **34 bytes** and the status **3** are unchanged.
+
+**On demand, and re-measured.** `names_ctx` scans for a third name (`__ctx_exit`), `LBL_CTX_EXIT` and
+`LBL_CTX_BAD` are 242 and 243 so `LBL_FIRST` moved 242 → 244, and `bare_carries` names both or a bare
+image's call would be refused as a routine it does not have. `examples/no-os` is still **10,752 B**
+and `examples/no-os-num` still **8,704 B** — the sizes v1.22 wrote.
+
+**One defect, and it was an encoding that read as a comment.** `mov qword [rcx+24], 1` came out as
+`48 C7 41 18 01`: `C7 /0` takes a sign-extended imm32, there is no imm8 form of `mov r/m64`, so the
+decoder swallowed the next instruction as its immediate and the state word became
+`0xffffffffc18b4801`. The crate printed `mid sees leaf state -1047836671` — the encoding, printed —
+and `objdump` is what found it; the fix is `mov $0x1,%eax; mov %rax,0x18(%rcx)`. A store of a small
+constant to memory is two instructions in this emitter.
+
+**Two claims in the record corrected.** `§ 8.103` said the handle was one element, gave `no-os-ctx`
+five `syscall`s / two `mov $0x2c` / one `mov $-1`, and called a timer and an interrupt table "the
+next delivery's problem". The handle is three elements, the counts are six / three / two with the
+same 34 bytes and the same status 3, and the timer did not arrive — this delivery spent itself on
+the ending, and `§ 8.104` says so. `§ 8.104` carries the routine, the guard, the reasons, the
+measurements and a list of what is still missing: no preemption, no interrupt-driven switch, no
+supervisor that frees a finished context's stack (a program that makes one context per task leaks
+one arena block per task), no TLS, no x87/SSE control-word save, no guard page.
+
+**Fifteen gates green on this tree.** `karat check` over **40 crates (42 files)**: 0 errors, the four
+`W-0501`/`W-0502` in `karatn` the only warnings; `tests/run.ps1` 6/6; `tests/agree.ps1` **39 checks / 0 failures** (11 crates inside
+`karatc`'s subset, 24 refused by name), its last row the compiler reproducing the same
+**1,141,248**-byte image; `diff` **101
+files / 190,379 tokens / 0**; `shape` **1,323 items**, 1 skipped declaration form, **0**; `census`
+**865 functions / 18,220 statements / 0**; `selfhost` the C fixpoint at **159,399** B (stage 2
+353,074 B, FNV-1a `D53FB452B7EE1D43`) and 4/4; `tests/native.ps1` **26/26** over **328,704** B of
+image; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123 comparisons / 0**; `bootstrap/karatn.ps1`
+**191/191**; `tests/bench.ps1` four kernels inside their ceilings; `bootstrap/ladder.ps1` **7/7** —
+`karat build` 422,838 B, the C for `karatn` **571,989** B, one `cc -O2` 566,294 B, then **1,141,248**
+bytes from that compiler and the same from the one it wrote, and `karatc` as machine code
+**341,504** B writing the same 571,989; `bootstrap/subset.ps1` **11/11** by `karatc`, **8/8** by
+`karat build`, **19** refused by name; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1`
+**394 ok / 0 known / 0 fail**.
+
+`karatn` is **603,578 B / 16,620 lines / 353 functions / 167 goals**; `karat build` writes it as
+**881,892 B**, `karat native` as **887,808 B** (853,923 B of x86-64, 770 strings), and it compiles
+itself into **1,141,248 B** — identical from the pipe, from an argument, from the file it writes and
+from the C route. 
+
+`` `karat run` `` because a function is not a value it can call, `` `karat build` `` because `__ctx_exit`
+is not a builtin it implements, and `karatc` with ``a call to `__ctx_exit`: this unit declares no
+function of that name``.
 ## v1.23 — a second context: a stack of its own, and one instruction that changes stacks
 
 `v1.21` gave a bare image a task table: it can start a function, wait for it and read its answer.

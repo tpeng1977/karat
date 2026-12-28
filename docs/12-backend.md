@@ -6286,6 +6286,163 @@ never return), no floating-point state, no guard page. The first two are what an
 needs and what this delivery does not have: they need a timer and an interrupt table, and that is
 the next delivery's problem, not this one's.
 
+**Corrected at v1.24 (`8.104`).** Four claims above were true of this delivery and are not true of
+the tree now. The handle is **three elements**, not one: element 1 is the parent and element 2 is
+whether the context has finished, which is what `__ctx_exit` writes and what a parent reads as
+`a[2]`. `__ctx_switch` grew a guard, so a switch into a finished context or into a block whose
+stack has never been saved ends the process with status 72 instead of `ret`ing into nothing; that
+adds the refusal's `syscall` and its two immediates to the counts below, so `examples/no-os-ctx`'s
+image now carries **six** `syscall`s, **three** `mov $0x2c,%eax` and **two**
+`mov $0xffffffffffffffff,%rcx`, while its **34 bytes** and its status **3** are unchanged.
+`examples/no-os-ctx`'s root is `zeros(3)`, because a root that a context hands control back to is
+switched *into* as well. And "no nested contexts beyond the chain a program builds itself" was a
+sentence this delivery could write only because nothing exercised the chain: `examples/no-os-super`
+runs root → mid → leaf, and it works. "A context that returns ends the process" is still true;
+`__ctx_exit` is the other ending, written down in `8.104`. And "the next delivery's problem" above
+was the wrong promise: v1.24 spent itself on the ending and not on the timer, so a timer and an
+interrupt table are still the item `8.104` leaves behind.
+
+### 8.104 A context that finishes: `__ctx_exit`, a state word, and the two blocks a switch may not resume
+
+`8.103` gave a bare image a stack of its own and the one instruction that changes stacks, and it
+left one hole *named* rather than hidden: a context function that **returns** ends the process,
+because there was no supervisor to hand its value back to. That is right for a demo whose last
+line is the answer, and wrong for a scheduler — a task that finishes must not stop the machine.
+This delivery fills the hole from the other side: the context says it is done, and control goes
+back to whoever made it.
+
+**One name, and one word the program can read.** `__ctx_exit(me)` takes the handle a context was
+handed — the second argument of every context function (`8.103`) — so a context that made children
+passes its own to a child and a child's exit comes back to it. The handle is **three elements**
+now:
+
+| element | written by | means |
+|---|---|---|
+| `[0]` | `__ctx_switch` on the way out, `__ctx_exit` on the way out | the stack pointer a later switch loads |
+| `[1]` | `__ctx_new` | the parent this context hands control back to |
+| `[2]` | `__ctx_exit` | `0` while the context is live, `1` once it has finished |
+
+Elements 1 and 2 are ordinary array reads, so a program checks what it scheduled: `a[2]` after a
+handoff is the fact "this finished", which is exactly what `examples/no-os-super` prints. A root
+that a context hands control back to is switched *into* as well, so a root is `zeros(3)` and not
+`zeros(1)` — that is why `examples/no-os-ctx` changed its root to three elements in the same
+delivery, and why its **34 bytes** and its status **3** did not change.
+
+**The routine, in the image.** `__ctx_exit` is 23 instructions and **60 bytes** —
+`0x140001884`–`0x1400018bf` in `examples/no-os-super`'s image — with no frame of its own, because
+a frame would be written on the stack it is about to hand over. Its four steps are the four words
+that make an ending different from a return:
+
+```asm
+140001884:  push %rbx ; push %rbp ; push %r12 ; push %r13 ; push %r14 ; push %r15
+14000188e:  mov    0x10(%rcx),%rdx    ; element 1: the parent
+140001892:  test   %rdx,%rdx
+140001895:  je     0x1400018c0        ; a root has no parent: refuse, below
+14000189b:  mov    $0x1,%eax
+1400018a0:  mov    %rax,0x18(%rcx)     ; element 2: this context is done
+1400018a4:  mov    %rcx,%rax ; add $0x8,%rax ; mov %rsp,(%rax)   ; where it stopped
+1400018ae:  mov    0x8(%rdx),%rax ; mov %rax,%rsp               ; the parent's stack
+1400018b5:  pop %r15 ; pop %r14 ; pop %r13 ; pop %r12 ; pop %rbp ; pop %rbx
+1400018bf:  ret                        ; into the parent's own switch
+```
+
+The six pushes are never popped by this routine — there is no context left to pop them for. They
+stay at the top of the block the arena carved, and the parent's six pops take the parent's own
+words out of the parent's own stack. Nothing frees the finished block: a supervisor would, and
+there is none, so a program that makes a context per task and finishes each one leaks its stack
+block. That is written here rather than hidden; the arena has `free` (`8.94`) and mark/release
+(`8.99`), so a supervisor the language does not have yet could hand it back.
+
+**Why the parent comes out of the handle and not out of a register.** `r14` holds the handle and
+`r15` the parent when the trampoline calls a context (`8.103`), but a *function body* is free to
+use both: callee-saved is a promise to the caller, not to the callee's own arithmetic. So the
+parent is read from element 1, and the cost is one load.
+
+**Two blocks a switch may not resume, and status 72.** `__ctx_switch` grew a guard before it loads
+a stack pointer, because `ret` into nothing is the failure mode of every hand-written scheduler:
+
+```asm
+140001825:  mov %rcx,%rax ; add $0x8,%rax ; mov %rsp,(%rax)    ; save this context
+14000182f:  mov 0x18(%rdx),%rax ; cmp $0x0,%rax
+140001837:  jne 0x1400018c0                                     ; element 2 says done
+14000183d:  mov 0x8(%rdx),%rax ; test %rax,%rax
+140001844:  je  0x1400018c0                                     ; never suspended
+```
+
+Either word being wrong — a finished context (`[2] == 1`) or a block whose stack has never been
+saved (`[0] == 0`, which is what a root that has not yet switched away from looks like) — ends the
+process with **status 72 and no output**, reached by the same block a parent-less `__ctx_exit`
+reaches. No words, because neither routine has a frame to assemble a sentence in: the same reason
+a store past the end of an array exits 70 with nothing on either stream (`8.11`). 72 rather than
+70, so a test can tell a switch handed an impossible block from an index that was out of bounds.
+
+**Nesting works, and the crate proves it.** `examples/no-os-super` makes `mid` from the root and
+`mid` makes `leaf` from itself, so `leaf`'s exit returns into a context that is *itself suspended
+inside a switch it made*. Five lines come out, and the process ends with `main`'s **7**:
+
+```
+root spawns mid state 0        element 2 is 0 while a context is live
+mid 7 spawns leaf state 0      arg is 7, and arg + 100 is what leaf is handed
+leaf 107 running state 0       a third stack, and its own state word is still 0
+mid sees leaf state 1          leaf exited; the code that made it reads the fact
+root sees mid state 1          and mid exited the same way, into the root
+```
+
+**Measured.** `karatn --bare examples/no-os-super/src/main.krt` writes **9,728 B**: a `PE32+` whose
+import directory is `(0, 0)` and whose bytes never contain `kernel32`. Run as a process it writes
+**119 bytes**, equal to its `expected` (five lines, each with its newline), with an empty stderr,
+and exits **7** — `main`'s value, reached after both children had handed control back rather than
+inside one. `objdump` counts **six** `syscall`s (three writes, the entry epilogue, the trampoline,
+the refusal), **three** `mov $0x2c,%eax`, **two** `mov $0xffffffffffffffff,%rcx`, **one** store into
+`0x18(%rcx)`, **one** load out of `0x10(%rcx)` and **one** `call *%rax`. The other two engines
+refuse the crate in one line each:
+
+```
+$ karat run examples/no-os-super
+error: runtime: `mid` is a function; call it with `()`
+$ karat build examples/no-os-super
+error[E-0001]: `c` backend: `__ctx_exit` is not a builtin the `c` backend implements
+```
+
+and `karatn` without `--bare` says ``karatn: `__ctx_exit` builds a stack of its own, and this image
+has an operating system that can make one (12 § 8.103)``, exit 65 and no image on disk. `karatc` refuses the crate the
+way it refuses the other bare builtins, exit 65 and no C: ``karatc: a call to `__ctx_exit`: this
+unit declares no function of that name (12 § 8.13)``.
+
+**The refusals, measured rather than described.** Three programs are written in
+`bootstrap/no-os.ps1` § 13, one for each refusal a hand-off can reach: a
+second switch into a context that has finished (`[2] == 1`), an `__ctx_exit` on a root with no
+parent (`[1] == 0`), and a switch into a `zeros(3)` nothing has ever been saved into (`[0] == 0`).
+All three end with **status 72**, **zero bytes on stdout** and **zero on stderr** — measured as
+exit codes and sizes, not read off the source.
+
+**Nothing is paid for by crates that do not ask.** `names_ctx` scans for a **third** name now
+(`__ctx_exit`, ten bytes) beside `__ctx_new` and `__ctx_switch`, and the two new routines are
+emitted only when `S[S_CTX]` is set: `examples/no-os` is still **10,752 B** and `examples/no-os-num`
+still **8,704 B**, the sizes v1.22 wrote. `LBL_FIRST` moved 242 → 244 for `LBL_CTX_EXIT` and
+`LBL_CTX_BAD`, and `bare_carries` names both, so a call to either is a call a bare image is allowed
+to make.
+
+**One bug worth recording, because it was an encoding that read as a comment.** `mov qword
+[rcx+24], 1` was written as `48 C7 41 18 01` — `C7 /0` takes a **sign-extended imm32**, there is no
+imm8 form of `mov r/m64` — so the decoder swallowed the next instruction (`48 8b c1`, `mov rax,
+rcx`) as its immediate: the state word became `0xffffffffc18b4801` and `add rax, 8` ran on garbage.
+The crate printed `mid sees leaf state -1047836671`, and that number *is* the encoding; the fix is
+two instructions, `mov $0x1,%eax; mov %rax,0x18(%rcx)`. A store of a small constant to memory is
+two instructions in this emitter, and the reason this was caught is that the routine was read back
+with `objdump` instead of trusted to its comment.
+
+**`karatn` grew by it**: source **603,578 B / 16,620 lines / 353 functions / 167 goals**, the
+`karat build` binary **881,892 B**, `karat native` **887,808 B / 853,923 B of x86-64 / 770 strings**,
+and its own image **1,141,248 B**. The freestanding gate reports **394 ok / 0 known / 0 fail**
+(25 rows more than v1.23's 369).
+
+**What this is still not.** No preemption — a switch happens when a context says so — no
+interrupt-driven switch, no supervisor that frees a finished context's stack, no TLS, no x87/SSE
+control-word save and no guard page: `8.103`'s list stands. This delivery removes exactly one entry
+from it. "A context that returns ends the process" is still true; a program now chooses between
+the two endings, and the choice is written in the source.
+
 ## 9. Every core, and the device when there is one
 
 

@@ -2916,3 +2916,54 @@ second context.
 fns, 845,696 B of x86-64, 769 strings), its own image **1,131,008 B**. What it still is not: no
 preemption, no switch from an interrupt, no TLS, no floating-point state in a context, no guard page
 under one — the first two need a timer and an interrupt table.
+
+## Baseline, re-measured 2026-12-28, after a context learned to finish
+
+`v1.23` ended with a hole it named rather than hid: a context that **returns** ends the process,
+because no supervisor exists to hand its value back. `v1.24` is the other ending. `__ctx_exit(me)`
+writes `1` into the handle's third element — the handle is **three elements** now, `[0]` the stack
+pointer, `[1]` the parent (read from there and not from `%r15`, because callee-saved is a promise to
+the caller), `[2]` `0` live / `1` done — saves this `rsp` into `[0]`, loads the parent's `rsp` out of
+its `[1]` and `ret`s into the parent's own switch. It is 23 instructions and 60 bytes, `0x140001884`
+through `0x1400018bf`, with no frame of its own. `__ctx_switch` grew two guards before it loads a
+stack pointer (`0x14000182f` for a finished context, `0x14000183d` for a block nothing ever saved)
+and `__ctx_exit` one (`0x140001895` for a root with no parent); each of the three ends the process
+with **status 72 and no words**, because neither routine has a frame to assemble a sentence in.
+`examples/no-os-super` runs root → mid → leaf: 9,728 B, no import table, 119 bytes on stdout equal
+to its `expected`, exit 7, six `syscall`s / three `mov $0x2c,%eax` / two `mov $-1`. `examples/no-os-ctx`
+had to change its root from `zeros(1)` to `zeros(3)` — the guard reads `root[2]`, and an
+out-of-bounds read had made the v1.23 crate exit 72 instead of 3 — and its 34 bytes and status 3
+did not move.
+
+The bug of the delivery, recorded because it looked like a comment: `mov qword [rcx+24], 1` emitted
+as `48 C7 41 18 01`, where `C7 /0` takes a sign-extended imm32 and the decoder swallowed the next
+instruction as the immediate, so the state word became `0xffffffffc18b4801` and the crate printed
+`mid sees leaf state -1047836671`; the fix is `mov $0x1,%eax; mov %rax,0x18(%rcx)`, and `objdump`
+is what found it. `§ 8.103` was corrected in place — one element → three, five `syscall`s / two
+`mov $0x2c` / one `mov $-1` → six / three / two, and "the next delivery's problem" (a timer and an
+interrupt table) was the wrong promise, because this delivery spent itself on the ending.
+
+`check examples vendor bootstrap` exits 0 over **40 crates / 42 files**, 0 errors and the four
+long-standing `W-0501`/`W-0502` in `karatn`'s own source (`--deny-warnings` is therefore exit 2; the
+plain form is the exit-0 claim); `tests/run.ps1` 6/6; `tests/agree.ps1` **39 checks / 0 failures** (11
+crates inside `karatc`'s subset, 24 refused by name, the last three rows the ladder); `bootstrap/diff.ps1`
+**101 files / 190,379 tokens / 0 mismatches**; `bootstrap/shape.ps1` **101 files / 1,323 items / 0**
+(1 declaration form skipped); `bootstrap/census.ps1` **101 files / 865 functions / 18,220 statements /
+0**; `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`), stage 2 353,074 B,
+4/4, the runtime header still 92,011 B; `tests/native.ps1` **26/26 over 328,704 B**;
+`tests/proofs.ps1 -Fuzz 30` **21 crates / 123 comparisons / 0 failures**; `tests/bench.ps1` inside
+every ceiling; `bootstrap/ladder.ps1` **7/7** — `karat build` 422,838 B, the C for `karatn`
+**571,989 B**, one `cc -O2` 566,294 B, the image **1,141,248 B** from that compiler and the same from
+the one it wrote, and `karatc` as machine code **341,504 B** writing the same 571,989; `bootstrap/karatn.ps1`
+**191/191** — stage 0 **887,808 B** (native) and **881,892 B** (C route), the fixpoint image
+**1,141,248 B** from the pipe, from a filename, from the compiler's own `write_bytes` and again from
+the compiler that image is; `bootstrap/subset.ps1` **11/11 by `karatc`, 8/8 by `karat build`, 19
+refused**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **394 rows, 0 known, 0 failures**, its
+thirteenth section the ending.
+
+`karatn` itself: source **603,578 B / 16,620 lines / 353 functions / 167 goals**, `karat build`
+**881,892 B** (`202 proved / 1480 kept · index 0 / 1065 / 452`), `karat native` **887,808 B** (353
+fns, 853,923 B of x86-64, 770 strings), its own image **1,141,248 B**. What it still is not: no
+preemption, no switch from an interrupt, no supervisor that frees a finished context's stack (one
+arena block leaks per finished context), no TLS, no floating-point state in a context, no guard page
+under one — the first two need a timer and an interrupt table, which this delivery did not build.
