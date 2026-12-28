@@ -1,0 +1,114 @@
+//! no-os-gate: one gate, sixteen bytes, written into a table the process owns (`12 § 8.107`).
+//!
+//! `12 § 8.106` ended with two instructions and a status each: `lidt` at ring 3 gives
+//! 0xC0000096 (a privileged instruction) and `sidt` gives 0xC0000005 (it executes, and faults on
+//! the store because the address it was handed is the first page, which is never mapped). Both
+//! tables in that section were empty — the address was a literal, and the crate could not name a
+//! buffer of its own.
+//!
+//! This crate takes that last step, and it turns out the language could always do it: `__bptr`
+//! answers the address of a block's first payload byte (`12 § 8.68`), so a `zeros(512)` table is
+//! a place this program can point at. The gate is built there, byte by byte, out of three things
+//! a process really has — a selector, a type word, and the code address of a function —
+//! `__caddr(handler)` for the third. Every byte is read back through `__load8` and compared with
+//! the value that was written, so the sixteen bytes printed below are the table, not a plan for
+//! one.
+//!
+//! The table is now legal in every field an x86-64 gate has: present, DPL 0, a 64-bit interrupt
+//! gate, a real handler, and a limit of 4,095 over 256 gates. `lidt` still ends the process with
+//! 0xC0000096, because what it checks first is not the descriptor but the caller. That is the
+//! distinction this version measures: at v1.26 nothing could be installed and the reason could
+//! have been the address; here the address is mapped, the bytes are correct, and the answer is
+//! the same — an interrupt table is a process's object to *build* and a kernel's to *install*.
+//!
+//! The sixteen bytes of gate 0, in the order `__store8` writes them:
+//!
+//!   [0..2]   the handler's bits 0–15          `__caddr(handler)` & 0xFFFF
+//!   [2..4]   0x0008, the kernel code selector  the selector a ring-3 process runs under
+//!   [4]      IST and the low five type bits    zero: no IST, and 0x8E's low nibble is the gate
+//!   [5]      0x8E                             present, DPL 0, 64-bit interrupt gate
+//!   [6..8]   the handler's bits 16–31
+//!   [8..12]  the handler's bits 32–63          an image is loaded at 0x140001000, so these
+//!   [12..16] reserved                         bytes are not decoration
+//!
+//! `type 142` below is 0x8E in decimal: the printer this image carries writes `i64`, and a
+//! hexadecimal slot would be a second feature measured in the same version as this one.
+
+/// The kernel code selector a ring-3 process runs under: index 1 of the GDT, ring 0.
+const SEL: i64 = 8;
+
+/// Present (bit 15), DPL 0 (bits 13–14), 64-bit interrupt gate (type 0xE): `0x8E00`, whose high
+/// byte is 142.
+const GATE: i64 = 142;
+
+/// The handler this gate names. It is never entered — the process dies before the table is
+/// installed — and it exists so that the sixty-four offset bits of the gate point at code that
+/// is really there (`__caddr`).
+fn handler() -> i64 {
+    0
+}
+
+/// A pattern whose eight bytes are distinguishable one at a time: `10 00 00 00 00 8E 08 00`.
+/// It exists to answer the one question `__store8` cannot answer by itself — *whose* memory
+/// `__bptr` named — by writing an `i64` through the array and reading its bytes back.
+const PROBE: i64 = 0x00088E0000000010;
+
+fn main() {
+    let table = zeros(512);
+    let base = __bptr(table);
+    let h = __caddr(handler);
+    let bytes = len(table) * 8;
+
+    // Identity first: `probe[0]` is the array's own store, and these eight bytes are `__bptr`'s
+    // idea of where that word lives. Equal bytes are what makes "the address is a block the
+    // program owns" a measurement rather than a hope.
+    let probe = zeros(1);
+    let pbase = __bptr(probe);
+    probe[0] = PROBE;
+    println!("probe bytes {} {} {} {} {} {} {} {}", __load8(pbase), __load8(pbase + 1), __load8(pbase + 2), __load8(pbase + 3), __load8(pbase + 4), __load8(pbase + 5), __load8(pbase + 6), __load8(pbase + 7));
+
+    __store8(base, h % 256);
+    __store8(base + 1, h / 256 % 256);
+    __store8(base + 2, SEL % 256);
+    __store8(base + 3, SEL / 256);
+    __store8(base + 4, 0);
+    __store8(base + 5, GATE);
+    __store8(base + 6, h / 65536 % 256);
+    __store8(base + 7, h / 16777216 % 256);
+    __store8(base + 8, h / 4294967296 % 256);
+    __store8(base + 9, h / 1099511627776 % 256);
+    __store8(base + 10, 0);
+    __store8(base + 11, 0);
+    __store8(base + 12, 0);
+    __store8(base + 13, 0);
+    __store8(base + 14, 0);
+    __store8(base + 15, 0);
+
+    // Every field read back from the table rather than remembered from the writes: the eight
+    // offset bytes in three pieces, the selector word, the type word, and the three reserved
+    // spans. A byte that did not land makes one of these false.
+    let off_lo = (__load8(base) == h % 256) && (__load8(base + 1) == h / 256 % 256);
+    let off_mid = (__load8(base + 6) == h / 65536 % 256) && (__load8(base + 7) == h / 16777216 % 256);
+    let off_hi = (__load8(base + 8) == h / 4294967296 % 256) && (__load8(base + 9) == h / 1099511627776 % 256);
+    let off_ok = off_lo && off_mid && off_hi;
+    let sel_ok = (__load8(base + 2) == SEL % 256) && (__load8(base + 3) == SEL / 256);
+    let typ_ok = (__load8(base + 4) == 0) && (__load8(base + 5) == GATE);
+    // The handler is an address below 2^48 on this machine, so bytes 10 and 11 are zero — and
+    // `off_hi` would still be true if they were not, which is why they are checked apart.
+    let res_ok = (__load8(base + 10) == 0) && (__load8(base + 11) == 0) && (__load8(base + 12) == 0);
+    let res_ok2 = (__load8(base + 13) == 0) && (__load8(base + 14) == 0) && (__load8(base + 15) == 0);
+    let zero_ok = res_ok && res_ok2;
+
+    println!("table {} words {} bytes", len(table), bytes);
+    println!("gate 0 {} bytes", 16);
+    println!("selector {}", SEL);
+    println!("type {}", GATE);
+    println!("offset ok {}", off_ok);
+    println!("selector ok {}", sel_ok);
+    println!("type ok {}", typ_ok);
+    println!("reserved ok {}", zero_ok);
+    println!("limit {}", bytes - 1);
+    println!("lidt now");
+    lidt(base);
+    println!("lidt returned");
+}

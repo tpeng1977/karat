@@ -1,0 +1,11 @@
+probe bytes 16 0 0 0 0 142 8 0
+table 512 words 4096 bytes
+gate 0 16 bytes
+selector 8
+type 142
+offset ok true
+selector ok true
+type ok true
+reserved ok true
+limit 4095
+lidt now

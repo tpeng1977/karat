@@ -22,12 +22,12 @@
 //! machine does not enforce UMIP: a ring-3 process may read the interrupt table, and what it may
 //! not do is use it. `bootstrap/no-os.ps1` § 16 measures both, one instruction to a program.
 //!
-//! The address is a literal because an image has no way to name one of its own buffers: `[i64]`
-//! is an address and a length at run time, and the language has no cast from an array to the
-//! number `lidt` takes (`12 § 8.88` is why `__store8` takes an address rather than a buffer, and
-//! the same stance decides here). So the crate pins a number that is known unmapped on every
-//! Windows process rather than an object it owns, which is what makes the fault a fact about the
-//! *instruction* and not about the crate.
+//! The address is a literal on purpose, and the sentence that stood here first — "an image has no
+//! way to name one of its own buffers" — was wrong: `__bptr` answers the first payload byte of a
+//! block (`12 § 8.68`), so a `zeros(n)` array is already an address this program can hand to
+//! `lidt`. `examples/no-os-gate` (`12 § 8.107`) is that crate, and it builds a whole gate in its
+//! own table. This one keeps the literal because address 4,096 is known unmapped on every Windows
+//! process: that makes the fault a fact about the *instruction* and not about the table behind it.
 
 /// The first page of the address space: reserved by the loader, never mapped, so a store there
 /// faults no matter who is storing (`12 § 8.106`).

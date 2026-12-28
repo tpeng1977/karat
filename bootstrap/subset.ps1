@@ -189,6 +189,11 @@ $refused = @(
     # this compiler declares no function of that name — ``karatc: a call to `sidt`: this unit
     # declares no function of that name (12 § 8.13)``, one error, exit 65, no C written (§ 8.106).
     @{ name = 'no-os-idt' }
+    # v1.27 adds the crate that writes a gate into that table, and it refuses four names at once:
+    # 'no-os-gate' asks for '__bptr', '__store8', '__load8' and '__caddr', and this compiler
+    # declares none of them. Its first sentence is not one of those — it is a type error on the
+    # `let` that would hold the address — so that is the line this gate quotes, followed by all four names, exit 65.
+    @{ name = 'no-os-gate' }
 )
 
 

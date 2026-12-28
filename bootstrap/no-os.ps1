@@ -52,6 +52,10 @@
 #      ends on work and not on an interrupt: 'cli', 'hlt' and 'sti' are names a bare image carries
 #      and a ring-3 process may not execute, measured as status 0xC0000096 with nothing on either
 #      stream ('12 § 8.105')
+#  13. a gate written into that table — sixteen bytes, a code selector, a type word and a handler's
+#      address taken with '__caddr', every field read back and compared — and 'lidt' ending the
+#      process with 0xC0000096 anyway, because what it checks first is the caller and not the
+#      descriptor: the table is a process's to build and a kernel's to install ('12 § 8.107')
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -66,6 +70,9 @@
 param(
     [string]$Karat = (Join-Path $PSScriptRoot '..\tools\karat\target\release\karat.exe'),
     [string]$Karatn = (Join-Path $PSScriptRoot 'karatn\target\c\karatn.exe'),
+    # The other 'karatn': 'karat native bootstrap/karatn' writes it with no C anywhere. Section 17
+    # uses it when it is here, and says so when it is not, because a gate may not invent a build.
+    [string]$KaratnNative = (Join-Path $PSScriptRoot 'karatn\target\exe\karatn.exe'),
     # A hidden mode, for the one thing a gate host can do exactly once: map a given base and call the
     # image there. Section 9 runs the mark image through it, in its own process ('12 § 8.99').
     [string]$FlatProbe = ''
@@ -190,6 +197,7 @@ if ($FlatProbe -ne '') {
     )
     [IO.File]::WriteAllLines($env:KARAT_FLAT_REPORT, $lines)
     Write-Host ("idt: {0:N0} B, no import table, {1} byte(s) on stdout: a 256-gate table counted by len, and sidt at ring 3 ending at the store rather than at the instruction — the two one-instruction images are 7,168 B each, 0xC0000096 and 0xC0000005" -f $idtBytes, $idtWant.Length) -ForegroundColor Green
+    Write-Host ("gate: {0:N0} B, no import table, {1} byte(s) on stdout: one sixteen-byte gate built from a selector, a type word and `__caddr(handler)`, every field read back, one `lidt` and status 0xC0000096 — the table is the process's and the installation is not" -f $gtBytes, $gtWant.Length) -ForegroundColor Green
     Finish 0
 }
 
@@ -1820,8 +1828,93 @@ Remove-Item $idtH -ErrorAction SilentlyContinue
 $idtHosted = Run-Say $Karatn @($idtSrc, $idtH)
 Check ($idtHosted.code -eq 65 -and $idtHosted.text -match 'is a machine instruction') ("'karatn' without '--bare' refuses the instruction by name, exit 65: {0}" -f ($idtHosted.text -split "`n")[0].Trim())
 Check (-not (Test-Path $idtH)) "and it wrote no image at all"
+# ---- 17. a gate in that table: sixteen bytes a process writes, and the instruction it still cannot use
+#
+# Section 16 left the table empty: 256 gates of zeros, and both instructions measured against an
+# address that was a literal ('12 § 8.106'). This section fills gate 0, and this time the address
+# belongs to the crate: '__bptr' answers the first payload byte of a block ('12 § 8.68'), so the
+# table is memory this program owns, named without a literal anywhere. Three things go into that
+# gate that a ring-3 process really has — a code selector, a type word, and a handler's address
+# taken with '__caddr'.
+#
+# The crate proves the naming before it leans on it: one 'i64' goes in through the *array's* own
+# store and comes back out through '__load8', byte by byte. That is the difference between "the
+# bytes landed somewhere" and "the bytes landed in the table I declared", and it is the first line
+# the image prints. Then sixteen bytes, every field read back and compared with what was written,
+# and then 'lidt' — which ends the process with 0xC0000096 all the same, because the first thing it
+# checks is the caller and not the descriptor ('12 § 8.107').
+#
+# The C route writes this image; when 'karat native bootstrap/karatn' has been built it writes the
+# same bytes, and that row is here too, because an image that only one backend can write is an
+# image of a backend and not of the language ('12 § 8.24').
+$gtCrate = Join-Path $repo 'examples\no-os-gate'
+$gtSrc = Join-Path $gtCrate 'src\main.krt'
+$gtImage = Join-Path $gateTemp 'no-os-gate.exe'
+$gtOffImage = Join-Path $gateTemp 'no-os-gate-native.exe'
+$gtWant = Read-Raw (Join-Path $gtCrate 'expected')
+$gtBytes = 0
+Check ($gtWant.Length -eq 176) ("examples/no-os-gate's 'expected' is 176 bytes — eleven lines, each ending in a newline (got {0})" -f $gtWant.Length)
+
+Remove-Item $gtImage -ErrorAction SilentlyContinue
+$gtK = Run-Say $Karatn @('--bare', $gtSrc, $gtImage)
+Check ($gtK.code -eq 0 -and (Test-Path $gtImage)) ("'karatn --bare' builds examples/no-os-gate (exit {0})" -f $gtK.code)
+if (Test-Path $gtImage) {
+    $gb = [IO.File]::ReadAllBytes($gtImage)
+    $gtBytes = $gb.Length
+    $gpe = [int](U32 $gb 0x3C)
+    $gopt = $gpe + 4 + 20
+    Check ((U16 $gb $gopt) -eq 0x20B) "'no-os-gate.exe' is PE32+"
+    Check ((U32 $gb ($gopt + 120)) -eq 0 -and (U32 $gb ($gopt + 124)) -eq 0) "'no-os-gate.exe' has no import table: directory #1 is '(0, 0)'"
+    Check ([Text.Encoding]::ASCII.GetString($gb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+    Check ($gb.Length -eq 13824) ("and it is 13,824 B — a 4,096-byte table, a bump allocator, and sixteen stores (got {0})" -f $gb.Length)
+
+    $gtRun = Run-Bytes $gtImage
+    Check (Same $gtRun.bytes $gtWant) "the image wrote all 176 bytes of 'expected': the probe, the table counted by len, the four fields read back, the limit, and the instruction named"
+    Check ($gtRun.err.Length -eq 0) "and nothing on the error stream"
+    Check ($gtRun.ended -and $gtRun.code -eq -1073741674) ("and the status is 0xC0000096 — the same status an empty table gave, because the descriptor was never the problem (got {0})" -f $gtRun.code)
+    Check ([Text.Encoding]::ASCII.GetString($gtRun.bytes).IndexOf('lidt returned') -lt 0) "the line after 'lidt' was never printed: the process ended at the instruction"
+
+    $gtDis = Run-Say $objdump @('-d', $gtImage)
+    Check (@($gtDis.text -split "`n" | Select-String -Pattern '0f 01 18').Count -eq 1) "the image carries one 'lidt (%rax)': '0F 01 /3', the byte section 16 predicted and the machine has now confirmed"
+    Check (@($gtDis.text -split "`n" | Select-String -Pattern 'mov    %dl,\(%rcx\)').Count -eq 16) "and sixteen 'mov %dl,(%rcx)' — one store per byte of the gate, which is what a table is"
+
+    if (Test-Path $KaratnNative) {
+        Remove-Item $gtOffImage -ErrorAction SilentlyContinue
+        $gtOn = Run-Say $KaratnNative @('--bare', $gtSrc, $gtOffImage)
+        Check ($gtOn.code -eq 0 -and (Test-Path $gtOffImage)) ("the native 'karatn --bare' builds it too (exit {0})" -f $gtOn.code)
+        if (Test-Path $gtOffImage) {
+            $go = [IO.File]::ReadAllBytes($gtOffImage)
+            Check (Same $go $gb) ("and writes the same {0:N0} B, byte for byte — the sixteen bytes are the language's and not a backend's" -f $gb.Length)
+        }
+        else {
+            Check $false "the native 'karatn --bare' wrote no image for examples/no-os-gate"
+        }
+    }
+    else {
+        Known ("the native 'karatn' is not built here ({0}); 'bootstrap/karatn.ps1' is the gate that holds the two builds together" -f $KaratnNative)
+    }
+}
+else {
+    Check $false "'karatn --bare' wrote no image for examples/no-os-gate"
+}
+
+# The four engines that *have* an operating system, each in its own words. The refusal lands one
+# name earlier than the instruction, and that is the finding: what a hosted engine cannot represent
+# is the address, not the gate — '12 § 8.13' for the unit, '12 § 4' for the C backend.
+$gtChk = Run-Say $Karat @('check', $gtCrate)
+Check ($gtChk.code -eq 0 -and $gtChk.text -match '0 error') ("'karat check' accepts it whole: {0}" -f (($gtChk.text -split "`n") | Where-Object { $_ -match 'checked ' } | Select-Object -First 1).Trim())
+$gtC = Run-Say $Karat @('build', $gtCrate)
+Check ($gtC.code -eq 3 -and $gtC.text -match 'cannot infer the type of') ("'karat build' refuses at the address and not at the gate, exit 3: {0}" -f ($gtC.text -split "`n")[0].Trim())
+$gtR = Run-Say $Karat @('run', $gtCrate)
+Check ($gtR.code -ne 0 -and $gtR.text -match 'unknown function .__bptr.') ("'karat run' has no such function to call: {0}" -f (($gtR.text -split "`n") | Where-Object { $_ -match 'unknown function' } | Select-Object -First 1).Trim())
+$gtHosted = Join-Path $gateTemp 'no-os-gate-hosted.exe'
+Remove-Item $gtHosted -ErrorAction SilentlyContinue
+$gtH = Run-Say $Karatn @($gtSrc, $gtHosted)
+Check ($gtH.code -eq 65 -and $gtH.text -match 'writes to an address') ("'karatn' without '--bare' refuses the store by name, exit 65: {0}" -f ($gtH.text -split "`n")[0].Trim())
+Check (-not (Test-Path $gtHosted)) "and it wrote no image at all"
 Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage, $sliceImage -ErrorAction SilentlyContinue
 Remove-Item $idtImage -ErrorAction SilentlyContinue
+Remove-Item $gtImage, $gtOffImage, $gtHosted -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1850,6 +1943,7 @@ if ($failures.Count -eq 0) {
     Write-Host ("ring3: three one-instruction images, {0:N0} B each, importing nothing, each ending with status 0xC0000096 when it is run — 'cli', 'hlt' and 'sti' are names a ring-3 process may not execute" -f $privBytes) -ForegroundColor Green
     Write-Host ("slice: {0:N0} B, no import table, {1} byte(s) on stdout from three contexts that took four slices of eight units each, status 12 — the quantum is work and the clock is the witness" -f $lb.Length, $sliceWant.Length) -ForegroundColor Green
     Write-Host ("idt: {0:N0} B, no import table, {1} byte(s) on stdout: a 256-gate table counted by len, and sidt at ring 3 ending at the store rather than at the instruction — the two one-instruction images are 7,168 B each, 0xC0000096 and 0xC0000005" -f $idtBytes, $idtWant.Length) -ForegroundColor Green
+    Write-Host ("gate: {0:N0} B, no import table, {1} byte(s) on stdout: one sixteen-byte gate built from a selector, a type word and `__caddr(handler)`, every field read back, one `lidt` and status 0xC0000096 — the table is the process's and the installation is not" -f $gtBytes, $gtWant.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red
