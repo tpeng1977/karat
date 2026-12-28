@@ -180,6 +180,11 @@ $refused = @(
     # its refusal is ``karatc: a call to `__ctx_exit`: this unit declares no function of that name
     # (12 § 8.13)``, exit 65, no C written (`12 § 8.104`).
     @{ name = 'no-os-super' }
+    # v1.25 adds the crate that schedules: the run queue is 'no-os-slice', and its refusal is the
+    # widest one yet — a type error on the `let` that would have held a handle (`cannot type this
+    # 'let'` at line 73) and then each of `rdtsc`, `__ctx_switch` and `__ctx_exit` named as a
+    # function this unit does not declare (12 § 8.13), fourteen errors, exit 65, no C (`12 § 8.105`).
+    @{ name = 'no-os-slice' }
 )
 
 

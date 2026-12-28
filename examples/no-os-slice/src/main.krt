@@ -1,0 +1,137 @@
+//! no-os-slice: a run queue, a quantum, and the clock that says a slice cost time (`12 § 8.105`).
+//!
+//! `12 § 8.104` ended a context and handed control back to whoever made it, which is the piece a
+//! scheduler needs and a single hand-off does not use. This crate is the scheduler that uses it:
+//! three contexts, a queue the root walks in a fixed order, and a *quantum* — `SLICE` units of
+//! work per turn — that decides when a task gives the machine back.
+//!
+//!   karatn --bare examples/no-os-slice/src/main.krt out.exe     (and run it as a process)
+//!
+//! The quantum is a **budget of work and not of time**, and that is a measured limit rather than a
+//! preference: a slice that ended on a clock would end at a different point on every machine, and
+//! this crate's output has to be the same bytes everywhere or a gate cannot compare it. So a task
+//! keeps its own count in its own frame — the handle is three elements and belongs to the routines
+//! (`8.104`), which is why `me[3]` in the first draft of this crate was an index off the end and
+//! the index check turned it into a `ud2` fault at `0xC000001D` — and the clock is the other half
+//! of the claim: each task reads `rdtsc` once at its entry and once at its exit and prints
+//! `clock 1` when the difference was positive. No program can fold that away: the work is four
+//! slices of eight units, and a unit is a forty-turn loop.
+//!
+//! A preemptive slice would end on a timer's interrupt instead, and `12 § 8.105` writes down what
+//! that costs: the interrupt table belongs to ring 0, and `lidt` at ring 3 faults on the first
+//! instruction. The same delivery measures the fault rather than asserting it, because `§ 8.95`
+//! had been asserting it since v1.18: `bootstrap/no-os.ps1` runs `cli()` and `hlt()` at ring 3 and
+//! reads the status the machine gives back.
+//!
+//! What is worked out before the tool is asked:
+//!
+//!   round 0 state 0 0 0   each task took its first slice and handed the machine back
+//!   round 1 state 0 0 0   and its second
+//!   round 2 state 0 0 0   and its third
+//!   task 1 sum 78400 clock 1
+//!   task 2 sum 78560 clock 1
+//!   task 3 sum 78720 clock 1
+//!   round 3 state 1 1 1   the fourth slice is the last: each task exits instead of switching,
+//!                         so element 2 of its handle reads 1 by the time the round's line is
+//!                         printed — the state word `8.104` writes, read by a scheduler
+//!   round 4 state 1 1 1   the queue is walked again and nothing is switched into, because the
+//!                         root only hands a turn to a context whose state word is still 0
+//!   switches 12           three tasks, four slices each
+//!
+//! One unit for argument `a` is `2340 + 40 * ((a + k) % 7)` summed over k = 0..7, so a slice is
+//! `8 * 2340 + 40 * 22` = 19,600 for `a` = 1 and 19,640 and 19,680 for 2 and 3; four slices each
+//! give 78,400, 78,560 and 78,720. `main` returns the number of switches — 12 — and a bare image
+//! takes `main`'s value as the status, so the process exits 12 after three contexts have started,
+//! been switched into twelve times, and finished on their own.
+
+const STACK: i64 = 1024;
+const SLICE: i64 = 8;
+const TURNS: i64 = 4;
+const ROUNDS: i64 = 5;
+
+/// One unit of work: 40 turns of arithmetic, and a term that makes the argument reach the answer.
+fn work(n: i64) -> i64 {
+    let s = 0;
+    let i = 0;
+    while i < 40
+        invariant { 0 <= i }
+        invariant { i <= 40 }
+        decreases { 40 - i }
+    {
+        s = s + i * 3 + n % 7;
+        i = i + 1;
+    }
+    s
+}
+
+/// A task: `TURNS` slices of `SLICE` units, a switch between each two of them, and an exit instead
+/// of the last one.
+///
+/// `arg` is the value the task was made with, `me` its own handle and `parent` the context it
+/// hands the machine back to (`8.103`). Its counters are locals, because the handle has no room
+/// for them: `me` is `zeros(3)` and anything past `me[2]` is an index check's job to refuse.
+fn task(arg: i64, me: [i64], parent: [i64]) -> i64 {
+    let t0 = rdtsc();
+    let slices = 0;
+    let s = 0;
+    while slices < TURNS
+        invariant { slices <= TURNS }
+        decreases { TURNS - slices }
+    {
+        let k = 0;
+        while k < SLICE
+            invariant { 0 <= k }
+            invariant { k <= SLICE }
+            decreases { SLICE - k }
+        {
+            s = s + work(arg + k);
+            k = k + 1;
+        }
+        slices = slices + 1;
+        if slices < TURNS {
+            __ctx_switch(me, parent);
+        }
+    }
+    let advanced = 0;
+    if rdtsc() - t0 > 0 {
+        advanced = 1;
+    }
+    println!("task {} sum {} clock {}", arg, s, advanced);
+    __ctx_exit(me);
+    0
+}
+
+fn main() -> i64 {
+    let root = zeros(3);
+    let a = __ctx_new(task, STACK, 1, root);
+    let b = __ctx_new(task, STACK, 2, root);
+    let c = __ctx_new(task, STACK, 3, root);
+
+    let switches = 0;
+    let r = 0;
+    while r < ROUNDS
+        invariant { 0 <= r }
+        invariant { r <= ROUNDS }
+        decreases { ROUNDS - r }
+    {
+        // A turn goes only to a context whose state word is still 0: a finished one is a block
+        // the switch refuses, and a scheduler that hands it a turn is asking for status 72.
+        if a[2] == 0 {
+            __ctx_switch(root, a);
+            switches = switches + 1;
+        }
+        if b[2] == 0 {
+            __ctx_switch(root, b);
+            switches = switches + 1;
+        }
+        if c[2] == 0 {
+            __ctx_switch(root, c);
+            switches = switches + 1;
+        }
+        println!("round {} state {} {} {}", r, a[2], b[2], c[2]);
+        r = r + 1;
+    }
+
+    println!("switches {}", switches);
+    switches
+}

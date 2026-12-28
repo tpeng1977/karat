@@ -1,0 +1,9 @@
+round 0 state 0 0 0
+round 1 state 0 0 0
+round 2 state 0 0 0
+task 1 sum 78400 clock 1
+task 2 sum 78560 clock 1
+task 3 sum 78720 clock 1
+round 3 state 1 1 1
+round 4 state 1 1 1
+switches 12

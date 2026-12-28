@@ -47,6 +47,12 @@
 #      and all three ways a switch can be handed a block it cannot resume end with status 72 and no
 #      words on either stream ('12 § 8.104')
 #
+#  12. a run queue of three contexts — four slices of eight work units each, twelve switches, each
+#      task's own sum printed, and a clock that says every slice cost time — and the reason a slice
+#      ends on work and not on an interrupt: 'cli', 'hlt' and 'sti' are names a bare image carries
+#      and a ring-3 process may not execute, measured as status 0xC0000096 with nothing on either
+#      stream ('12 § 8.105')
+#
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
 # operating system to ask. Here the entry point is a *call*, not a process, so the two bytes of
@@ -1627,7 +1633,111 @@ $supC = Run-Say $Karat @('build', $supCrate)
 Check ($supC.code -eq 3 -and $supC.text -match '__ctx_exit` is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-super by name, exit 3: {0}" -f ($supC.text -split "`n")[0].Trim())
 $supR = Run-Say $Karat @('run', $supCrate)
 Check ($supR.code -ne 0 -and $supR.text -match 'is a function') ("'karat run' has no function values: {0}" -f ($supR.text -split "`n")[0].Trim())
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage -ErrorAction SilentlyContinue
+# ---- 14. what a ring-3 process may not do, measured instead of asserted --------------------------
+#
+# '12 § 8.95' has said since v1.18 that a bare image *could* be called at ring 0 and "must never be
+# called at ring 3: the first 'cli' would end the process" — and section 9 has disassembled those
+# five instructions rather than running them, so the sentence had no number behind it. This section
+# reads the number. Three programs, each one instruction, each built with '--bare' and each *run* as
+# a process:
+#
+#   fn main() -> i64 { cli() ; 0 }   ends with status 0xC0000096, nothing on either stream
+#   fn main() -> i64 { hlt() ; 0 }   and so does this
+#   fn main() -> i64 { sti() ; 0 }   and this
+#
+# 0xC0000096 is STATUS_PRIVILEGED_INSTRUCTION: the encoding is right (section 9 proves the byte), the
+# image imports nothing, and the instruction faults because CPL is 3. That is the ring-0 boundary in
+# the machine's own words, and it is what a *preemptive* slice would have to cross ('12 § 8.105'): a
+# timer's interrupt is taken through an interrupt table, and the table is a ring-0 object.
+$privCases = @(
+    @{ name = 'cli'; call = 'cli()'; why = 'the interrupt flag, which only ring 0 may clear' },
+    @{ name = 'hlt'; call = 'hlt()'; why = 'the instruction a kernel waits in' },
+    @{ name = 'sti'; call = 'sti()'; why = 'the one that sets the flag back' }
+)
+$privBytes = 0
+foreach ($pc in $privCases) {
+    $psrc = Join-Path $gateTemp ('no-os-priv-' + $pc.name + '.krt')
+    $pimg = Join-Path $gateTemp ('no-os-priv-' + $pc.name + '.exe')
+    [IO.File]::WriteAllText($psrc, 'fn main() -> i64 {' + [char]10 + '    ' + $pc.call + [char]10 + '    0' + [char]10 + '}' + [char]10)
+    Remove-Item $pimg -ErrorAction SilentlyContinue
+    $pk = Run-Say $Karatn @('--bare', $psrc, $pimg)
+    Check ($pk.code -eq 0 -and (Test-Path $pimg)) ("'karatn --bare' builds a one-instruction program for {0} (exit {1})" -f $pc.call, $pk.code)
+    $pb = [IO.File]::ReadAllBytes($pimg)
+    $privPe = [int](U32 $pb 0x3C)
+    $privOpt = $privPe + 4 + 20
+    Check ((U32 $pb ($privOpt + 120)) -eq 0 -and (U32 $pb ($privOpt + 124)) -eq 0) ("{0}'s image has no import table: directory #1 is '(0, 0)'" -f $pc.call)
+    Check ($pb.Length -eq 7168) ("and it is 7,168 B — one program, one instruction, nothing imported (got {0})" -f $pb.Length)
+    $privBytes = $pb.Length
+    $pr = Run-Bytes $pimg
+    Check ($pr.ended -and $pr.code -eq -1073741674) ("running it ends with status 0xC0000096, STATUS_PRIVILEGED_INSTRUCTION: {0} (got {1})" -f $pc.why, $pr.code)
+    Check ($pr.bytes.Length -eq 0 -and $pr.err.Length -eq 0) "with nothing on either stream — the process was ended, not answered"
+    Remove-Item $pimg -ErrorAction SilentlyContinue
+}
+
+# ---- 15. a run queue, a quantum, and the clock that says a slice cost time -------------------------
+#
+# Section 13 ended a context; this section is the scheduler that uses an ending. Three contexts, a
+# queue the root walks in a fixed order, and a quantum of work — eight units to a slice, four slices
+# to a task — after which a task hands the machine back and is resumed where it stopped, until its
+# last slice, which is an exit instead ('12 § 8.105').
+#
+#   round 0 state 0 0 0     each task took its first slice and handed the machine back
+#   round 1 state 0 0 0
+#   round 2 state 0 0 0
+#   task 1 sum 78400 clock 1    the fourth slice is the last, so each task exits instead of
+#   task 2 sum 78560 clock 1    switching, and element 2 of its handle reads 1 by the time the
+#   task 3 sum 78720 clock 1    round's line is printed
+#   round 3 state 1 1 1
+#   round 4 state 1 1 1     the queue is walked again and nothing is switched into
+#   switches 12             three tasks, four slices each, and 'main' returns the count
+#
+# The quantum is a budget of *work* and not of time, and that is a measured limit rather than a
+# preference: a slice that ended on 'rdtsc' would end at a different point on every machine, and this
+# gate compares 187 bytes, so the clock is the witness instead — each task reads it at its entry and
+# its exit and prints 'clock 1' — and the slot a real timer would take is the ring-0 side of the
+# boundary section 14 measures. A task's counters are locals: the handle is three elements and
+# belongs to the routines, and the first draft of this crate, which wrote 'me[3]', ended in the index
+# check's 'ud2' fault at 0xC000001D ('12 § 8.105').
+$sliceCrate = Join-Path $repo 'examples\no-os-slice'
+$sliceSrc = Join-Path $sliceCrate 'src\main.krt'
+$sliceImage = Join-Path $gateTemp 'no-os-slice.exe'
+$sliceWant = Read-Raw (Join-Path $sliceCrate 'expected')
+Check ($sliceWant.Length -eq 187) ("examples/no-os-slice's 'expected' is 187 bytes — ten lines, each with its newline (got {0})" -f $sliceWant.Length)
+
+Remove-Item $sliceImage -ErrorAction SilentlyContinue
+$sliceK = Run-Say $Karatn @('--bare', $sliceSrc, $sliceImage)
+Check ($sliceK.code -eq 0 -and (Test-Path $sliceImage)) ("'karatn --bare' builds examples/no-os-slice (exit {0})" -f $sliceK.code)
+
+$lb = [IO.File]::ReadAllBytes($sliceImage)
+$lpe = [int](U32 $lb 0x3C)
+$lopt = $lpe + 4 + 20
+Check ((U16 $lb $lopt) -eq 0x20B) "'no-os-slice.exe' is PE32+"
+Check ((U32 $lb ($lopt + 120)) -eq 0 -and (U32 $lb ($lopt + 124)) -eq 0) "'no-os-slice.exe' has no import table: directory #1 is '(0, 0)'"
+Check ([Text.Encoding]::ASCII.GetString($lb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+
+$sliceRun = Run-Bytes $sliceImage
+Check (Same $sliceRun.bytes $sliceWant) "the image wrote all 187 bytes of 'expected' — four rounds of a run queue, and each context's own sum and clock"
+Check ($sliceRun.err.Length -eq 0) "and nothing on the error stream"
+Check ($sliceRun.ended -and $sliceRun.code -eq 12) ("and the status is the number of switches (got {0})" -f $sliceRun.code)
+
+$sliceDis = Run-Say $objdump @('-d', $sliceImage)
+Check (@($sliceDis.text -split "`n" | Select-String -Pattern 'syscall').Count -eq 6) "the image carries six 'syscall's — three writes and three exits, exactly as sections 12 and 13 do"
+Check (@($sliceDis.text -split "`n" | Select-String -Pattern 'mov    \$0x2c,%eax').Count -eq 3) "and three sites whose syscall number is 0x2c end the process"
+Check (@($sliceDis.text -split "`n" | Select-String -Pattern 'mov    \$0xffffffffffffffff,%rcx').Count -eq 2) "and the two frame-less exits pass the pseudo-handle '-1'"
+Check (@($sliceDis.text -split "`n" | Select-String -Pattern 'call   \*%rax').Count -eq 1) "and one 'call *%rax' — the trampoline every fresh context is entered through"
+Check (@($sliceDis.text -split "`n" | Select-String -Pattern 'rdtsc').Count -eq 2) "and two 'rdtsc's: one read at each task's entry and one at its exit"
+
+$sliceC = Run-Say $Karat @('build', $sliceCrate)
+Check ($sliceC.code -eq 3 -and $sliceC.text -match 'cannot infer the type of `rdtsc\(\)`') ("'karat build' refuses examples/no-os-slice by name, exit 3: {0}" -f ($sliceC.text -split "`n")[0].Trim())
+$sliceR = Run-Say $Karat @('run', $sliceCrate)
+Check ($sliceR.code -ne 0 -and $sliceR.text -match 'is a function') ("'karat run' has no function values: {0}" -f ($sliceR.text -split "`n")[0].Trim())
+$hostedOut = Join-Path $gateTemp 'no-os-slice-hosted.exe'
+Remove-Item $hostedOut -ErrorAction SilentlyContinue
+$sliceH = Run-Say $Karatn @($sliceSrc, $hostedOut)
+Check ($sliceH.code -eq 65 -and $sliceH.text -match 'is a machine instruction') ("'karatn' without '--bare' refuses the clock by name, exit 65: {0}" -f ($sliceH.text -split "`n")[0].Trim())
+Check (-not (Test-Path $hostedOut)) "and it wrote no image at all"
+
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage, $sliceImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1653,6 +1763,8 @@ if ($failures.Count -eq 0) {
     Write-Host ("num: {0:N0} B, no import table, four 'syscall's — three writes and one exit — and 74 byte(s) on stdout from three engines: the evaluator, the C backend's binary, and this image; '{{:.2}}' still refused by name" -f $nb.Length) -ForegroundColor Green
     Write-Host ("ctx: {0:N0} B, no import table, six 'syscall's — three writes and three exits — and 34 byte(s) on stdout from two stacks: three round trips in each direction, and the status is what the second context returned" -f $cb.Length) -ForegroundColor Green
     Write-Host ("super: {0:N0} B, no import table, 119 byte(s) on stdout from three nested contexts and status 7 — and all three refusals end with status 72 and no words" -f $sb.Length) -ForegroundColor Green
+    Write-Host ("ring3: three one-instruction images, {0:N0} B each, importing nothing, each ending with status 0xC0000096 when it is run — 'cli', 'hlt' and 'sti' are names a ring-3 process may not execute" -f $privBytes) -ForegroundColor Green
+    Write-Host ("slice: {0:N0} B, no import table, {1} byte(s) on stdout from three contexts that took four slices of eight units each, status 12 — the quantum is work and the clock is the witness" -f $lb.Length, $sliceWant.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red
