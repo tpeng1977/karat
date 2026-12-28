@@ -1,0 +1,5 @@
+root spawns mid state 0
+mid 7 spawns leaf state 0
+leaf 107 running state 0
+mid sees leaf state 1
+root sees mid state 1

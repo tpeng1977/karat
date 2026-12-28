@@ -57,8 +57,10 @@ fn worker(arg: i64, me: [i64], parent: [i64]) -> i64 {
 
 fn main() {
     // The loader's own context, as a handle with nothing in it yet: the first switch to a fresh
-    // context is the one that fills it, which is why a root needs no `__ctx_new`.
-    let root = zeros(1);
+    // context is the one that fills it, which is why a root needs no `__ctx_new`. Three elements
+    // and not one, because a switch into a block reads its state word at the third (`12 § 8.104`):
+    // a root that a context hands control back to is switched *into* as well.
+    let root = zeros(3);
     let tag = 5;
     let a = __ctx_new(worker, STACK, 4, root);
     let round = 0;

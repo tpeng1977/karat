@@ -42,6 +42,10 @@
 #  10. two contexts, two stacks, and a switch that saves six registers and one stack pointer: an image
 #      that writes the same six lines as its crate's 'expected', three round trips in each direction,
 #      and ends the process with the status the second context returned ('12 § 8.103')
+#  11. a context that finishes hands control back instead of ending the process: three nested contexts,
+#      a state word written by one and read by another across two handoffs, five lines and status 7 —
+#      and all three ways a switch can be handed a block it cannot resume end with status 72 and no
+#      words on either stream ('12 § 8.104')
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -1505,8 +1509,8 @@ Check ($ctxRun.ended -and $ctxRun.code -eq 3) ("and the status is what 'worker' 
 
 $ctxDis = Run-Say $objdump @('-d', $ctxImage)
 $ctxSys = @($ctxDis.text -split "`n" | Select-String -Pattern 'syscall').Count
-Check ($ctxSys -eq 5) ("the image carries {0} 'syscall' — three write routines and two exits, the entry point's and the trampoline's" -f $ctxSys)
-Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'mov    \$0x2c,%eax').Count -eq 2) "and exactly two of them end the process: two sites whose syscall number is 0x2c"
+Check ($ctxSys -eq 6) ("the image carries {0} 'syscall' — three write routines and three exits: the entry point's, the trampoline's, and the refusal a switch shares (`12 § 8.104`)" -f $ctxSys)
+Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'mov    \$0x2c,%eax').Count -eq 3) "and exactly three of them end the process: three sites whose syscall number is 0x2c"
 # Two code addresses, and no more: `worker`'s own, which the crate names as `__ctx_new`'s first
 # argument, and the trampoline's, which a fresh frame carries where a return address would go. A
 # third one would be a fixup nobody asked for; a missing one is a frame that `ret`s into nothing.
@@ -1532,7 +1536,7 @@ foreach ($ln in ($ctxDis.text -split "`n")) {
 }
 Check ($ctxAbs -eq 2) ("{0} absolute code addresses in the image, both inside '.text' — 'worker', which the crate names, and the trampoline a fresh frame carries" -f $ctxAbs)
 Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'call   \*%rax').Count -eq 1) "and the trampoline enters the context with one 'call *%rax'"
-Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'mov    \$0xffffffffffffffff,%rcx').Count -eq 1) "the context's exit passes the pseudo-handle '-1': '0' is not a handle and the syscall refuses it"
+Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'mov    \$0xffffffffffffffff,%rcx').Count -eq 2) "and the two exits with no frame to leave pass the pseudo-handle '-1': '0' is not a handle and the syscall refuses it"
 
 $cC = Run-Say $Karat @('build', $ctxCrate)
 Check ($cC.code -eq 3 -and $cC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-ctx, exit 3: {0}" -f ($cC.text -split "`n")[0].Trim())
@@ -1540,7 +1544,90 @@ $cR = Run-Say $Karat @('run', $ctxCrate)
 Check ($cR.code -ne 0 -and $cR.text -match 'is a function') ("'karat run' has no function values: {0}" -f ($cR.text -split "`n")[0].Trim())
 
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage -ErrorAction SilentlyContinue
+# ---- 13. a context that finishes, and the parent it hands control back to -------------------------
+#
+# Section 12 ends a context by ending the process: a context function that returns takes its value
+# to the terminator, because there was nobody to hand it back to. A scheduler cannot live with that —
+# a task that finishes must not stop the machine — so 'examples/no-os-super' uses the other ending.
+# '__ctx_exit(me)' marks this context done in element 2 of its handle, saves what is left of its
+# stack, loads its parent's out of element 1, and returns into the parent's own switch, so the
+# process lives and the parent's call answers ('12 § 8.104'). The handle is three elements now:
+# 0 the stack pointer, 1 the parent, 2 whether the context has finished.
+#
+#   root spawns mid state 0 / mid 7 spawns leaf state 0 / leaf 107 running state 0 /
+#   mid sees leaf state 1 / root sees mid state 1, and 'main' returns 7
+#
+# Five lines, and each is a fact the crate worked out before the tool was asked: a state word
+# written by one context and read by another across a handoff, two handoffs into contexts that were
+# themselves suspended (mid made leaf, so mid's switch is inside a switch), and the root running
+# again after both of its children had finished. That is what this section asserts, byte for byte.
+#
+# The other half is what an image does when a switch is handed a block it cannot resume. Two
+# programs are written here and neither is a crate: one switches twice into a context that has
+# finished, the other exits a root that has no parent. Both end with status 72 and nothing on either
+# stream — the routine that refuses has no frame of its own to build a sentence in, which is the
+# same reason a store past the end of an array exits 70 with no words ('12 § 8.11') — and both are
+# measured rather than described.
+
+$supCrate = Join-Path $repo 'examples\no-os-super'
+$supSrc = Join-Path $supCrate 'src\main.krt'
+$supImage = Join-Path $gateTemp 'no-os-super.exe'
+$supWant = Read-Raw (Join-Path $supCrate 'expected')
+Check ($supWant.Length -eq 119) ("examples/no-os-super's 'expected' is 119 bytes — five lines, each with its newline (got {0})" -f $supWant.Length)
+
+Remove-Item $supImage -ErrorAction SilentlyContinue
+$supK = Run-Say $Karatn @('--bare', $supSrc, $supImage)
+Check ($supK.code -eq 0 -and (Test-Path $supImage)) ("'karatn --bare' builds examples/no-os-super (exit {0})" -f $supK.code)
+
+$sb = [IO.File]::ReadAllBytes($supImage)
+$spe = [int](U32 $sb 0x3C)
+$sopt = $spe + 4 + 20
+Check ((U16 $sb $sopt) -eq 0x20B) "'no-os-super.exe' is PE32+"
+Check ((U32 $sb ($sopt + 120)) -eq 0 -and (U32 $sb ($sopt + 124)) -eq 0) "'no-os-super.exe' has no import table: directory #1 is '(0, 0)'"
+Check ([Text.Encoding]::ASCII.GetString($sb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+
+$supRun = Run-Bytes $supImage
+Check (Same $supRun.bytes $supWant) "the image wrote all 119 bytes of 'expected' — five lines, one state word read across two handoffs"
+Check ($supRun.err.Length -eq 0) "and nothing on the error stream"
+Check ($supRun.ended) "the image ends itself — from 'main', after both contexts had handed control back"
+Check ($supRun.ended -and $supRun.code -eq 7) ("and the status is what 'main' returned once both children were done (got {0})" -f $supRun.code)
+
+$supDis = Run-Say $objdump @('-d', $supImage)
+Check (@($supDis.text -split "`n" | Select-String -Pattern 'syscall').Count -eq 6) "the image carries six 'syscall's — three writes and three exits, exactly as section 12 does"
+Check (@($supDis.text -split "`n" | Select-String -Pattern 'mov    \$0x2c,%eax').Count -eq 3) "and three sites whose syscall number is 0x2c end the process"
+Check (@($supDis.text -split "`n" | Select-String -Pattern 'mov    %rax,0x18\(%rcx\)').Count -eq 1) "one store into '0x18(%rcx)' — element 2: the state word a finishing context writes"
+Check (@($supDis.text -split "`n" | Select-String -Pattern 'mov    0x10\(%rcx\),%rdx').Count -eq 1) "and one load out of '0x10(%rcx)' — element 1: the parent it hands control to"
+Check (@($supDis.text -split "`n" | Select-String -Pattern 'call   \*%rax').Count -eq 1) "and the trampoline still enters a fresh context with one 'call *%rax'"
+
+# The three refusals. Each program is one fact about a block a switch cannot resume: a context that
+# has finished (element 2 says 1), a root with no parent (element 1 is 0), and a block whose stack
+# was never saved (element 0 is 0). Each must end with status 72 and write nothing — a refusal is a
+# status, not a sentence, because neither routine has a frame to build one in.
+$bad1Text = 'fn w(arg: i64, me: [i64], parent: [i64]) -> i64 {' + [char]10 + '    __ctx_exit(me);' + [char]10 + '    0' + [char]10 + '}' + [char]10 + 'fn main() -> i64 {' + [char]10 + '    let root = zeros(3);' + [char]10 + '    let a = __ctx_new(w, 256, 1, root);' + [char]10 + '    __ctx_switch(root, a);' + [char]10 + '    __ctx_switch(root, a);' + [char]10 + '    0' + [char]10 + '}' + [char]10
+$bad2Text = 'fn main() -> i64 {' + [char]10 + '    let root = zeros(3);' + [char]10 + '    __ctx_exit(root);' + [char]10 + '    0' + [char]10 + '}' + [char]10
+$bad3Text = 'fn main() -> i64 {' + [char]10 + '    let root = zeros(3);' + [char]10 + '    let other = zeros(3);' + [char]10 + '    __ctx_switch(root, other);' + [char]10 + '    0' + [char]10 + '}' + [char]10
+$badCases = @(
+    @{ name = 'twice'; text = $bad1Text; why = 'a second switch into a context that has already finished' },
+    @{ name = 'parentless'; text = $bad2Text; why = 'an exit from a root that has no parent' },
+    @{ name = 'nosave'; text = $bad3Text; why = 'a switch into a block nothing has ever been saved into' }
+)
+foreach ($bc in $badCases) {
+    $bsrc = Join-Path $gateTemp ('no-os-super-' + $bc.name + '.krt')
+    $bimg = Join-Path $gateTemp ('no-os-super-' + $bc.name + '.exe')
+    [IO.File]::WriteAllText($bsrc, $bc.text)
+    Remove-Item $bimg -ErrorAction SilentlyContinue
+    $bk = Run-Say $Karatn @('--bare', $bsrc, $bimg)
+    Check ($bk.code -eq 0 -and (Test-Path $bimg)) ("'karatn --bare' builds {0} (exit {1})" -f $bc.why, $bk.code)
+    $br = Run-Bytes $bimg
+    Check ($br.ended -and $br.code -eq 72) ("and it ends with status 72: {0} (got {1})" -f $bc.why, $br.code)
+    Check ($br.bytes.Length -eq 0 -and $br.err.Length -eq 0) "with nothing on either stream — a status, not a sentence"
+}
+
+$supC = Run-Say $Karat @('build', $supCrate)
+Check ($supC.code -eq 3 -and $supC.text -match '__ctx_exit` is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-super by name, exit 3: {0}" -f ($supC.text -split "`n")[0].Trim())
+$supR = Run-Say $Karat @('run', $supCrate)
+Check ($supR.code -ne 0 -and $supR.text -match 'is a function') ("'karat run' has no function values: {0}" -f ($supR.text -split "`n")[0].Trim())
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1564,7 +1651,8 @@ if ($failures.Count -eq 0) {
     Write-Host ("tasks: {0:N0} B, four tasks and three rounds, the bump pointer {1:N0} B past the arena's start after twelve requests were released, '{2}' in the window" -f
         $tasksBytes, $tasksBump, [Text.Encoding]::ASCII.GetString($tasksWant)) -ForegroundColor Green
     Write-Host ("num: {0:N0} B, no import table, four 'syscall's — three writes and one exit — and 74 byte(s) on stdout from three engines: the evaluator, the C backend's binary, and this image; '{{:.2}}' still refused by name" -f $nb.Length) -ForegroundColor Green
-    Write-Host ("ctx: {0:N0} B, no import table, five 'syscall's — three writes and two exits — and 34 byte(s) on stdout from two stacks: three round trips in each direction, and the status is what the second context returned" -f $cb.Length) -ForegroundColor Green
+    Write-Host ("ctx: {0:N0} B, no import table, six 'syscall's — three writes and three exits — and 34 byte(s) on stdout from two stacks: three round trips in each direction, and the status is what the second context returned" -f $cb.Length) -ForegroundColor Green
+    Write-Host ("super: {0:N0} B, no import table, 119 byte(s) on stdout from three nested contexts and status 7 — and all three refusals end with status 72 and no words" -f $sb.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

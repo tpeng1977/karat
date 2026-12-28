@@ -175,6 +175,11 @@ $refused = @(
     # line is ``karatc: a call to `__ctx_switch`: this unit declares no function of that name
     # (12 § 8.13)``, exit 65, no C written (`12 § 8.103`).
     @{ name = 'no-os-ctx' }
+    # v1.24 adds the crate whose contexts finish: `__ctx_exit` is the third bare-image builtin of the
+    # second stack, and this compiler declares no function of that name either — the first line of
+    # its refusal is ``karatc: a call to `__ctx_exit`: this unit declares no function of that name
+    # (12 § 8.13)``, exit 65, no C written (`12 § 8.104`).
+    @{ name = 'no-os-super' }
 )
 
 

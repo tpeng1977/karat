@@ -1,0 +1,68 @@
+//! no-os-super: a context that finishes, and the parent it hands control back to (`12 § 8.104`).
+//!
+//! `12 § 8.103` gave a bare image two things: a stack of its own, and the one instruction that
+//! changes stacks. It left the *end* of a context as the end of the process — a context function
+//! that returned took its value to `NtTerminateProcess`, because there was nobody to hand it
+//! back to. That is fine for a demo and wrong for a scheduler: a task that finishes should not
+//! end the machine. This crate is the other ending. `__ctx_exit(me)` marks this context done, saves
+//! what is left of its stack, loads its parent's, and returns into the parent's own switch — so
+//! the process lives, the parent's `__ctx_switch` call answers, and the parent can look at the
+//! finished context's state word instead of guessing.
+//!
+//!   karatn --bare examples/no-os-super/src/main.krt out.exe     (and run it as a process)
+//!
+//! Three contexts are made and two are finished, and the nesting is the point: `root` is the
+//! loader's own context, `mid` is a fresh stack that `root` switches into, and `leaf` is a fresh
+//! stack made by `mid` — so a finished context hands control to a context that is itself inside
+//! a switch when it gets it. What is worked out before the tool is asked:
+//!
+//!   root spawns mid state 0     the handle's element 2 is 0 while a context is live
+//!   mid 7 spawns leaf state 0   `arg` is 7, and `arg + 100` is the value `leaf` is handed
+//!   leaf 107 running state 0    a third stack, and its own state word is still 0
+//!   mid sees leaf state 1       `leaf` exited, so element 2 of its handle is 1 — measured by
+//!                               the code that made it, after `__ctx_switch(me, b)` answered
+//!   root sees mid state 1       and `mid` exited the same way, into `root`
+//!
+//! Then `main` returns 7, and an image without an operating system takes `main`'s value as the
+//! status (`12 § 8.103`), so the exit status is 7 and the process ended where the crate said it
+//! would rather than inside `leaf`. The five lines are five facts: a state word written by one
+//! context and read by another, two handoffs into contexts that were themselves suspended, and
+//! `root` running again after both of its children have finished.
+//!
+//! What this crate does not do, and `12 § 8.104` says so rather than hiding it: the block a
+//! finished context's stack was carved from is not handed back to the arena — there is no
+//! supervisor to free it — and a switch into a context that has already finished is refused by
+//! the compiler's own routine with status 72 and no words, which is a case a program can only
+//! reach on purpose (`bootstrap/no-os.ps1` reaches it).
+
+const STACK: i64 = 512;
+
+/// A fresh stack's entry: `arg` is the value it was made with, `me` is its own handle and
+/// `parent` is the context it hands control back to (`12 § 8.103`).
+fn leaf(arg: i64, me: [i64], parent: [i64]) -> i64 {
+    println!("leaf {} running state {}", arg, me[2]);
+    __ctx_exit(me);
+    0
+}
+
+/// The middle context: it makes a child, hands control to it, and is resumed by the child's
+/// exit rather than by a return.
+fn mid(arg: i64, me: [i64], parent: [i64]) -> i64 {
+    let b = __ctx_new(leaf, STACK, arg + 100, me);
+    println!("mid {} spawns leaf state {}", arg, b[2]);
+    __ctx_switch(me, b);
+    println!("mid sees leaf state {}", b[2]);
+    __ctx_exit(me);
+    0
+}
+
+fn main() -> i64 {
+    // A root that may be switched *into* needs the three elements too: element 1 is the parent a
+    // `__ctx_exit` would look for, and a root has none (`12 § 8.104`).
+    let root = zeros(3);
+    let a = __ctx_new(mid, STACK, 7, root);
+    println!("root spawns mid state {}", a[2]);
+    __ctx_switch(root, a);
+    println!("root sees mid state {}", a[2]);
+    7
+}
