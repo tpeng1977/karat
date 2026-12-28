@@ -2868,3 +2868,51 @@ failures**, its eleventh section being the number: the image's size, `.text` off
 one `0x2c`, and `{:.2}` refused with 65. One flake is recorded rather than hidden: that gate printed
 `karatn: 191/191` and then did not return, the same shape `R145-03` measured — a host that has called
 an image cannot always shut down — so it is run on its own and its summary is the result.
+## Baseline, re-measured 2026-12-28, after a second context learned to switch
+
+`karatn`'s bare images can now hold **two stacks** and move between them. `__ctx_new(entry, words,
+arg, parent)` builds an eight-word frame at the top of an arena block — `r15` = parent, `r14` = the
+handle, `r13` = entry, `r12` = the argument, `rbp` = 0, `rbx` = 0, and the trampoline's address —
+and returns a one-element `[i64]` whose element 0 is the fresh `rsp`; `__ctx_switch(from, to)`
+pushes six callee-saved registers, stores `rsp` into `from[0]`, loads `to[0]`, pops the six and
+`ret`s into the other stack. The function a context runs is fixed at `(arg: i64, me: [i64], parent:
+[i64]) -> i64`, and its `return` ends the process with that value: there is no supervisor and this
+delivery does not invent one. `examples/no-os-ctx` is the crate — two contexts, three rounds each,
+**9,216 B**, **34 bytes** on stdout equal to its `expected`, **exit 3**, `objdump` counting five
+`syscall`s, two `mov $0x2c,%eax`, one `call *%rax`, one `mov $-1,%rcx` and two absolute code
+addresses in `.text` (`12 § 8.103`). Both names are emitted only when the source uses them
+(`names_ctx` runs before `emit_runtime`), which the delivery proves with two images that did not
+move: `no-os` 10,752 B and `no-os-num` 8,704 B.
+
+Two claims in the record were corrected by the machine. `§ 8.70`'s exit passed handle `0` and called
+it "the calling process"; the kernel answers `STATUS_INVALID_HANDLE`, the syscall returns, and the
+`leave; ret` under it has always been what ends a bare image — which is why the status has always
+been `main`'s value. A trampoline has no `leave` to take, so its exit is `NtTerminateProcess(-1,
+status)`; a *called* image keeps handle `0`, and that difference is the protocol `§ 8.90`'s patch
+marks. And `mov rax, r13` was assembled `tb(76); tb(139)` — `0x8B` with `ModRM.reg = 5` loads
+`r13`, so the bytes said `mov r13, rax` and the trampoline called garbage; `137` is the fix. The
+third defect was a name: `operand_is_str` asked whether a *name* was a string-returning builtin
+before asking whether a local had that name, so a parameter spelled `arg` was printed as a pointer
+to `4` and the image died; the crate keeps that spelling on purpose.
+
+`check examples vendor bootstrap` exits 0 over **39 crates / 41 files**, 0 errors and the four
+long-standing `W-0501`/`W-0502` in `karatn`'s own source (`--deny-warnings` is therefore exit 2; the
+plain form is the exit-0 claim); `tests/run.ps1` 6/6; `tests/agree.ps1` **38 checks / 0 failures** (11
+crates inside `karatc`'s subset, 23 refused by name); `bootstrap/diff.ps1` **100 files / 189,128
+tokens / 0 mismatches**; `bootstrap/shape.ps1` **100 files / 1,314 items / 0**; `bootstrap/census.ps1`
+**100 files / 859 functions / 18,094 statements / 0**; `bootstrap/selfhost.ps1` the C fixpoint at
+**159,399 B** (`D53FB452B7EE1D43`) and 4/4, the runtime header still 92,011 B; `tests/native.ps1`
+**26/26 over 328,704 B**; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123 comparisons / 0 failures**;
+`tests/bench.ps1` inside every ceiling; `bootstrap/ladder.ps1` **7/7** (`karatc` writes 567,642 B of
+C for `karatn`, and as machine code 341,504 B); `bootstrap/karatn.ps1` **191/191** — stage 0
+879,616 B (native) and 875,280 B (C route), the fixpoint image **1,131,008 B** from the pipe, from a
+filename, from the compiler's own `write_bytes` and again from the compiler that image is;
+`bootstrap/subset.ps1` **11/11 by `karatc`, 8/8 by `karat build`, 18 refused**; `bootstrap/gui.ps1`
+**21/21**; `bootstrap/no-os.ps1` **369 rows, 0 known, 0 failures**, its twelfth section being the
+second context.
+
+`karatn` itself: source **596,648 B / 16,462 lines / 350 functions / 167 goals**, `karat build`
+**875,280 B** (`202 proved / 1475 kept · index 0 / 1059 / 448`), `karat native` **879,616 B** (350
+fns, 845,696 B of x86-64, 769 strings), its own image **1,131,008 B**. What it still is not: no
+preemption, no switch from an interrupt, no TLS, no floating-point state in a context, no guard page
+under one — the first two need a timer and an interrupt table.

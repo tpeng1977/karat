@@ -4261,3 +4261,54 @@ Pass 145 — the two names a regression test needs, and the two facts a gate fou
   with what was believed, what was measured, and what it is now. A gate that records a defect it has
   not measured is a gate that has stopped measuring — and this one had, for a whole version, on the
   one item the repository said was open. `fixed`.
+
+## Pass 148 — a second context, and two claims the machine had been contradicting (2026-12-28, v1.23)
+
+- **R148-01 — the record said a bare image ends itself with a syscall, and the syscall never ran.**
+  `§ 8.70`'s epilogue passes handle `0` and calls it "the calling process"; this box answers
+  `STATUS_INVALID_HANDLE`, the syscall returns, and the `leave; ret` two bytes below it is what has
+  always ended a bare image. So `§ 8.101`'s measured claim — the returned value *is* the status — was
+  right and its explanation was wrong: the status arrived through `rax` at thread exit. Corrected in
+  place in `§ 8.70` and `§ 8.90`, and stated with the handle that works (`-1`) where the new
+  trampoline needs one, because a trampoline has no frame to `leave` and a `ret` into `0` is a `ud2`.
+  `fixed`.
+- **R148-02 — an instruction's comment described the opposite of the bytes it emitted.** `mov rax,
+  r13` was assembled `tb(76); tb(139); …`: `0x8B` with `ModRM.reg = 5` *loads* `r13`, so the bytes
+  said `mov r13, rax`, the trampoline `call`ed a garbage address, and the image died with
+  `0xC0000005`. One number in `tb` (`137`, the `0x89` form) is the fix. A hand-written comment
+  beside a hand-written encoding is a claim, and nothing in the tree was checking it; `objdump` does,
+  and `no-os.ps1` § 12 now reads the two absolute code addresses out of `.text` instead of trusting
+  the emitter. `fixed`.
+- **R148-03 — a builtin's name shadowed a local's, and the language says a name is a name.**
+  `operand_is_str` asked whether a *name* was one of the string-returning builtins before asking
+  whether a local had that name, so a parameter spelled `arg` — every Karat program is entitled to
+  that spelling — was printed as a pointer to `4` and the image died with an access violation. The
+  guard is `sym_find(src, S, q, e) < 0` around the builtin test, and `examples/no-os-ctx` keeps the
+  parameter named `arg` on purpose, as a nail this delivery can be held to. `fixed`.
+- **R148-04 — `00 § Canonical numbers` and the `AGENTS.md` baseline were a version behind, in six
+  rows.** Thirty example crates → thirty-one; "11 of 30" → "11 of 31" for `karatc`, and its refusals
+  19 → 20 (`no-os-ctx` is refused by name, with its own first line quoted); `karatn`'s source
+  16,059 → 16,462 lines, 341 → 350 functions, 166 → 167 goals; the direct fixpoint 859,648 → 879,616
+  B and its image 1,105,408 → 1,131,008 B; the token, item and statement censuses read 100 files /
+  189,128 tokens / 859 functions / 18,094 statements, which is what the three gates printed today.
+  The instructions are unchanged — `no-os-ctx` is not in the subset, and `karatc` refuses it — so
+  what moved is the count of what exists, which is the only thing this table is for. `fixed`.
+- **R148-05 — a gate row asserted a necessity that the machine does not have.** `no-os.ps1` has
+  patched `0F 05` into two `NOP`s since v1.0 of that gate, and the comment said a called image needs
+  it "because a bare image *is* the process and ends itself". With handle `0` the syscall never
+  succeeds, so the patch has never mattered; what matters is which two bytes are in question. It
+  stays — a kernel that honoured `0` would need it — and `§ 8.90` now says what it is instead of why
+  it is required. The corollary is the new rule in `§ 8.103`: an image that is *called* keeps handle
+  `0`, an image that is its own process passes `-1`, and the difference is a protocol, not a fix. `fixed`.
+- **R148-06 — a section that adds a feature to images had to prove that images without it did not
+  grow.** A second context is emitted only when the source names `__ctx_new` or `__ctx_switch`
+  (`names_ctx`, before `emit_runtime`), and the delivery's own proof of that is two images that did
+  not change: `examples/no-os` 10,752 B and `examples/no-os-num` 8,704 B, the sizes v1.22 wrote, while
+  the crate that asks is 9,216 B. Written down in `§ 8.103` because "on demand" is a claim about
+  every other crate in the repository, and the only way to make it falsifiable is to name the two
+  numbers a reader can re-measure. `fixed`.
+- **R148-07 — "the first thing in this repository that changes stacks" was true only with a
+  qualifier.** `thread_start`, `par_run` and the scheduler all change stacks; what they have in
+  common is that the kernel does it. `§ 8.103` and the changelog say "with no operating system in the
+  way", which is the claim that survives a hostile reader — and the one that matters, because a
+  second context in a bare image is the first step of a kernel that schedules. `fixed`.

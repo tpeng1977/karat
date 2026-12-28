@@ -1,0 +1,76 @@
+//! no-os-ctx: two contexts, two stacks, and the switch between them (`12 § 8.103`).
+//!
+//! `12 § 8.100` is a table of tasks on the loader stack: one function after another, each
+//! finishing before the next begins, so nothing there can be suspended. This crate is the other
+//! shape — `__ctx_new` builds a stack of its own out of the arena, and `__ctx_switch` stops this
+//! context and resumes the other by saving six registers and a stack pointer and nothing else.
+//!
+//!   karatn --bare examples/no-os-ctx/src/main.krt out.exe     (and run it as a process)
+//!
+//! What is worked out here before the tool is asked. `main` and `worker` alternate three times,
+//! and each prints a number that only its own frame holds: `main` prints `tag * round` with
+//! `tag = 5`, and `worker` prints `tag + turn` where its `tag` is `arg * 10` = 40, because `arg`
+//! is the one value a fresh stack is handed. So the six lines are
+//!
+//!   r0 0     main, round 0: 5 * 0
+//!   w0 40    worker, turn 0: 40 + 0
+//!   r1 5     main, round 1: 5 * 1
+//!   w1 41    worker, turn 1: 40 + 1 — its `turn` and its `tag` both survived a suspension
+//!   r2 10    main, round 2: 5 * 2
+//!   w2 42    worker, turn 2: 40 + 2
+//!
+//! After the third round `main` switches one more time and this time does not come back: `worker`
+//! reaches `turn == ROUNDS` and returns `turn` = 3, and a context whose function returns ends the
+//! process with that value (`12 § 8.103`). So stdout is those six lines and the exit status is 3 —
+//! and the `println!` after the last switch is never reached, which is a fact about the image and
+//! not about this comment.
+//!
+//! Two facts the six lines are there to break. A switch that saved fewer registers loses `turn`
+//! or `tag` and the second line of a pair moves; a switch that resumed at the wrong place repeats
+//! or skips a line. The one thing this crate cannot check is the stack itself: `STACK` is 512
+//! slots, a frame here is 1,024 bytes, and nothing between the two would notice a smaller number
+//! until the block below the stack was overwritten.
+
+const ROUNDS: i64 = 3;
+const STACK: i64 = 512;
+
+/// The second context: `arg` is the value it was made with, `me` is its own handle, and
+/// `parent` is the context it hands control back to. A fresh stack is called with exactly these
+/// three, in this order, which is why a context cannot take a fourth argument (`12 § 8.103`).
+fn worker(arg: i64, me: [i64], parent: [i64]) -> i64 {
+    let tag = arg * 10;
+    let turn = 0;
+    while turn <= ROUNDS
+        invariant { 0 <= turn }
+        invariant { turn <= ROUNDS + 1 }
+        decreases { ROUNDS + 1 - turn }
+    {
+        if turn == ROUNDS {
+            return turn;
+        }
+        println!("w{} {}", turn, tag + turn);
+        __ctx_switch(me, parent);
+        turn = turn + 1;
+    }
+    ROUNDS + 1
+}
+
+fn main() {
+    // The loader's own context, as a handle with nothing in it yet: the first switch to a fresh
+    // context is the one that fills it, which is why a root needs no `__ctx_new`.
+    let root = zeros(1);
+    let tag = 5;
+    let a = __ctx_new(worker, STACK, 4, root);
+    let round = 0;
+    while round < ROUNDS
+        invariant { 0 <= round }
+        invariant { round <= ROUNDS }
+        decreases { ROUNDS - round }
+    {
+        println!("r{} {}", round, tag * round);
+        __ctx_switch(root, a);
+        round = round + 1;
+    }
+    __ctx_switch(root, a);
+    println!("never printed");
+}

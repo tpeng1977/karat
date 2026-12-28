@@ -39,6 +39,9 @@
 #      counter is read twice around a spin and measured by *running* the image, and the five privileged
 #      ones are read back with objdump as one 'F4', one 'FA', one 'FB', one 'EE' and one 'EC' inside a
 #      wait with no exit ('12 § 8.95')
+#  10. two contexts, two stacks, and a switch that saves six registers and one stack pointer: an image
+#      that writes the same six lines as its crate's 'expected', three round trips in each direction,
+#      and ends the process with the status the second context returned ('12 § 8.103')
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -1441,8 +1444,103 @@ $nFixText = 'fn main() {' + [char]10 + '    let x = 3.5;' + [char]10 + '    prin
 $nFixOut = Run-Say $Karatn @('--bare', $nFix, (Join-Path $gateTemp 'no-os-num-fix.exe'))
 Check ($nFixOut.code -eq 65 -and $nFixOut.text -match 'lays x87 state') ("'karatn --bare' still refuses '{{:.2}}' by name, exit 65: {0}" -f ($nFixOut.text -split "`n")[0].Trim())
 
+# ---- 12. a second context, and the switch between them -------------------------------------------
+#
+# Every section above is one stack. Section 10 is a scheduler that calls each task and waits for it:
+# four tasks run to completion, one after another, and nothing in that table can be stopped in the
+# middle. A kernel's scheduler needs the other shape — a context that can be left and entered again
+# with a stack of its own — and 'examples/no-os-ctx' is the smallest crate that has one (`12 § 8.103`).
+#
+# Three names are the whole of it. `__ctx_new(entry, words, arg, parent)` carves a block out of the
+# arena and writes eight words into its top: six callee-saved registers, the parent handle, the
+# argument, and the entry; it answers a one-word handle whose only content is the new stack pointer.
+# `__ctx_switch(from, to)` pushes those six, stores `rsp` in `from[0]`, loads `to[0]`, pops the six
+# and `ret`s — and in a fresh frame the `ret` lands on a trampoline, which calls the entry with
+# `(arg, handle, parent)`. Six round trips, three in each direction, are six lines and one status:
+#
+#   r0 0 / w0 40 / r1 5 / w1 41 / r2 10 / w2 42      and `worker` returns 3 — that is the status
+#
+#   - the image is built by `karatn --bare` alone, is a PE32+, and imports nothing: directory #1 is
+#     `(0, 0)` and the string 'kernel32' is nowhere in it;
+#   - run as a real process it writes the crate's own 'expected', byte for byte, with nothing on
+#     stderr and status 3. The six numbers are values only one of the two frames holds, so a switch
+#     that saved the wrong registers moves one of them and a switch that resumed in the wrong place
+#     repeats or skips a line;
+#   - the instruction is counted: five 'syscall's — three write routines and two exits, the entry
+#     point's and the trampoline's, which has no frame to return to — exactly two sites of
+#     `mov $0x2c,%eax`, exactly one absolute code address (the trampoline, written into the fresh
+#     frame), and one `call *%rax` where the trampoline enters the context;
+#   - the two full engines refuse the crate by name: `karat run` says a function is not a value it
+#     has, and `karat build` says `__ctx_switch` is not a builtin the `c` backend implements.
+#
+# The ending is measured, not assumed. A context whose function returns ends the *process* with
+# that value, because there is no supervisor to hand it to, and the exit passes `rcx = -1`:
+# `NtTerminateProcess` refuses the handle `0` with `STATUS_INVALID_HANDLE`, which v1.23 found when
+# the trampoline — the one exit with no frame to `leave` — executed `ud2` after it (`12 § 8.103`).
+
+$ctxCrate = Join-Path $repo 'examples\no-os-ctx'
+$ctxSrc = Join-Path $ctxCrate 'src\main.krt'
+$ctxImage = Join-Path $gateTemp 'no-os-ctx.exe'
+# Read as bytes and not as lines: a console program's claim is the newline at the end of a line too,
+# and `Read-Expected` trims it — which is right for a window and wrong for stdout (`12 § 8.101`).
+$ctxWant = Read-Raw (Join-Path $ctxCrate 'expected')
+Check ($ctxWant.Length -eq 34) ("examples/no-os-ctx's 'expected' is 34 bytes — six lines, three rounds, each with its newline (got {0})" -f $ctxWant.Length)
+
+Remove-Item $ctxImage -ErrorAction SilentlyContinue
+$ctxK = Run-Say $Karatn @('--bare', $ctxSrc, $ctxImage)
+Check ($ctxK.code -eq 0 -and (Test-Path $ctxImage)) ("'karatn --bare' builds examples/no-os-ctx (exit {0})" -f $ctxK.code)
+
+$cb = [IO.File]::ReadAllBytes($ctxImage)
+$cpe = [int](U32 $cb 0x3C)
+$copt = $cpe + 4 + 20
+Check ((U16 $cb $copt) -eq 0x20B) "'no-os-ctx.exe' is PE32+"
+Check ((U32 $cb ($copt + 120)) -eq 0 -and (U32 $cb ($copt + 124)) -eq 0) "'no-os-ctx.exe' has no import table: directory #1 is '(0, 0)'"
+Check ([Text.Encoding]::ASCII.GetString($cb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+
+$ctxRun = Run-Bytes $ctxImage
+Check (Same $ctxRun.bytes $ctxWant) "the image wrote all 34 bytes of 'expected' — six lines, three round trips"
+Check ($ctxRun.err.Length -eq 0) "and nothing on the error stream"
+Check ($ctxRun.ended) "the image ends itself — from the trampoline's exit, not the entry point's"
+Check ($ctxRun.ended -and $ctxRun.code -eq 3) ("and the status is what 'worker' returned (got {0})" -f $ctxRun.code)
+
+$ctxDis = Run-Say $objdump @('-d', $ctxImage)
+$ctxSys = @($ctxDis.text -split "`n" | Select-String -Pattern 'syscall').Count
+Check ($ctxSys -eq 5) ("the image carries {0} 'syscall' — three write routines and two exits, the entry point's and the trampoline's" -f $ctxSys)
+Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'mov    \$0x2c,%eax').Count -eq 2) "and exactly two of them end the process: two sites whose syscall number is 0x2c"
+# Two code addresses, and no more: `worker`'s own, which the crate names as `__ctx_new`'s first
+# argument, and the trampoline's, which a fresh frame carries where a return address would go. A
+# third one would be a fixup nobody asked for; a missing one is a frame that `ret`s into nothing.
+$ctextRva = [uint64]0; $ctextSize = [uint64]0
+$csec = [int](U16 $cb ($cpe + 4 + 2))
+$coptSize = [int](U16 $cb ($cpe + 4 + 16))
+$ctable = $copt + $coptSize
+for ($i2 = 0; $i2 -lt $csec; $i2++) {
+    $at2 = $ctable + 40 * $i2
+    $nm2 = [Text.Encoding]::ASCII.GetString($cb, $at2, 8).TrimEnd([char]0)
+    if ($nm2 -eq '.text') { $ctextRva = [uint64](U32 $cb ($at2 + 12)); $ctextSize = [uint64](U32 $cb ($at2 + 8)) }
+}
+$cbase = [uint64](U64 $cb ($copt + 24))
+$ctextLo = $cbase + $ctextRva
+$ctextHi = $ctextLo + $ctextSize
+$ctxAbs = 0
+foreach ($ln in ($ctxDis.text -split "`n")) {
+    $m2 = [regex]::Match($ln, 'movabs \$0x([0-9a-fA-F]+),')
+    if ($m2.Success) {
+        $v2 = [Convert]::ToUInt64($m2.Groups[1].Value, 16)
+        if ($v2 -ge $ctextLo -and $v2 -lt $ctextHi) { $ctxAbs = $ctxAbs + 1 }
+    }
+}
+Check ($ctxAbs -eq 2) ("{0} absolute code addresses in the image, both inside '.text' — 'worker', which the crate names, and the trampoline a fresh frame carries" -f $ctxAbs)
+Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'call   \*%rax').Count -eq 1) "and the trampoline enters the context with one 'call *%rax'"
+Check (@($ctxDis.text -split "`n" | Select-String -Pattern 'mov    \$0xffffffffffffffff,%rcx').Count -eq 1) "the context's exit passes the pseudo-handle '-1': '0' is not a handle and the syscall refuses it"
+
+$cC = Run-Say $Karat @('build', $ctxCrate)
+Check ($cC.code -eq 3 -and $cC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses examples/no-os-ctx, exit 3: {0}" -f ($cC.text -split "`n")[0].Trim())
+$cR = Run-Say $Karat @('run', $ctxCrate)
+Check ($cR.code -ne 0 -and $cR.text -match 'is a function') ("'karat run' has no function values: {0}" -f ($cR.text -split "`n")[0].Trim())
+
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage -ErrorAction SilentlyContinue
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1466,6 +1564,7 @@ if ($failures.Count -eq 0) {
     Write-Host ("tasks: {0:N0} B, four tasks and three rounds, the bump pointer {1:N0} B past the arena's start after twelve requests were released, '{2}' in the window" -f
         $tasksBytes, $tasksBump, [Text.Encoding]::ASCII.GetString($tasksWant)) -ForegroundColor Green
     Write-Host ("num: {0:N0} B, no import table, four 'syscall's — three writes and one exit — and 74 byte(s) on stdout from three engines: the evaluator, the C backend's binary, and this image; '{{:.2}}' still refused by name" -f $nb.Length) -ForegroundColor Green
+    Write-Host ("ctx: {0:N0} B, no import table, five 'syscall's — three writes and two exits — and 34 byte(s) on stdout from two stacks: three round trips in each direction, and the status is what the second context returned" -f $cb.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

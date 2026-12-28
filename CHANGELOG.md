@@ -1,3 +1,64 @@
+## v1.23 — a second context: a stack of its own, and one instruction that changes stacks
+
+`v1.21` gave a bare image a task table: it can start a function, wait for it and read its answer.
+Every one of those twelve requests runs to completion on one stack, so a program that wants two
+lines of work *in flight* had nothing to switch to. This delivery is that switch, and it is the
+first thing in this repository that changes stacks with no operating system in the way.
+
+**Two names, and they are the whole language surface.** Both exist only in a bare image; a hosted
+image refuses them in one sentence, because an operating system can make a stack without help:
+
+- `__ctx_new(entry, words, arg, parent)` returns a one-element `[i64]` whose element 0 is the new
+  stack's initial `rsp` — one arena block of `words * 8` bytes, with an eight-word frame at the top
+  of it: `r15` = parent, `r14` = the handle itself, `r13` = entry, `r12` = the argument, `rbp` = 0,
+  `rbx` = 0, and the address the fresh stack returns into.
+- `__ctx_switch(from, to)` stores this stack's `rsp` into `from[0]`, loads `to[0]` into `rsp`, and
+  returns into the other stack: six pushes, six pops, a `ret`, no frame and no `call`. Six
+  registers and an `rsp` are a context, because those six are what the ABI promises a callee keeps.
+
+The function a context runs has one signature — `(arg: i64, me: [i64], parent: [i64]) -> i64` — and
+its `return` is its process's end. There is no supervisor to return to and this delivery does not
+invent one, so a context that wants to keep going switches, and a context that returns is finished.
+
+**`examples/no-os-ctx`** is the crate that proves the switch is real: `main` builds one context,
+then they take turns — `r0`, `w0`, `r1`, `w1`, `r2`, `w2` — and the last one to return ends the
+process. It is **9,216 B**, `PE32+`, import directory `(0, 0)`, `kernel32` nowhere in it; run as a
+process it writes **34 bytes** equal to its `expected` and exits **3**. `objdump` counts five
+`syscall`s (three write routines, the entry epilogue, the trampoline), two `mov $0x2c,%eax`, one
+`call *%rax`, one `mov $0xffffffffffffffff,%rcx`, and two absolute code addresses inside `.text`.
+
+**Two things this delivery corrected in the record, both measured.** `§ 8.70`'s exit passes handle
+`0` and calls it "the calling process"; on this box the kernel answers `STATUS_INVALID_HANDLE` for
+it, the syscall returns, and the `leave; ret` under it is what has always ended a bare image — which
+is also why a bare image's status has always been `main`'s value and not the syscall's. A
+trampoline has no `leave` to take, so its exit is `NtTerminateProcess(-1, status)`, a real
+pseudo-handle, and that one terminates. And the host that maps images has to keep handle `0`, because
+a `-1` in an image that is *called* would tear down the harness instead of returning to it; that is
+the difference `§ 8.90`'s patch marks, now stated as what it is rather than as a necessity it never
+was.
+
+**Two defects, both the same mistake in two places.** `mov rax, r13` was assembled with `0x8B` and
+`ModRM.reg = 5`, which is `mov r13, rax` — the direction the comment above it had backwards, so the
+trampoline `call`ed a garbage address and the image died with `0xC0000005`. And `operand_is_str`
+decided a name was a string *before* asking whether a local had that name, so a parameter spelled
+`arg` — a name every Karat program is entitled to use — was printed as a pointer to `4` and the image
+died with an access violation. Both are fixed; the crate keeps its parameter spelled `arg` on purpose,
+as a nail for the second one.
+
+**Nothing is paid for by crates that do not ask.** `names_ctx(src)` looks for the two names before
+`emit_runtime` and the three routines exist only in images that use them: `examples/no-os` is still
+10,752 B and `examples/no-os-num` still 8,704 B, the sizes v1.22 wrote.
+
+Measured: `bootstrap/no-os.ps1` **369 rows ok, 0 known, 0 failures** (twelve sections; the twelfth
+is the new one); `karat run` refuses the crate with ``error: runtime: `worker` is a function; call it
+with `()` `` and `karat build` with ``error[E-0001]: `c` backend: `__ctx_switch` is not a builtin the
+`c` backend implements ``, and `karatn` without `--bare` refuses in its own words and exits 65.
+`karatn` grew to **596,648 B / 16,462 lines / 350 functions**, `karat build` writes **875,280 B**,
+`karat native` **879,616 B** (845,696 B of x86-64, 769 strings), and its own image is **1,131,008 B**.
+
+What this is not: no preemption and no switch from an interrupt — a context switches when it says so
+— no TLS, no supervisor, no floating-point state and no guard page. The first two are what an
+operating system needs, and they need a timer and an interrupt table.
 ## v1.22 — a number, on a machine with no console
 
 `v1.16` let a bare image print a *string*: the handle comes out of the PEB's process parameters and

@@ -49,6 +49,9 @@ const S_EBAD = 32;     // 1 when `--entry=NAME` named a function that takes para
 const S_BASE = 33;     // the address the image is built for (`--base=0x...`); every absolute fixup is
                        // this number plus an offset, so an image can be built to live anywhere (`12 § 8.94`)
 const S_FLAT = 34;     // 1 when `--image=flat`: a header this repository defines instead of a PE's
+const S_CTX = 35;      // 1 when the source names `__ctx_new` or `__ctx_switch`: a bare image emits
+                       // the second-stack routines only then, so an image that never asked for one
+                       // is the same bytes it was before this line existed (`12 § 8.103`)
 
 // The flat image: eight bytes of magic and seven numbers, and then the sections themselves. There
 // is no DOS stub, no COFF header, no optional header and no section table, because a loader that is
@@ -365,7 +368,11 @@ const LBL_FR_SCAN = 235; // and the ones inside `free`
 const LBL_FR_PUSH = 236;
 const LBL_FR_DONE = 237;
 const LBL_FR_BAD = 238;
-const LBL_FIRST = 239; // the first label user code may take
+const LBL_CTX_NEW = 239;    // `__ctx_new(entry, words, arg, parent)`: a stack, and the frame a
+                           // first switch lands on (`12 § 8.103`)
+const LBL_CTX_SWITCH = 240; // `__ctx_switch(from, to)`: six registers out of this stack, six in
+const LBL_CTX_ENTER = 241;  // the trampoline a fresh frame returns into: three arguments, one call
+const LBL_FIRST = 242; // the first label user code may take
 
 const FRAME = 1024;    // every function's frame; locals start at 128, above the shadow space
 const LOC = 128;
@@ -2400,12 +2407,16 @@ fn epilogue(S: [i64], C: [i64]) {
         // image outlived its return with four threads waiting). The one exit that needs no import
         // is the syscall the import would have ended in anyway:
         //
-        //     NtTerminateProcess(0, status)     0 = the calling process, 0x2C on x86-64
+        //     NtTerminateProcess(0, status)     0, which the kernel refuses — see below, 0x2C on x86-64
         //
         // `rcx` is the handle, `rdx` the status, `r10` takes `rcx` for the kernel, and `rax` the
-        // number. The `leave; ret` after it is unreachable except on a kernel that does not know
-        // this number, which is why it is kept: a bare image that traps is better than one that
-        // falls through into the next function (`12 § 8.70`).
+        // number. Measured at v1.23: `0` is *not* a handle, so the syscall returns
+        // `STATUS_INVALID_HANDLE` and the entry point leaves through the `leave; ret` after it —
+        // which is the shape every gate here depends on, because a bare image in this repository is
+        // *called* by a loader that wants the window back after it (`8.90`, `8.99`), and the process
+        // ends when its entry thread returns with `rax` as the status (`8.101`, `8.103`). A real
+        // kernel has no caller to return to, which is why the trampoline (`12 § 8.103`) passes `-1`
+        // and terminates outright instead of repeating this sequence.
         tb(S, C, 49);
         tb(S, C, 201);               // xor ecx, ecx
         x_mov(S, C, R_DX, R_AX);     // mov rdx, rax: main's value is the status
@@ -7003,10 +7014,17 @@ fn operand_is_str(src: str, S: [i64], p: i64) -> bool {
     if e == q {
         return false;
     }
-    if name_is(src, q, e, "read_stdin") || name_is(src, q, e, "read_file") || name_is(src, q, e, "arg")
-        || name_is(src, q, e, "substr") || name_is(src, q, e, "gpu_device")
-    {
-        return true;
+    // A variable shadows a builtin of the same name: the two full engines resolve a local before
+    // the builtin, so a parameter called `arg` is a number here and a `str` only when nothing
+    // declares that name. Without this the slot printed the number 4 as a pointer and the image
+    // died at address 5 (`12 § 8.103`).
+    if sym_find(src, S, q, e) < 0 {
+        if name_is(src, q, e, "read_stdin") || name_is(src, q, e, "read_file")
+            || name_is(src, q, e, "arg") || name_is(src, q, e, "substr")
+            || name_is(src, q, e, "gpu_device")
+        {
+            return true;
+        }
     }
     let slot = sym_find(src, S, q, e);
     if slot < 0 {
@@ -9444,6 +9462,23 @@ fn expr_prim0(src: str, S: [i64], C: [i64]) -> bool {
         tb(S, C, 17);                // mov [rcx], dl — one byte, and none of the other seven
         mov_imm(S, C, 0);            // `__store8` answers unit
         return true;
+    }
+    // The second stack (`12 § 8.103`). Two names, and both are bare-only for the reason
+    // `__store8` is bare-only: a hosted image has an operating system, and an operating system
+    // is where a second stack comes from.
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__ctx_new") {
+        if S[S_BARE] == 0 {
+            fail_ctx_os(src, p, e);
+            return false;
+        }
+        return expr_ctx_new(src, S, C);
+    }
+    if byte_at(src, g) == 40 && name_is(src, p, e, "__ctx_switch") {
+        if S[S_BARE] == 0 {
+            fail_ctx_os(src, p, e);
+            return false;
+        }
+        return expr_ctx_switch(src, S, C);
     }
     // `hlt`, `cli`, `sti`, `outb(port, byte)`, `inb(port)` and `rdtsc()`: the six instructions a
     // kernel starts with (`12 § 8.95`). They are machine instructions rather than calls — each
@@ -13590,6 +13625,9 @@ fn bare_carries(lbl: i64) -> bool {
     if lbl == LBL_KBOOL {
         return true;
     }
+    if lbl == LBL_CTX_NEW || lbl == LBL_CTX_SWITCH || lbl == LBL_CTX_ENTER {
+        return true;
+    }
     false
 }
 
@@ -15888,6 +15926,12 @@ fn main() {
         src = ui_rewrite(src);
     }
 
+    // The scan that decides whether a bare image carries the second-stack routines has to run
+    // here: `emit_runtime` writes those bytes before the parser has read a name, so the answer
+    // is a question about the source text rather than about a symbol (`12 § 8.103`).
+    if bare == 1 && names_ctx(src) {
+        S[S_CTX] = 1;
+    }
     emit_runtime(S, C, bare);
     S[S_NLBL] = LBL_FIRST;
     // A struct's name before its fields, because a field may be one; and all of that before any
@@ -16019,6 +16063,13 @@ fn emit_runtime(S: [i64], C: [i64], bare: i64) {
         emit_bwbyte(S, C);
         emit_kput_i64(S, C, 1);
         emit_kbool(S, C, 1);
+        // The second stack, when the source asked for one: an image that never names either
+        // routine carries none of these bytes (`12 § 8.103`).
+        if S[S_CTX] == 1 {
+            emit_ctx_new(S, C);
+            emit_ctx_switch(S, C);
+            emit_ctx_enter(S, C);
+        }
         return;
     }
     emit_kalloc(S, C);
@@ -16061,4 +16112,351 @@ fn emit_runtime(S: [i64], C: [i64], bare: i64) {
     emit_ksubstr(S, C);
     emit_part(S, C);          // `par_run`'s runner (`12 § 8.79`)
     emit_pathunk(S, C);       // ... and the stack it starts
+}
+// ---- a second context (`12 § 8.103`) ------------------------------------------------
+//
+// A bare image can build a stack of its own and switch to it, and that is the one thing a
+// scheduler needs that this compiler did not have: `12 § 8.100` runs one function after another
+// on the loader stack, so a task there can be neither suspended nor resumed. Two names add the
+// second stack.
+//
+// `__ctx_new(entry, words, arg, parent)` makes a context: `words` eight-byte slots out of the
+// arena, the function `entry` as its first instruction, `arg` as the one value a fresh stack can
+// be handed, and `parent` as the context it hands control back to. The answer is a one-element
+// block whose element 0 is the stack pointer a switch loads.
+//
+// `__ctx_switch(from, to)` is the instruction a kernel switcher is: six callee-saved registers
+// onto this stack, the stack pointer into `from`, the pointer out of `to`, six registers back,
+// and `ret`. A context that has never run lands on the trampoline below, which is what turns a
+// stack pointer into a call with three arguments; a context that has run lands where its own
+// `__ctx_switch` call left off, which is the statement after it. A context whose function
+// returns ends the process with that value — `12 § 8.103` says why there is no supervisor to
+// hand it back to, and why the x87 and SSE control words are not part of what a switch saves.
+//
+// Every routine below is emitted into a bare image only when the source names one of the two
+// names above, so an image that never asked for a second stack is the same bytes it was before
+// this section existed (`12 § 8.103`).
+
+/// Does this source name one of the two context routines? Asked before a byte of code is
+/// emitted, because `emit_runtime` runs first and the parser that could answer for itself runs
+/// later: the question is about the text, not about a symbol (`12 § 8.103`). A comment that
+/// mentions the name buys dead bytes, which is the cheap direction for a scan to be wrong in.
+fn names_ctx(src: str) -> bool {
+    let n = len(src);
+    let mut i = 0;
+    while i < n
+        invariant { 0 <= i }
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        if byte_at(src, i) == 95 {
+            if i + 12 <= n {
+                if name_is(src, i, i + 9, "__ctx_new") {
+                    return true;
+                }
+                if name_is(src, i, i + 12, "__ctx_switch") {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The refusal that mirrors `fail_os`: the name is in the language, and a hosted image has an
+/// operating system, which is where a second stack comes from.
+fn fail_ctx_os(src: str, a: i64, b: i64) {
+    eprintln!("karatn: `{}` builds a stack of its own, and this image has an operating system that can make one (12 § 8.103)", substr(src, a, b));
+    exit(65);
+}
+
+/// `__ctx_new(entry, words, arg, parent)`: three expressions and one *name* — the entry, which
+/// is a label this emitter already has, the way the fourth argument of `par_run` is a name
+/// (`12 § 9`). The answer comes back in `rax`, like any other call answer.
+fn expr_ctx_new(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        return false;
+    }
+    let a = skipws(src, S[S_POS]);
+    let b = ident_end(src, a);
+    if b == a {
+        S[S_ERR] = 21;
+        return false;
+    }
+    S[S_POS] = b;
+    let lbl = fn_find(src, S, a, b);
+    if lbl < 0 {
+        S[S_ERR] = 21;
+        return false;
+    }
+    // Three expressions, each staged one slot above the last, the way `expr_call` stages its
+    // arguments: a later one may itself contain a call, and a call reads none of `rcx`, `rdx` or
+    // `r8` — so every value has to be in a frame slot before the next one is read.
+    let d = S[S_DEPTH];
+    S[S_DEPTH] = d + 1;
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 2;
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+    S[S_DEPTH] = d + 3;
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 2));
+    S[S_DEPTH] = d;
+    if !expect(src, S, ")") {
+        return false;
+    }
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+    mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+    mov_load_r(S, C, R_8, slot_of(S, S[S_NSYM] + d + 2));
+    movabs_code(S, C, R_9, lbl);
+    call_l(S, C, LBL_CTX_NEW);
+    true
+}
+
+/// `__ctx_switch(from, to)`: the switch itself, and the two words it reads. It answers unit —
+/// what a resumed context finds in `rax` is its own business, because the statement after its
+/// own call is where it continues.
+fn expr_ctx_switch(src: str, S: [i64], C: [i64]) -> bool {
+    if !expect(src, S, "(") {
+        return false;
+    }
+    let d = S[S_DEPTH];
+    S[S_DEPTH] = d + 1;
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d));
+    S[S_DEPTH] = d + 2;
+    if !expect(src, S, ",") {
+        S[S_ERR] = 61;
+        return false;
+    }
+    if !expr(src, S, C) {
+        return false;
+    }
+    mov_store(S, C, slot_of(S, S[S_NSYM] + d + 1));
+    S[S_DEPTH] = d;
+    if !expect(src, S, ")") {
+        return false;
+    }
+    mov_load_r(S, C, R_CX, slot_of(S, S[S_NSYM] + d));
+    mov_load_r(S, C, R_DX, slot_of(S, S[S_NSYM] + d + 1));
+    call_l(S, C, LBL_CTX_SWITCH);
+    mov_imm(S, C, 0);
+    true
+}
+
+/// `__ctx_new` (`12 § 8.103`). Arguments: `rcx` = the stack length in eight-byte slots, `rdx` =
+/// the value the entry is handed, `r8` = the context it hands control back to, `r9` = the entry
+/// address. The answer is the handle, in `rax`.
+///
+/// The frame it leaves behind is the one a `call` leaves: six callee-saved words, then the
+/// address a switch pops — the trampoline — and, filling those six words, the four values a
+/// fresh stack has and a suspended one does not: the parent in `r15`, the handle itself in `r14`,
+/// the entry in `r13` and the value in `r12`.
+///
+/// The stack is the arena, sixteen at a time: `words * 8` bytes with the top eight words
+/// reserved for that frame. `and rax, -16` is the boundary a `call` requires, and the words a
+/// function frame takes grow *down* from there into the block. There is no guard page, because a
+/// bare image has no one to install one: a stack that overruns its block writes into the object
+/// below it, and `12 § 8.103` is where that is written down rather than hidden.
+fn emit_ctx_new(S: [i64], C: [i64]) {
+    mark(S, LBL_CTX_NEW);
+    prologue(S, C, 96);
+    x_store(S, C, 8, R_CX);          // words: the stack length in eight-byte slots
+    x_store(S, C, 16, R_DX);         // the value the entry is handed
+    x_store(S, C, 24, R_8);          // the context it hands control back to
+    x_store(S, C, 32, R_9);          // the entry address
+    x_mov32(S, C, R_CX, 1);
+    call_l(S, C, LBL_ZEROS);         // the handle: one element, zeroed
+    x_store(S, C, 40, R_AX);
+    x_load(S, C, R_DX, 8);
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 226);
+    tb(S, C, 3);                     // shl rdx, 3 — words into bytes
+    call_l(S, C, LBL_ALLOC);         // rax = the first slot of the block
+    x_load(S, C, R_CX, 8);
+    tb(S, C, 72);
+    tb(S, C, 193);
+    tb(S, C, 225);
+    tb(S, C, 3);                     // shl rcx, 3
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 4);
+    tb(S, C, 8);                     // lea rax, [rax+rcx] — one past the last slot
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 224);
+    tb(S, C, 240);                   // and rax, -16 — the boundary a call requires
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 232);
+    tb(S, C, 64);                    // sub rax, 64 — the eight words the frame itself takes
+    x_store(S, C, 48, R_AX);         // base
+    x_load(S, C, R_CX, 24);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 8);                     // mov [rax], rcx — r15: the parent
+    x_load(S, C, R_CX, 40);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 72);
+    tb(S, C, 8);                     // mov [rax+8], rcx — r14: the handle, as the entry second value
+    x_load(S, C, R_CX, 32);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 72);
+    tb(S, C, 16);                    // mov [rax+16], rcx — r13: the entry
+    x_load(S, C, R_CX, 16);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 72);
+    tb(S, C, 24);                    // mov [rax+24], rcx — r12: the value, the entry first argument
+    x_xor32(S, C, R_CX, R_CX);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 72);
+    tb(S, C, 32);                    // mov [rax+32], rcx — rbp: zero, and the trampoline pushes it
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 72);
+    tb(S, C, 40);                    // mov [rax+40], rcx — rbx: zero
+    movabs_code(S, C, R_10, LBL_CTX_ENTER);
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 80);
+    tb(S, C, 48);                    // mov [rax+48], r10 — the address a switch pops
+    x_load(S, C, R_CX, 40);          // the handle
+    x_load(S, C, R_DX, 48);          // base
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 81);
+    tb(S, C, 8);                     // mov [rcx+8], rdx — element 0: the pointer a switch loads
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 193);                   // mov rax, rcx — the handle is the answer
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
+}
+
+/// `__ctx_switch` (`12 § 8.103`): `rcx` is the block this context saves itself into, `rdx` the
+/// block it loads. No frame of its own — a frame would be written on the stack this routine is
+/// about to hand over, and the six words it pushes are the frame.
+///
+/// The push order and the pop order are the same six names in the same order, which is what
+/// makes the layout a fresh frame keeps and the layout a suspension leaves one layout: `r15` at
+/// +0 and `rbx` at +40, with the return address at +48 in either.
+fn emit_ctx_switch(S: [i64], C: [i64]) {
+    mark(S, LBL_CTX_SWITCH);
+    tb(S, C, 83);                    // push rbx
+    tb(S, C, 85);                    // push rbp
+    tb(S, C, 65);
+    tb(S, C, 84);                    // push r12
+    tb(S, C, 65);
+    tb(S, C, 85);                    // push r13
+    tb(S, C, 65);
+    tb(S, C, 86);                    // push r14
+    tb(S, C, 65);
+    tb(S, C, 87);                    // push r15
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 193);                   // mov rax, rcx — the block this context saves itself into
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 192);
+    tb(S, C, 8);                     // add rax, 8 — element 0, past the length word
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 32);                    // mov [rax], rsp — the stack this context stops on
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 194);                   // mov rax, rdx — the block it loads
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 64);
+    tb(S, C, 8);                     // mov rax, [rax+8] — the stack pointer saved in it
+    tb(S, C, 72);
+    tb(S, C, 139);
+    tb(S, C, 224);                   // mov rsp, rax
+    tb(S, C, 65);
+    tb(S, C, 95);                    // pop r15
+    tb(S, C, 65);
+    tb(S, C, 94);                    // pop r14
+    tb(S, C, 65);
+    tb(S, C, 93);                    // pop r13
+    tb(S, C, 65);
+    tb(S, C, 92);                    // pop r12
+    tb(S, C, 93);                    // pop rbp
+    tb(S, C, 91);                    // pop rbx
+    tb(S, C, 195);                   // ret — into the other context, wherever it stopped
+}
+
+/// The trampoline (`12 § 8.103`): the address a fresh frame carries where a return address
+/// would be. It is reached by the `ret` in the switch, so the stack holds the six words the
+/// switch popped; the three values it needs are the three registers that frame was built with,
+/// and the call it makes is the first instruction of the context function.
+///
+/// When that function returns, the context is over and there is nobody to hand the value to, so
+/// the process ends with it — the same `NtTerminateProcess` the entry point takes, for the same
+/// reason (`12 § 8.70`). `ud2` rather than `leave; ret` afterwards, because there is no frame to
+/// leave and a trap is better than a fall-through.
+fn emit_ctx_enter(S: [i64], C: [i64]) {
+    mark(S, LBL_CTX_ENTER);
+    tb(S, C, 85);                    // push rbp
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 225);                   // mov rcx, r12 — the value, argument 0
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 242);                   // mov rdx, r14 — the handle, argument 1
+    tb(S, C, 77);
+    tb(S, C, 137);
+    tb(S, C, 248);                   // mov r8, r15 — the parent, argument 2
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 232);                   // mov rax, r13 — the entry
+    tb(S, C, 255);
+    tb(S, C, 208);                   // call rax
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 193);                   // mov rcx, -1 — the pseudo-handle of this process
+    t32(S, C, 4294967295);           //     (0 is not a handle: measured, `12 § 8.70`)
+    x_mov(S, C, R_DX, R_AX);         // mov rdx, rax: what the context returned is the status
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 209);                   // mov r10, rcx
+    tb(S, C, 184);
+    t32(S, C, 44);                   // mov eax, 44 — NtTerminateProcess
+    tb(S, C, 15);
+    tb(S, C, 5);                     // syscall
+    tb(S, C, 15);
+    tb(S, C, 11);                    // ud2 — a kernel that does not know 44 traps here
 }

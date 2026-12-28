@@ -170,6 +170,11 @@ $refused = @(
     # v1.21 adds the crate whose arena steps are a loop over a task table: `arena_mark` and
     # `arena_release` are the same builtins, so the refusal is the same one (`12 § 8.100`).
     @{ name = 'no-os-tasks' }
+    # v1.23 adds the crate whose two names switch stacks: `__ctx_new` and `__ctx_switch` are
+    # bare-image builtins, so this compiler refuses them the way it refuses `__store8` — its first
+    # line is ``karatc: a call to `__ctx_switch`: this unit declares no function of that name
+    # (12 § 8.13)``, exit 65, no C written (`12 § 8.103`).
+    @{ name = 'no-os-ctx' }
 )
 
 

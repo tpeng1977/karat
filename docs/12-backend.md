@@ -4123,6 +4123,12 @@ status `main` computed, `mov r10,rcx`, `mov eax,44`, `syscall` — followed by t
 now unreachable, `leave; ret`, kept so that a kernel which does not know this number traps inside
 the image instead of falling into the next function.
 
+**Corrected at v1.23, measured (`§ 8.103`).** The handle above is `0`, and `0` is not a handle:
+the kernel answers `STATUS_INVALID_HANDLE`, the syscall returns, and what ends the image is the
+`leave; ret` under it — the last thread returning is what ends a process, so the status `§ 8.101`
+measured arrives through `rax` at thread exit and not through `NtTerminateProcess`. A context with
+no frame to `leave` passes `-1` instead, which is a real pseudo-handle, and that one terminates.
+
 **Measured.** `examples/bare.krt` is `1 + 2 + … + 99` through a call and a loop; compiled with
 `--bare` it is 5,632 B, its import directory is RVA 0 / size 0, no `KERNEL32.dll`, `user32.dll`,
 `gdi32.dll` or `ucrtbase.dll` appears in the file, and running it exits with 4950. Gate 10 asserts
@@ -5387,6 +5393,13 @@ honest form of the difference: the same image, run as a process, exits with `mai
 run as a call, returns to its caller — and this compiler writes both without an import table
 either way.
 
+**Corrected at v1.23 (`§ 8.103`).** This patch has never been load-bearing: with handle `0` the
+syscall returns `STATUS_INVALID_HANDLE`, so the `leave; ret` two bytes below it ends a bare image
+either way, and what the patch marks is a difference of *intent* until an image passes a handle
+that works. It stays, because it is the row that names the two bytes in question and because a
+kernel that honoured `0` would need it; a context trampoline passes `-1` and has neither a `leave`
+to take nor a patch to rely on.
+
 **What this opens, and what it does not.** The Karat-written compiler can now be the one that
 produces the freestanding image, which is what "the language it accepts is the language it is
 written in" (`12 § 8.11`) means one rung further up: the last gate's chain no longer has to go
@@ -6155,6 +6168,124 @@ writer wrote.
 What the gate is, then, is a property rather than an alias: **an image is a function of its
 source**. That is worth asserting on its own, so it is its own row now — "the same source built
 twice is the same image, byte for byte" — beside the alias row that caught it.
+
+### 8.103 A second context: a stack of its own, and one instruction that changes stacks
+
+`§ 8.100` gave a bare image a task table, and the table can start a function, wait for it and read
+its answer — but every one of those twelve requests runs to completion on one stack, so a program
+that wants to keep two lines of work *in flight* has nothing to switch to. This section is the
+smallest machine that makes that possible, and it is the first thing in this repository that
+switches stacks at all.
+
+**Two names, and they are the whole language surface.** They exist only in a bare image; a hosted
+image refuses them with one sentence, because an operating system can make a stack without help.
+
+| name | shape | cost |
+|---|---|---|
+| `__ctx_new(entry, words, arg, parent)` | a one-element `[i64]` whose element 0 is the new stack's initial `rsp` | one arena block, `words * 8` bytes |
+| `__ctx_switch(from, to)` | stores this stack's `rsp` into `from[0]`, loads `to[0]` into `rsp` | six pushes, six pops, a `ret` — no frame, no `call` |
+
+and the function a context runs has a fixed signature, `(arg: i64, me: [i64], parent: [i64]) -> i64`:
+its own argument, the handle it lives in (so it can pass itself on), and the handle it came from.
+A context's `return` is its process's end — there is no supervisor to return to and this delivery
+does not invent one; the value is the status, the convention a bare entry point already follows
+(`§ 8.101`).
+
+**The frame the switch leaves, word by word.** `__ctx_new` builds it at the top of its block,
+16-byte aligned:
+
+| offset | word | why |
+|---|---|---|
+| +0 | `r15` = `parent` | the handle this context switches back to |
+| +8 | `r14` = the handle itself | so the entry can pass `me` to the next switch |
+| +16 | `r13` = `entry` | the trampoline's `call` target |
+| +24 | `r12` = `arg` | the entry's first parameter |
+| +32 | `rbp` = 0 | the entry's frame base: a backtrace ends here, as it does at a thread's first frame |
+| +40 | `rbx` = 0 | the last callee-saved register |
+| +48 | `LBL_CTX_ENTER` | the address the fresh stack returns *into* |
+
+and `__ctx_switch` is symmetric: `push rbx, rbp, r12, r13, r14, r15` on the way out, `pop r15, r14,
+r13, r12, rbp, rbx` and `ret` on the way in. Six registers and an `rsp` are a context, because
+those six are what the ABI promises a callee keeps. Two things are **not** saved, and both are
+named assumptions rather than oversights: the x87/SSE control state and `MXCSR` (no crate has put
+floating-point state in a context yet, and `KFIX` is the only thing in this backend that touches
+x87 at all), and there is no guard page under the new stack (a context that overflows runs into
+the arena's blocks — the arena's behaviour, not the stack's).
+
+**The trampoline.** `LBL_CTX_ENTER` is eight words: it sets `rbp` to the fresh `rsp`, drops `rsp` to
+the 16-byte boundary, moves the three frame words into the three argument registers (`rcx ← r12`,
+`rdx ← r14`, `r8 ← r15`), `call rax` with `rax ← r13`, and then ends the process:
+
+```
+mov rcx, -1        ; 48 C7 C1 FF FF FF FF   the pseudo-handle that means "this process"
+mov rdx, rax       ; the entry's return value is the status
+mov r10, rcx
+mov eax, 44        ; NtTerminateProcess
+syscall
+ud2
+```
+
+`-1` and not `0`, and that is the one measurement this section owes the record. `§ 8.70`'s epilogue
+passes handle `0` and calls it "the calling process". On this box the kernel answers
+`STATUS_INVALID_HANDLE` for it: **`0` is not a handle**, the syscall returns, and the `leave; ret`
+two bytes below it is what has always ended a bare image — the last thread returning is what ends
+a process, which is the rule `§ 8.70` named for the other direction. That is also why a bare
+image's status has always been `main`'s value (`§ 8.101`): the status arrives through `rax` at
+thread exit, not through `NtTerminateProcess`. A trampoline has no `leave` to take, and a `ret`
+into `0` is a `ud2` and `0xC000001D`, so its exit has to be one that works — `-1` is a real
+pseudo-handle, and this image ends with **status 3** through it, measured. The hosted form of the
+same image keeps handle `0`, because `bootstrap/no-os.ps1` maps images and *calls* them, and a `-1`
+there would tear down the harness instead of returning to it; the two protocols are the reason
+`§ 8.90`'s patch exists, now stated as what they are.
+
+**Nothing is paid for by crates that do not ask.** A second context is not part of every image:
+`names_ctx(src)` looks for the two names in the source *before* `emit_runtime`, and the three
+routines are emitted only when one of them is there (`S[S_CTX]`). Measured: `examples/no-os` is
+still **10,752 B** and `examples/no-os-num` still **8,704 B** — the sizes v1.22 wrote — while the
+crate that asks is **9,216 B**.
+
+**Two bugs, and both were the same mistake in two places.** `mov rax, r13` was assembled
+`tb(76); tb(139); …` — `0x8B` with `ModRM.reg = 5` *loads* `r13`, so the bytes said `mov r13, rax`,
+the opposite of the comment above them; the trampoline `call`ed a garbage address and the image
+died with `0xC0000005`, and with `tb(137)` (`0x89`) one switch works. And `operand_is_str` decided
+a name was a string *before* asking whether a local had that name, so a parameter spelled `arg` —
+a name every Karat program is entitled to use — was printed as a *string*, so `{}` dereferenced the
+value `4` and the image died with an access violation instead of printing it. Both are fixed; the crate keeps its parameter
+spelled `arg` on purpose, as a nail for the second one.
+
+**Measured, and every row of it is in `bootstrap/no-os.ps1` § 12** (eighteen rows; the gate reports
+**369 ok / 0 known / 0 fail**). `examples/no-os-ctx` compiles with `karatn --bare` to **9,216 B**, a
+`PE32+` whose import directory is `(0, 0)` and whose bytes never contain the string `kernel32`; run
+as a process it writes **34 bytes** — `r0 0\nw0 40\nr1 5\nw1 41\nr2 10\nw2 42\n` — equal to its
+`expected`, with an empty stderr, and exits **3**. `objdump` counts **five** `syscall`s (three write
+routines, the entry epilogue, the trampoline), **two** `mov $0x2c,%eax`, **one** `call *%rax`,
+**one** `mov $0xffffffffffffffff,%rcx`, and **two** absolute code addresses inside `.text` (the
+trampoline and `worker`, both written at link time by `FIX_ABSL`). The other two engines refuse the
+crate and say so in one line each:
+
+```
+$ karat run examples/no-os-ctx
+error: runtime: `worker` is a function; call it with `()`
+$ karat build examples/no-os-ctx
+error[E-0001]: `c` backend: `__ctx_switch` is not a builtin the `c` backend implements
+```
+
+and `karatn` without `--bare` refuses in its own words, exit 65: ``karatn: `__ctx_switch` builds a
+stack of its own, and this image has an operating system that can make one (12 § 8.103)``.
+
+`karatn` grew by them: source **596,648 B / 16,462 lines / 350 functions**, the `karat build` binary
+**875,280 B** (`arithmetic: 202 op(s) proved in range, 1475 check(s) kept · index: 0 proved, 1059
+kept, 448 assumed`), `karat native` **879,616 B / 845,696 B of x86-64 / 769 strings**, and its own
+image **1,131,008 B**.
+
+**What this is not yet, named.** No preemption: a context switches when it says so, and nothing
+takes a stack away from a running one. No switch from an interrupt, no TLS, no thread-local
+anything, no nested contexts beyond the chain a program builds itself, no supervisor (a context
+that returns ends the process, so a program that wants scheduling has to be its own scheduler and
+never return), no floating-point state, no guard page. The first two are what an operating system
+needs and what this delivery does not have: they need a timer and an interrupt table, and that is
+the next delivery's problem, not this one's.
+
 ## 9. Every core, and the device when there is one
 
 
