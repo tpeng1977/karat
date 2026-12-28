@@ -2669,6 +2669,10 @@ impl<'a> Gen<'a> {
 
         if self.used.bytes_new {
             // `rt_bytes_new(rcx = n)` → a buffer of `n` bytes, laid out as every other object
+            //  — zeroed, and zeroed by the operating system rather than by this routine: `VirtualAlloc`
+            // with `MEM_COMMIT` promises zeroed pages (`01 § 19`). That is a promise, not luck, and it
+            // is written here because the C runtime was answering the same call with recycled memory
+            // and nothing said which of the two was the definition (`12 § 8.102`).
             // here: `[i64 count][bytes]`, the pointer aimed at the count. `VirtualAlloc` hands
             // back zeroed pages, so the body is already `n` zero bytes and there is no memset
             // (`docs/01 § 19`).

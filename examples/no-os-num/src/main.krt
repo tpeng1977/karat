@@ -1,0 +1,47 @@
+//! no-os-num: a bare image that prints a number (`12 § 8.101`).
+//!
+//! `12 § 8.93` let an image with no import table put a *string* on the console, because a string
+//! is one `WriteFile` and one redeclared syscall. A number was refused by name, and the reason
+//! given was that its printer needs the heap. That reason was wrong by a measurement: the printer
+//! assembles the whole decimal in one buffer *before* it writes it, so the only two things a bare
+//! image lacked were a buffer in the frame — there is no `LocalAlloc` without an import — and a
+//! write that is the syscall rather than a call through the import table. Both are one routine now,
+//! so `9223372036854775807` costs the same one syscall as `A`.
+//!
+//!   karatn --bare examples/no-os-num/src/main.krt out.exe     (and run it as a process)
+//!
+//! What the crate covers is the range of the printer, not just the easy half: zero, two digits, a
+//! minus sign, seven digits, the largest `i64`, the smallest one (whose only positive counterpart
+//! does not exist, so the digits come out of an unsigned division), both answers of a comparison
+//! as the words `true` and `false` and not `1` and `0`, one raw byte written through `write_byte`,
+//! and a sum that is computed rather than written down — so a broken `while` or a broken `+` would
+//! show in the last line and not only in the first.
+//!
+//! `main` returns nothing, so this is a whole program in the hosted engines too: `karat run` prints
+//! these bytes, and so does the binary `karat build` links, and so does `karatc`'s — which is what
+//! makes the bare image's output comparable to three things that are not itself.
+
+fn main() {
+    write_byte(65);                     // `A`: a byte and not a string, on the same stream
+    println!("{}", 0);
+    println!("{}", 42);
+    println!("{}", -7);
+    println!("{}", 1000000);
+    println!("{}", 9223372036854775807);
+    let m = -9223372036854775807 - 1;   // i64's smallest value, built without its literal
+    println!("{}", m);
+    println!("{}", 1 < 2);
+    println!("{}", 2 < 1);
+    let mut i = 1;
+    let mut sum = 0;
+    while i <= 100
+        invariant { 1 <= i }
+        invariant { i <= 101 }
+        invariant { 0 <= sum }
+        decreases { 101 - i }
+    {
+        sum = sum + i;
+        i = i + 1;
+    }
+    println!("{}", sum);
+}

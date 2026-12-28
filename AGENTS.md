@@ -79,7 +79,7 @@ bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
   src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,554 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
-  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (2,209 lines, 84,575 B)
+  krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (2,398 lines, 92,011 B)
   tests/               four programs whose output is checked in beside them as `.expected`
 bootstrap/karatn/      the fifth stage, and the only one with no C in it: a compiler for the
                        executable subset, written in that subset, emitting x86-64 and PE32+
@@ -2825,3 +2825,46 @@ the C fixpoint and 4/4; 	ests/bench.ps1 inside every ceiling; ootstrap/gui.ps1 
 than hidden: in that serial run shape.ps1 died in 2.8 s at ld: cannot open output file
 bootstrap\lexer\target\c\lexer.exe: Permission denied — an existing image still open from the gate
 before it — and passed in 47 s when run alone; nothing in the repository changed between the two.
+## Baseline, re-measured 2026-12-28, after a bare image learned to print a number
+
+`karatn`'s bare printer is the string printer one type further: the digits are assembled in the frame
+and the write is the same `NtWriteFile`, so `println!("{}", n)`, `println!("{}", a < b)` and
+`write_byte(c)` all work in an image with no import table, and `bare_why` is down to one row
+(`{:.N}` on a double). `examples/no-os-num` is the crate: nine shapes, 74 bytes, identical from the
+evaluator, from the `karat build` binary, from `karatc` + `cc` and from the 8,704-byte bare image
+whose `.text` carries four `syscall`s — three writes and one exit — and whose entry point **ends the
+process with status 0** — and so does the probe whose entry returns `i64`, whose value **is** the
+status (41 → 41, 7 → 7, 0 → 0). One reading of a bare image was an artefact of a pipe and the other
+of `WaitForExit` answering false for a process that had already exited; both are withdrawn, and
+`00 § Open` is empty (`12 § 8.101`).
+
+Two gate findings are the substance of this delivery. `krt_bytes_new` returned the allocator's memory
+without zeroing it, so `bytes(n)` was not `n` zero bytes in the C backend; the row that caught it was
+the alias row in `no-os.ps1`, and it failed at byte 2 of a PE header. It is `memset(p + 1, 0, n)` in
+`cgen.rs` and in the regenerated `bootstrap/karatc/krt_runtime.h` (2,398 lines / 92,011 B), and the
+row it became is "the same source built twice is the same image, byte for byte" (`12 § 8.102`).
+
+The delivery also crossed a cap and then removed it: `tb` wrote into `zeros(1048576)`, `karatn`'s own
+`.text` is 1,054,347 B, and the write landed at `index 1048576`. The code and image buffers are now
+sized from the input — `len(src) * 4 + 262144` and twice that plus 192 KB — so the compiler's own
+image is 1,105,408 B instead of the 1,092,608 B the previous baseline recorded.
+
+`check examples vendor bootstrap` exits 0 over **38 crates / 40 files**, 0 errors and the four
+long-standing `W-0501`/`W-0502` in `karatn`'s own source (`--deny-warnings` is therefore exit 2 and
+has been since v1.21; the plain form is the exit-0 claim); `tests/run.ps1` 6/6;
+`tests/agree.ps1` **37 checks / 0 failures** (11 crates inside `karatc`'s subset, 22 refused by
+name); `bootstrap/diff.ps1` **99 files / 186,405 tokens / 0 mismatches**; `bootstrap/shape.ps1`
+**99 files / 1,299 items / 0**; `bootstrap/census.ps1` **99 files / 850 functions / 17,822
+statements / 0**; `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and
+4/4; `tests/native.ps1` **26/26 over 328,704 B**; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123
+comparisons / 0 failures**; `tests/bench.ps1` inside every ceiling; `bootstrap/ladder.ps1` **7/7**
+(`karatc` writes 556,665 B of C for `karatn`); `bootstrap/karatn.ps1` **191/191** — stage 0 859,648 B
+(native) and 857,849 B (C route), the fixpoint image **1,105,408 B** from the pipe, from a filename,
+from the compiler's own `write_bytes` and again from the compiler that image is.
+
+`bootstrap/subset.ps1` **11/11 by `karatc`, 8/8 by `karat build`, 17 refused** (the eleventh is
+`no-os-num`, whose 74 bytes survive `cc`), and `bootstrap/no-os.ps1` reports **353 rows, 0 known, 0
+failures**, its eleventh section being the number: the image's size, `.text` offset, four `syscall`s,
+one `0x2c`, and `{:.2}` refused with 65. One flake is recorded rather than hidden: that gate printed
+`karatn: 191/191` and then did not return, the same shape `R145-03` measured — a host that has called
+an image cannot always shut down — so it is run on its own and its summary is the result.

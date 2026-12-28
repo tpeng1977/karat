@@ -51,6 +51,10 @@ $cases = @(
     @{ name = 'cli-demo'; files = @('examples/cli-demo/src/main.krt');                              args = @() }
     @{ name = 'gui-demo'; files = @('examples/gui-demo/src/main.krt');                              args = @('--frames','6','--shot',$shots,'--every','2'); libs = @('-lgdi32','-luser32') }
     @{ name = 'physics';  files = @('vendor/math/src/lib.krt','vendor/cli/src/lib.krt','examples/physics/src/main.krt'); args = @() }
+    # v1.22 adds the crate whose whole claim is a number on a console: `write_byte`, `println!`
+    # over an integer, a boolean and `i64::MIN` are all inside this compiler's subset, so the C it
+    # writes is built by `cc` and must print the crate's 74 bytes (`12 § 8.101`).
+    @{ name = 'no-os-num'; files = @('examples/no-os-num/src/main.krt');                          args = @() }
     @{ name = 'http-demo'; files = @('vendor/cli/src/lib.krt','examples/http-demo/src/main.krt');   args = @() }
     @{ name = 'raytracer'; files = @('vendor/math/src/lib.krt','examples/raytracer/src/main.krt');   args = @('240','135','3','ppm'); sep = $true; libs = @('-lgdi32','-luser32') }
     # `gui-app` is the one crate here whose source is written with a *sized* literal —

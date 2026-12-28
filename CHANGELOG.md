@@ -1,3 +1,77 @@
+## v1.22 — a number, on a machine with no console
+
+`v1.16` let a bare image print a *string*: the handle comes out of the PEB's process parameters and
+the write is the `NtWriteFile` syscall, so `println!("{}", "text")` is ordinary code in an image with
+no import table. A number was refused by name, and the reason given was that its printer needs
+`LocalAlloc`. That reason was wrong by one measurement: **the decimal printer already writes its
+whole buffer in one call** — `i2s` fills the block, `LBL_KPUT` hands the string to `LBL_WSTR` — so
+what a bare number needed was a buffer in the frame instead of the heap, and a write that is a
+syscall in both cases.
+
+`emit_bare_write` is that write, shared by every bare printer; `emit_bwbyte` builds a one-byte
+string object so `write_byte` and a digit are the same eight-byte message; `emit_kput_i64` and
+`emit_kbool` take a `bare` flag that grows the frame and swaps the tail. `bare_carries` gained three
+labels and `bare_why` is down to one row: `{:.N}` on a double, which lays x87 state and text in a
+single frame.
+
+`examples/no-os-num` is nine shapes in one program — zero, 41, −7, a million, `i64::MAX`, `i64::MIN`
+spelled `-9223372036854775807 - 1`, two comparisons and a 5,050 that needs the loop — because a
+printer is wrong at its edges and nowhere else. Its claim is 74 bytes:
+
+```
+A0
+42
+-7
+1000000
+9223372036854775807
+-9223372036854775808
+true
+false
+5050
+```
+
+(The `A0` has no newline of its own: `write_byte` is a byte and not a line.)
+
+**Two numbers, both measured, both of which the previous delivery got wrong.** The image is
+**8,704 B**, `PE32+`, import directory `(0, 0)`, `kernel32` nowhere in it, `.text` 3,072 B at file
+offset 1,024, and `objdump` counts **four `syscall`s — three writes and one exit** — with exactly
+one `mov $0x2c,%eax`, the redeclared `NtTerminateProcess`. And **the image ends itself with status 0**.
+The earlier reading that a bare image "prints and then keeps running" was an artefact of two
+measurements: reading its bytes through a pipe, and a probe whose entry point *returned* `i64` — an
+entry that returns a value returns to the loader, and a loader that is not there does not exit. That
+one shape is the only open item `00 § Open` now carries.
+
+`bootstrap/no-os.ps1` grew an eleventh section: the crate is built four ways (`karatn --bare`, the
+evaluator, the `karat build` binary, and `karatc` + `cc` through gate 13), the 74 bytes are compared
+byte for byte, the `.text` walk prints its size and offset, the syscall count is asserted as four and
+the exit's opcode as `0x2c`, and `{:.2}` is refused with exit 65 in `bare_why`'s own sentence. The
+gate now prints every row as it happens (`ok`/`known`/`FAIL`) into `rows.log`, which is how a gate
+that takes four minutes on a 4-thread box stays debuggable.
+
+Measured: gate 15 **353 rows ok, 0 known, 0 failures**;
+`bootstrap/subset.ps1` **11/11 by `karatc`, 8/8 by `karat build`, 17 refused** (its eleventh row is
+`no-os-num`, which `karatc` accepts and whose 74 bytes survive `cc`).
+
+**Two defects came out of the gates, and both were older than this delivery.** The first is a cap:
+`tb` wrote into `zeros(1048576)` and `karatn`'s own `.text` is 1,054,347 B, so building the compiler
+with itself landed at `index 1048576` and wrote nothing — only the ladder said so. The buffer is sized
+from the input now (`len(src) * 4 + 262144`), which is why the compiler's own image is **1,105,408 B**
+rather than the 1,092,608 B the last baseline recorded.
+
+The second is a promise the runtime did not keep: `krt_bytes_new` handed back the allocator's
+memory without zeroing it, so `bytes(n)` was "n bytes of whatever was there" in the C backend —
+invisible until the compiler's image buffer was sized from a 579 KB source and answered from a freed
+block, at which point two builds of one crate differed at **byte 2** of the PE header. `no-os.ps1`'s
+alias row had been asserting exactly that they could not, and it failed. The line is `memset(p + 1, 0,
+n)` in both copies of the runtime, `bootstrap/karatc/krt_runtime.h` regenerated to **2,398 lines /
+92,011 B**, and the row is now the property the alias was standing in for: **the same source built
+twice is the same image, byte for byte** (`12 § 8.102`).
+
+And the last open item was a measurement artefact, one layer below the pipe one. The probe that
+declares `fn main() -> i64` was reported as never exiting; it exits, with **the value it returned
+as the process status** (41 → 41, and 7 → 7, 0 → 0). `WaitForExit(ms)` over a redirected stream
+answers false for a process that has already exited; the gate's runner asks `HasExited` now, its two
+`Known` rows are `Check`s, and `00 § Open` is empty for the first time since v0.88's `ui` item closed.
 ## v1.21 — twelve requests, and the arena is as it was
 
 `v1.20` put a mark and a release in a crate and read them one at a time. A scheduler never uses them

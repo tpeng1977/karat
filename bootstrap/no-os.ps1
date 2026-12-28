@@ -30,7 +30,7 @@
 #   6. the same source under 'karat run' writes nothing to stdout and exits 0
 #   7. a crate that prints builds into an image with no import table, and puts the crate's own
 #      'expected' and 'expected-err' on the two streams, byte for byte — the same bytes 'karat run'
-#      writes; a number printed is still refused by name ('12 § 8.93')
+#      writes; a number, a boolean and a byte print the same way — each is one string and one syscall
 #   8. the same crate under '--image=flat' — this repository's own 64-byte header — runs at three
 #      addresses, one of them above four gigabytes, and the three images differ only in the bytes
 #      the base is written in; '--image=flat' without '--bare' is refused in one sentence ('12 § 8.94')
@@ -124,6 +124,11 @@ function U64([byte[]]$b, [int]$at) { [BitConverter]::ToUInt64($b, $at) }
 # terminates itself with the status it means to report, which is the same call a process makes when
 # it exits, minus the wait ('12 § 8.99').
 function Finish([int]$code) {
+    # Terminating the process skips every buffer between this process and whoever reads its output:
+    # a gate whose rows only reach a file when the file is written is a gate that reported nothing.
+    # The two console streams are emptied here, before the call that cannot return.
+    try { [Console]::Out.Flush() } catch { }
+    try { [Console]::Error.Flush() } catch { }
     [void][NoOs.Native]::TerminateProcess([NoOs.Native]::GetCurrentProcess(), [uint32]$code)
     Start-Sleep -Seconds 10
 }
@@ -176,11 +181,24 @@ if ($FlatProbe -ne '') {
 
 
 $failures = @()
+function Row([string]$tag, [string]$what) {
+    Write-Host ("{0} {1}" -f $tag, $what)
+    Add-Content -LiteralPath (Join-Path $gateTemp 'rows.log') -Value ("{0} {1}" -f $tag, $what) -Encoding UTF8
+}
+
 function Check([bool]$ok, [string]$what) {
-    if (-not $ok) {
-        Write-Host ("FAIL {0}" -f $what) -ForegroundColor Red
+    if ($ok) {
+        Row 'ok  ' $what
+    } else {
+        Row 'FAIL' $what
         $script:failures += $what
     }
+}
+
+# A defect this repository knows about, on the record: not a pass (the gate did not prove the claim)
+# and not a failure (nothing regressed) — the shape `tests/agree.ps1` uses for R60-01.
+function Known([string]$what) {
+    Row 'known' $what
 }
 
 function Same([byte[]]$a, [byte[]]$b) {
@@ -198,6 +216,58 @@ function Read-Raw([string]$path) {
     return [IO.File]::ReadAllBytes($path)
 }
 
+# Bytes from a program that IS a process: its two streams go to two files and are read as bytes,
+# because a console program's claim is about bytes and one of them is the newline at the end of a
+# line ('12 § 8.101'). Two files rather than two pipes because this host has called bare images by
+# the time these rows run, and a child started with a pipe redirect from that host does not come
+# back — 'Start-Process -RedirectStandardOutput' is the shape 'Run-Say' already uses late in this
+# file, and the read is shared so that a file the parent still has open can be read at all.
+function Read-Shared([string]$path) {
+    if (-not (Test-Path $path)) { return [byte[]]@() }
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $ms = New-Object IO.MemoryStream
+        $fs.CopyTo($ms)
+        return $ms.ToArray()
+    } finally { $fs.Close() }
+}
+
+function Read-SharedText([string]$path) {
+    if (-not (Test-Path $path)) { return '' }
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $sr = New-Object IO.StreamReader($fs)
+        return $sr.ReadToEnd()
+    } finally { $fs.Close() }
+}
+
+function Run-Bytes([string]$exe, [string[]]$argv = @(), [int]$timeoutMs = 8000) {
+    $tag = [guid]::NewGuid().ToString('N')
+    $out = Join-Path $gateTemp ('rb-' + $tag + '.out')
+    $errf = Join-Path $gateTemp ('rb-' + $tag + '.err')
+    $proc = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $errf
+    # `WaitForExit(ms)` with a redirected stream can answer false for a process that has *already*
+    # exited — the handle is closed but the pipe is not drained, and .NET's wait ends on the stream
+    # rather than on the process. That false negative is what "a bare entry point that returns an
+    # i64 never exits" was: the image exited with 41 on every run and this helper said it had not.
+    # So the timeout is followed by the one question that is honest, `HasExited`, and a short grace
+    # before it is asked (`12 § 8.101`, `00 § Open`).
+    $ended = $proc.WaitForExit($timeoutMs)
+    if (-not $ended) {
+        for ($i = 0; $i -lt 40 -and -not $proc.HasExited; $i++) { Start-Sleep -Milliseconds 50 }
+        $ended = $proc.HasExited
+    }
+    if (-not $ended) {
+        try { $proc.Kill() } catch { }
+        try { $null = $proc.WaitForExit(3000) } catch { }
+    }
+    $code = if ($ended) { $proc.ExitCode } else { -1 }
+    $proc.Dispose()
+    $bytes = Read-Shared $out
+    $err = Read-SharedText $errf
+    Remove-Item $out, $errf -Force -ErrorAction SilentlyContinue
+    [pscustomobject]@{ bytes = $bytes; err = $err; code = $code; ended = $ended }
+}
 # ---- 0. build the compiler, then the images ------------------------------------------
 
 # The Karat-written compiler is a crate of this repository, so the gate builds it: a gate that
@@ -258,6 +328,17 @@ $alias = & $Karatn --no-os (Join-Path $crate 'src\main.krt') $aliasImg 2>&1
 Check ($LASTEXITCODE -eq 0) "``karatn --no-os`` builds the same crate"
 Check ((Test-Path $aliasImg) -and ((Get-FileHash $aliasImg).Hash -eq (Get-FileHash $krtnImage).Hash)) "``--no-os`` writes the same image as ``--bare``, byte for byte"
 Remove-Item $aliasImg -ErrorAction SilentlyContinue
+# The same source under the same flag, twice. An image is a function of its input and nothing
+# else — and this is the check that said so when it was not true: `bytes(n)` did not mean `n`
+# zero bytes in the C runtime, so the compiler's own image buffer carried three bytes of a freed
+# source buffer into the PE header and two builds of one crate differed at byte 2 (`12 § 8.102`).
+$againImg = Join-Path $gateTemp 'no-os-again.exe'
+Remove-Item $againImg -ErrorAction SilentlyContinue
+$again = & $Karatn --bare (Join-Path $crate 'src\main.krt') $againImg 2>&1
+Check ($LASTEXITCODE -eq 0) "``karatn --bare`` builds the same crate a second time"
+Check ((Test-Path $againImg) -and ((Get-FileHash $againImg).Hash -eq (Get-FileHash $krtnImage).Hash)) "the same source built twice is the same image, byte for byte"
+Remove-Item $againImg -ErrorAction SilentlyContinue
+
 
 # ---- 0b. the boundary, measured -------------------------------------------------------
 #
@@ -374,9 +455,9 @@ Check (($pnNoOs | Out-String) -match 'needs an operating system') "the refusal s
 $pnHosted = & $Karat build $printCrate 2>&1
 Check ($LASTEXITCODE -eq 0) "``karat build examples/no-os-print`` is accepted: a hosted program prints"
 
-# A number is the one thing a bare image still refuses to print: turning one into text allocates,
-# and the byte-at-a-time routine a hosted print ends in is an import. The refusal is by name, at the
-# site, and it writes no image.
+# A number is printed the way a string is: the printer assembles the whole decimal string in its own
+# frame and one 'NtWriteFile' writes it, so this probe is a run and not a refusal ('12 § 8.101').
+# The nine shapes 'examples/no-os-num' claims are section 11; here it is the one shape.
 $numSrc = Join-Path $gateTemp 'no-os-print-num.krt'
 $numImg = Join-Path $gateTemp 'no-os-print-num.exe'
 Remove-Item $numImg -ErrorAction SilentlyContinue
@@ -388,9 +469,16 @@ fn main() -> i64 {
 }
 '@
 $num = & $Karatn --bare $numSrc $numImg 2>&1
-Check ($LASTEXITCODE -eq 65) "``karatn --bare`` refuses a number printed (exit 65)"
-Check (($num | Out-String) -match 'a number printed') "the refusal says which feature it is: the number, not the print"
-Check (-not (Test-Path $numImg)) "the refused print wrote no image"
+Check ($LASTEXITCODE -eq 0 -and (Test-Path $numImg)) "``karatn --bare`` builds a crate that prints a number"
+$numRun = Run-Bytes $numImg
+Check (Same $numRun.bytes ([Text.Encoding]::ASCII.GetBytes("value 41" + [char]10))) "and writes 'value 41' and one newline, byte for byte"
+Check ($numRun.err.Length -eq 0) "with nothing on stderr"
+# An entry point that names `i64` as its return type ends the process with that value as the exit
+# status: 41 here, and measured at 7 and 0 as well. The earlier reading — "returns to a loader that
+# is not there" — came from reading the bytes through a pipe, and the promise is now the language's
+# (`12 § 8.101`, `00 § Open` is closed).
+Check ($numRun.ended) "an entry point that returns an i64 ends the process"
+Check ($numRun.ended -and $numRun.code -eq 41) ("and the value it returned is the status it exited with (got {0})" -f $numRun.code)
 Remove-Item $numSrc -ErrorAction SilentlyContinue
 
 # ---- the loader ------------------------------------------------------------------------
@@ -1268,8 +1356,93 @@ Check ($tC.code -eq 3 -and $tC.text -match 'is not a builtin the .c. backend imp
 $tR = Run-Say $Karat @('run', $tasksCrate)
 Check ($tR.code -ne 0 -and $tR.text -match 'unknown function') ("'karat run' has no arena either: {0}" -f ($tR.text -split "`n")[0].Trim())
 
+# ---- 11. a number on the console ----------------------------------------------------------------
+#
+# Section 5 wrote a string through one syscall: the handle from the PEB, the length and the bytes,
+# one 'NtWriteFile'. A number is the same call with a different buffer — the printer assembles the
+# digits in its own frame — so what section 5 proved for a string holds for a number, and this
+# section is the run that says so (`12 § 8.101`).
+#
+# 'examples/no-os-num' is nine shapes in one program, because a printer is wrong at its edges and
+# nowhere else: zero, a small positive, a negative, a million, i64::MAX, i64::MIN, two booleans, and
+# a 5,050 that only comes out right if a loop runs. The expectation is 74 bytes, and a console
+# program's claim is bytes (`12 § 8.101`).
+#
+# Four engines write those bytes: the evaluator, the C backend's binary, and the image that imports
+# nothing. The bare image is the one this section exists for, and the instruction is asserted on its
+# '.text' as well as the header: "no import table" is only half the claim — the write has to be the
+# syscall, not a call to a library that is not there.
+#
+# The ending is asserted, not hoped for: this image's entry point ends with the redeclared exit
+# syscall, and measured on this machine that call does end the process with status 0. The row for it
+# is a 'Check', and the 'Known' beside it is only the branch that would fire if the entry point
+# returned a value instead — the one shape in this section that does return, and therefore returns
+# to the loader and never exits ( 0 § Open, 12 § 8.101).
+
+$numCrate = Join-Path $repo 'examples\no-os-num'
+$numSrc = Join-Path $numCrate 'src\main.krt'
+$numImage = Join-Path $gateTemp 'no-os-num-bare.exe'
+$numWant = [IO.File]::ReadAllBytes((Join-Path $numCrate 'expected'))
+Check ($numWant.Length -eq 74) ("examples/no-os-num's 'expected' is 74 bytes, and they are the whole claim (got {0})" -f $numWant.Length)
+
+Remove-Item $numImage -ErrorAction SilentlyContinue
+$numK = Run-Say $Karatn @('--bare', $numSrc, $numImage)
+Check ($numK.code -eq 0 -and (Test-Path $numImage)) ("'karatn --bare' builds examples/no-os-num (exit {0})" -f $numK.code)
+
+$nb = [IO.File]::ReadAllBytes($numImage)
+$npe = [int](U32 $nb 0x3C)
+$nopt = $npe + 4 + 20
+Check ((U16 $nb $nopt) -eq 0x20B) "'no-os-num-bare.exe' is PE32+"
+Check ((U32 $nb ($nopt + 120)) -eq 0 -and (U32 $nb ($nopt + 124)) -eq 0) "'no-os-num-bare.exe' has no import table: directory #1 is '(0, 0)'"
+Check ([Text.Encoding]::ASCII.GetString($nb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+
+$npRun = Run-Bytes $numImage
+Check (Same $npRun.bytes $numWant) "the bare image wrote all 74 bytes of 'expected'"
+Check ($npRun.err.Length -eq 0) "and nothing on the error stream"
+Check ($npRun.ended) "the image ends itself"
+Check ($npRun.ended -and $npRun.code -eq 0) ("and its entry point returns nothing, so the status is 0 (got {0})" -f $npRun.code)
+
+$nrpRun = Run-Bytes $Karat @('run', $numCrate)
+Check ($nrpRun.ended -and $nrpRun.code -eq 0) ("'karat run examples/no-os-num' exits 0 (got {0})" -f $nrpRun.code)
+Check (Same $nrpRun.bytes $numWant) "the evaluator wrote the same 74 bytes"
+
+$numBuilt = Run-Say $Karat @('build', $numCrate)
+Check ($numBuilt.code -eq 0) ("'karat build examples/no-os-num' exits 0 (got {0})" -f $numBuilt.code)
+$nExe = Join-Path $numCrate 'target\c\no-os-num.exe'
+$ncpRun = if (Test-Path $nExe) { Run-Bytes $nExe } else { [pscustomobject]@{ bytes = [byte[]]@(); err = ''; code = -1; ended = $false } }
+Check ($ncpRun.ended -and $ncpRun.code -eq 0) ("the binary 'karat build' linked exits 0 (got {0})" -f $ncpRun.code)
+Check (Same $ncpRun.bytes $numWant) "and that binary wrote the same 74 bytes"
+
+# The write is an instruction and not an import: the two syscalls in the image are counted.
+$nsec = [int](U16 $nb ($npe + 4 + 2))
+$noptSize = [int](U16 $nb ($npe + 4 + 16))
+$ntable = $nopt + $noptSize
+$ntextRaw = 0; $ntextSize = 0
+for ($i = 0; $i -lt $nsec; $i++) {
+    $at = $ntable + 40 * $i
+    $secName = [Text.Encoding]::ASCII.GetString($nb, $at, 8).TrimEnd([char]0)
+    if ($secName -eq '.text') { $ntextRaw = [int](U32 $nb ($at + 20)); $ntextSize = [int](U32 $nb ($at + 16)) }
+}
+Check ($ntextRaw -gt 0) ("'.text' is a section of the image ({0:N0} bytes at file offset {1:N0})" -f $ntextSize, $ntextRaw)
+$nraw = $ntextRaw
+$nend = $ntextRaw + $ntextSize
+# objdump reads the image as a PE, through 'Run-Say': the stdout goes to a file and not through a
+# pipe, which is the only shape that does not deadlock once this host has called images ('12 § 8.98').
+$ndis = Run-Say $objdump @('-d', $numImage)
+$nsyscall = @($ndis.text -split "`n" | Select-String -Pattern 'syscall').Count
+Check ($nsyscall -eq 4) ("the image carries {0} 'syscall' — three writes and one exit — and no library behind any of them" -f $nsyscall)
+Check (($ndis.text -split "`n" | Select-String -Pattern 'mov    \$0x2c,%eax').Count -eq 1) "exactly one of them is the exit: its syscall number is 0x2c, the redeclared 'NtTerminateProcess'"
+
+# And the half still refused, in one sentence at exit 65: a fixed-point number, whose printer lays
+# x87 state beside the text and needs a frame this image does not reserve.
+$nFix = Join-Path $gateTemp 'no-os-num-fix.krt'
+$nFixText = 'fn main() {' + [char]10 + '    let x = 3.5;' + [char]10 + '    println!("{:.2}", x);' + [char]10 + '}' + [char]10
+[IO.File]::WriteAllText($nFix, $nFixText)
+$nFixOut = Run-Say $Karatn @('--bare', $nFix, (Join-Path $gateTemp 'no-os-num-fix.exe'))
+Check ($nFixOut.code -eq 65 -and $nFixOut.text -match 'lays x87 state') ("'karatn --bare' still refuses '{{:.2}}' by name, exit 65: {0}" -f ($nFixOut.text -split "`n")[0].Trim())
+
 Remove-Item $clockImage, $haltImage, $haltHosted -ErrorAction SilentlyContinue
-Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage -ErrorAction SilentlyContinue
+Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1292,7 +1465,9 @@ if ($failures.Count -eq 0) {
         $markBytes, $markBump, [Text.Encoding]::ASCII.GetString($markWant)) -ForegroundColor Green
     Write-Host ("tasks: {0:N0} B, four tasks and three rounds, the bump pointer {1:N0} B past the arena's start after twelve requests were released, '{2}' in the window" -f
         $tasksBytes, $tasksBump, [Text.Encoding]::ASCII.GetString($tasksWant)) -ForegroundColor Green
+    Write-Host ("num: {0:N0} B, no import table, four 'syscall's — three writes and one exit — and 74 byte(s) on stdout from three engines: the evaluator, the C backend's binary, and this image; '{{:.2}}' still refused by name" -f $nb.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red
 Finish 1
+

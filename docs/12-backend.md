@@ -6045,8 +6045,116 @@ refuse the arena's names in their own sentences, the same asymmetry the six inst
 (`§ 8.95`).
 
 **What this is not.** The loop is a call, not a context switch: no register is saved, no stack is
-swapped, and a "task" here is a function whose argument says which turn it is. `§ 8.101` is where a
-second context would have to start.
+swapped, and a "task" here is a function whose argument says which turn it is. A second
+context was what `§ 8.101` would have held, and `§ 8.101` is a number on a console instead: the
+context is reserved at `§ 8.103`, and `§ 8.102` is one line of a runtime that was wrong about an image.
+
+### 8.101 A bare image that prints a number
+
+`§ 8.93` gave a bare image `LBL_WSTR`: one `NtWriteFile` for a whole string, with the handle taken
+from the PEB's process parameters and the status block the program writes itself. `§ 8.94` wrote a
+byte the same way. A number looked like a third case and is not one: **the decimal printer already
+writes its whole buffer in one call** — `i2s` fills a LocalAlloc'd block and `LBL_KPUT` hands the
+finished string to `LBL_WSTR` — so what a bare number needed was not a new printer but the two
+things a bare image lacks: a buffer that is already in the frame (there is no LocalAlloc), and a
+write that does not go through the import table.
+
+`emit_bare_write(S, C, off)` is that write, shared by every bare printer: the caller leaves the
+handle at `[rbp-off]`, this moves it to `r10`, points the program's status block at the frame's
+`[rsp+80]`, stores `rcx`/`rdx`/`r8` as the buffer, the length and the zero, zeroes the two words
+`NtWriteFile` reads back, and issues `eax=8; syscall`. `emit_bwbyte` builds a one-byte string object
+in the frame and calls `LBL_WSTR` with it, because `write_byte` and a one-digit number are the same
+eight-byte message. `emit_kput_i64` and `emit_kbool` take a `bare` flag: the frame grows to the
+room the digits and the status block need, and the tail is `emit_bare_write` instead of
+`call_iat 1`. `KFIX` is untouched and still refused by name — `{:.N}` lays x87 state and text in one
+frame, and no crate has needed it on a machine with no operating system.
+
+`bare_carries` gained `LBL_WBYTE`, `LBL_KPUT` and `LBL_KBOOL`; `bare_why` is down to one row.
+
+`examples/no-os-num` is nine shapes in one program, because a printer is wrong at its edges and
+nowhere else: zero, 41, -7, a million, `i64::MAX`, `i64::MIN` spelled `-9223372036854775807 - 1`,
+two comparisons, and a 5,050 that only comes out right if a loop runs. Its `expected` is **74 bytes**
+and they are the whole claim: `A0\n42\n-7\n1000000\n9223372036854775807\n-9223372036854775808\ntrue\nfalse\n5050\n`
+— the leading `A0` with no newline of its own, because `write_byte` is a byte and not a line.
+
+Measured, in five rows in `bootstrap/no-os.ps1`: the image is **8,704 B**, `PE32+`, import
+directory `(0, 0)`, the string `kernel32` nowhere in it, `.text` **3,072 B at file offset 1,024**,
+and **four `syscall`s in it — three writes and one exit — with no library behind any of them**;
+`objdump` finds exactly one `mov $0x2c,%eax`, so exactly one of the four is the redeclared
+`NtTerminateProcess`. The evaluator, the binary `karat build` links and this image write the same 74
+bytes; `{:.2}` is still refused, exit 65, in the sentence `bare_why` prints.
+**A cap that this delivery crossed, and what the cap became.** `tb` — the one-byte writer every
+instruction goes through — wrote `C[S[S_CODE]]` into a buffer declared `let C = zeros(1048576)`, and
+the comment above it had already recorded the same finding once: v0.54 crossed 512 KB the same way.
+This delivery crossed the megabyte. `karatn`'s own source is 579,184 bytes, its `.text` is
+**1,054,347 B** — 5,771 past the buffer — and the write landed at `index 1048576` of a 1,048,576-byte
+array, which is the trap `bootstrap/agree.ps1`'s ladder reported first and the evaluator repeats verbatim (`error[E-0700]: index 1048576 is out of bounds for length 1048576`). The fix is not a
+larger constant, because the same complaint would arrive at the next delivery and because a number
+the caller cannot move is a defect: the buffer is now a function of the input — `cap = len(src) * 4
++ 262144` bytes of code and `cap * 2 + 196608` of image, which is 2.2× the measured ratio for this
+compiler's own source (1.82 bytes of code per source byte) and 271 KB for `examples/no-os-num`,
+inside a bare image's default 1 MiB arena (`§ 8.91`). Measured after: self-compilation writes
+**1,105,408 B** (`.text` 1,054,347, `.rdata` 49,413), which is what `12 § 7.3` and the ladder had
+been reading as 1,092,608 B.
+
+**A correction this section owes the record.** `§ 8.100`'s note said `§ 8.101` would be the second
+context. It is not, because a context needs a stack with a legal code address in it, which needs a
+new fixup kind, and because a machine with no console has to be able to print a number before any
+of that can be debugged — so the context is `§ 8.103`, and `§ 8.102` is the runtime line that was wrong about an image. The same measurement corrected something
+else, twice over. This image **does end itself, with status 0**; the earlier reading that a bare
+image "prints and then keeps running" was an artefact of reading its output through a pipe. And the
+second artefact was the same one, one layer down: a probe whose entry point declares `fn main() ->
+i64` was reported as never exiting, and it too exits — **with the value it returned as the process
+status** (41 → 41, 7 → 7, 0 → 0, all measured). `WaitForExit(ms)` over a *redirected* stream answers
+false for a process that has already exited, and the gate's own runner believed it; the runner asks
+`HasExited` after the timeout now, and the two rows it used to report as `Known` are `Check`s that
+assert the status. So a bare entry point's value is the process status, the same convention a hosted
+`main` follows, and nothing about it is left open: `00 § Open` is empty.
+
+### 8.102 `bytes(n)` is `n` zero bytes, in all three engines
+
+A gate found it before a user could. `bootstrap/no-os.ps1` § 0a builds one crate under two spellings
+of one flag — `--bare`, the name `karatn` prefers, and `--no-os`, the name the Rust backend uses —
+and compares the two images byte for byte. In this delivery it failed at byte **2**: three bytes
+inside the DOS stub of a PE header, a place this compiler never writes. Two builds of one source,
+by one binary, differed there and nowhere else.
+
+The cause was one line of the C runtime. `krt_bytes_new` set the count word and returned:
+
+```c
+p = (int64_t*)krt_alloc((size_t)n + 16);
+p[0] = n;
+return (krt_bytes)p;
+```
+
+`01 § 19` says `bytes(n)` is "a buffer of `n` zero bytes", and two of the three engines honoured
+that: the evaluator answers `vec![0u8; n]`, and `karatn`'s own arena zeroes the payload in
+`LBL_BYTES` — with the comment saying why, because the arena hands the same bytes out again
+(`§ 8.97` had learned this on the other side first). The C backend did not, and the direct backend
+was zero only because `VirtualAlloc` with `MEM_COMMIT` promises zeroed pages: right by the
+operating system's word, not by its own.
+
+Nothing showed while the buffer stayed small. `build()` allocates the image in
+`bytes(cap * 2 + 196608)` (§ 8.101), and at 5.35 MB `krt_alloc` satisfied the request from a freed
+block that had held the 579 KB source this compiler had just parsed — so the first bytes of the
+image buffer were the middle of the source text. At the old 1 MiB size the same request was met
+from freshly committed pages, which are zero, which is why the defect is older than the delivery
+that caught it.
+
+The fix is the missing line, in both copies of the runtime: `cgen.rs` for `karat build`, and
+`bootstrap/karatc/krt_runtime.h`, which is the same text regenerated with
+`karat build --emit-runtime` (**2,398 lines, 92,011 B**), because the C that `karatc` writes
+`#include`s it. `native.rs` gains a sentence and no instruction: a buffer that came from
+`VirtualAlloc` is zero because the loader says so, and the comment says so.
+
+Measured after it: `karatn --bare` over `examples/no-os`, run twice, writes the same **10,752
+bytes**; `--bare` and `--no-os` are one image again; and `karatn`'s own image is still **1,105,408
+B**, because the arena's first fit is unchanged — the difference is that its header is now what the
+writer wrote.
+
+What the gate is, then, is a property rather than an alias: **an image is a function of its
+source**. That is worth asserting on its own, so it is its own row now — "the same source built
+twice is the same image, byte for byte" — beside the alias row that caught it.
 ## 9. Every core, and the device when there is one
 
 

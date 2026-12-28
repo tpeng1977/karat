@@ -4208,3 +4208,56 @@ Pass 145 — the two names a regression test needs, and the two facts a gate fou
   looks like a scheduler and is not a context switch: no register is saved, no stack is swapped.
   `12 § 8.100` ends by saying so and names `§ 8.101` as where a second context would have to start,
   which is the honest horizon for the kernel line rather than a word a reader has to supply. `fixed`.
+## Pass 147 — a number, and a claim that had to be withdrawn (2026-12-28, v1.22)
+
+- **R147-01 — a delivery note said a bare image "prints and then keeps running", and the measurement
+  did not support it.** Two things produced that reading: the bytes were read through a pipe, and the
+  probe's entry point *returned* `i64`. `examples/no-os-num`'s entry returns nothing and its image
+  **ends itself with status 0** — measured by `Start-Process` with file redirection, which is now the
+  only shape `Run-Bytes` uses. `12 § 8.101` withdraws the old sentence in its own words, and what
+  remains — an entry that returns a value returns to the loader — is the single item `00 § Open`
+  carries, with the two options and their costs. A claim that a tool is broken is as falsifiable as a
+  claim that it works, and it is the more expensive one to leave standing. `fixed`.
+- **R147-02 — the reason a bare image could not print a number was wrong, and `12 § 8.93` was the
+  document that made it plausible.** The printer does not need `LocalAlloc` to put digits on the
+  console: `i2s` assembles them and `LBL_KPUT` writes the finished string in one call. What a bare
+  number needed was a buffer in the frame and a write that is the syscall — both of which the string
+  path already had. `§ 8.101` states that first, because a reader who believed the old reason would
+  look in the wrong file. `fixed`.
+- **R147-03 — `00 § Canonical numbers` was a version behind again, in three rows.** 29 → 30 example
+  crates, "10 of 29" → "11 of 30" for `karatc`, and the `karatn` source line count (15,873 → 16,059).
+  The refusal count stays 19, because the thirtieth crate is *compiled* by `karatc` rather than
+  refused by it — which is the interesting half: `write_byte`, `println!` over an integer, a boolean
+  and `i64::MIN` were all inside the subset already, and nobody had asked. `fixed`.
+- **R147-04 — a gate row printed a sentence that was false about its own image.** The section-11
+  comment said "two `syscall`s — one write, one exit" while `objdump` counted four (three writes, one
+  exit, one per printed message); the row that reported the exit's opcode interpolated `$0x2c` into
+  the *text* of a double-quoted string and printed `mov ,%eax`. Both are fixed, and the second is the
+  more instructive: a `$` in a message is a variable until proven otherwise, and only printing the
+  row found it. `fixed`.
+- **R147-05 — one section described a cap as history while the delivery was crossing it a second
+  time.** `tb` wrote into `zeros(1048576)`; `karatn`'s own `.text` is 1,054,347 B, so the write landed
+  at `index 1048576` and only the ladder said so — `error[E-0700]`, and no image written. The buffer
+  is sized from the input now, and the section that records it (`12 § 8.101`, "A cap that this
+  delivery crossed") says which delivery hit which number, because "v0.54 hit 512 KB" read as
+  *closed* when it was *open*. `fixed`.
+- **R147-06 — a gate found a runtime that did not mean what `01 § 19` says, and the section that
+  explains it had to be written after the fix.** `krt_bytes_new` returned the allocator's memory
+  without zeroing it, so `bytes(n)` was "n bytes of whatever was there" in the C backend — invisible
+  while the compiler's image buffer came from freshly committed pages, and visible as soon as the
+  buffer was sized from a 579 KB source and the allocator answered from a freed one. Two builds of
+  one crate differed at byte 2 of the PE header. `no-os.ps1` § 0a had been asserting the two
+  spellings of one flag agree byte for byte and it failed; the row it became —
+  "the same source built twice is the same image" — is the property the alias was standing in for.
+  `12 § 8.102`, the runtime header regenerated, and the direct backend's `VirtualAlloc` zeroing
+  written down as the operating system's promise rather than as luck. `fixed`.
+- **R147-07 — the only `00 § Open` item was a property of the measurement, not of the compiler, and
+  the gate had been recording it as a known defect.** The probe that declares `fn main() -> i64` was
+  reported "never exits". It exits, with the returned value as the process status — 41 → 41, and 7 → 7
+  and 0 → 0 measured separately. The false negative was `WaitForExit(ms)` answering false over a
+  redirected stream for a process that had already exited; the gate's own runner believed it, so the
+  row said `Known` on every run. `Run-Bytes` asks `HasExited` after the timeout, the two `Known`
+  rows are `Check`s that assert the status, `12 § 8.101` states the rule, and `00`'s item is closed
+  with what was believed, what was measured, and what it is now. A gate that records a defect it has
+  not measured is a gate that has stopped measuring — and this one had, for a whole version, on the
+  one item the repository said was open. `fixed`.

@@ -1097,6 +1097,11 @@ static krt_bytes krt_bytes_new(int64_t n) {
     if (n < 0) n = 0;
     p = (int64_t*)krt_alloc((size_t)n + 16);
     p[0] = n;
+    /* `01 § 19` says `n` *zero* bytes, and the allocator hands out recycled memory: without
+       this the buffer's first bytes are whatever the previous occupant left. `no-os.ps1` found
+       it — two builds of one crate differed at byte 2 of the image, three bytes of a freed
+       source buffer (`12 § 8.102`). */
+    memset(p + 1, 0, (size_t)n);
     return (krt_bytes)p;
 }
 

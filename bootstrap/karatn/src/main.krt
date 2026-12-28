@@ -408,6 +408,7 @@ fn tb(S: [i64], C: [i64], b: i64) {
     S[S_CODE] = S[S_CODE] + 1;
 }
 
+
 fn t32(S: [i64], C: [i64], v: i64) {
     tb(S, C, v & 255);
     tb(S, C, (v >> 8) & 255);
@@ -2907,7 +2908,7 @@ fn emit_kalloc(S: [i64], C: [i64]) {
     call_iat(S, C, 2);               // ExitProcess
     x_leave(S, C);
 }
-fn emit_kput_i64(S: [i64], C: [i64]) {
+fn emit_kput_i64(S: [i64], C: [i64], bare: i64) {
     mark(S, LBL_KPUT);
     tb(S, C, 85);
     tb(S, C, 72);
@@ -2920,7 +2921,11 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 129);
     tb(S, C, 236);
-    t32(S, C, 128);                  // sub rsp, 128 — the digit buffer must clear [rsp+32]
+    if bare == 1 {
+        t32(S, C, 256);              // deep enough for the syscall's own five arguments
+    } else {
+        t32(S, C, 128);              // the digit buffer must clear [rsp+32]
+    }
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 77);
@@ -3048,20 +3053,24 @@ fn emit_kput_i64(S: [i64], C: [i64]) {
     tb(S, C, 69);
     tb(S, C, 240);                   // sub r8, [rbp-16]
     tb(S, C, 72);
-    tb(S, C, 139);
-    tb(S, C, 77);
-    tb(S, C, 232);                   // mov rcx, [rbp-24]
-    tb(S, C, 76);
-    tb(S, C, 141);
-    tb(S, C, 77);
-    tb(S, C, 216);                   // lea r9, [rbp-40]
-    tb(S, C, 72);
-    tb(S, C, 199);
-    tb(S, C, 68);
-    tb(S, C, 36);
-    tb(S, C, 32);
-    t32(S, C, 0);                    // mov qword [rsp+32], 0
-    call_iat(S, C, 1);               // WriteFile
+    if bare == 1 {
+        emit_bare_write(S, C, 24);   // the handle at [rbp-24]: one syscall for the whole number
+    } else {
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 232);               // mov rcx, [rbp-24]
+        tb(S, C, 76);
+        tb(S, C, 141);
+        tb(S, C, 77);
+        tb(S, C, 216);               // lea r9, [rbp-40]
+        tb(S, C, 72);
+        tb(S, C, 199);
+        tb(S, C, 68);
+        tb(S, C, 36);
+        tb(S, C, 32);
+        t32(S, C, 0);                // mov qword [rsp+32], 0
+        call_iat(S, C, 1);           // WriteFile
+    }
     tb(S, C, 201);                   // leave
     tb(S, C, 195);                   // ret
 }
@@ -5168,7 +5177,7 @@ fn emit_b2s(S: [i64], C: [i64]) {
 /// and no fixup: the whole word is two stores and a length. `karat run` and the `c` backend have
 /// printed booleans as words since the beginning; an image printed `1`, because an image has one
 /// printer for numbers and the kind table had no entry for a boolean (`12 § 8.11`).
-fn emit_kbool(S: [i64], C: [i64]) {
+fn emit_kbool(S: [i64], C: [i64], bare: i64) {
     mark(S, LBL_KBOOL);
     tb(S, C, 85);
     tb(S, C, 72);
@@ -5181,7 +5190,11 @@ fn emit_kbool(S: [i64], C: [i64]) {
     tb(S, C, 72);
     tb(S, C, 129);
     tb(S, C, 236);
-    t32(S, C, 128);                  // sub rsp, 128 — the word at [rbp-64], the count at [rbp-40]
+    if bare == 1 {
+        t32(S, C, 256);              // deep enough for the syscall's own five arguments
+    } else {
+        t32(S, C, 128);              // the word at [rbp-64], the count at [rbp-40]
+    }
     tb(S, C, 72);
     tb(S, C, 137);
     tb(S, C, 77);
@@ -5222,25 +5235,109 @@ fn emit_kbool(S: [i64], C: [i64]) {
     tb(S, C, 85);
     tb(S, C, 192);                   // lea rdx, [rbp-64] — the bytes
     tb(S, C, 72);
-    tb(S, C, 139);
-    tb(S, C, 77);
-    tb(S, C, 240);                   // mov rcx, [rbp-16] — the stream
-    tb(S, C, 76);
-    tb(S, C, 141);
-    tb(S, C, 77);
-    tb(S, C, 216);                   // lea r9, [rbp-40]
-    tb(S, C, 72);
-    tb(S, C, 199);
-    tb(S, C, 68);
-    tb(S, C, 36);
-    tb(S, C, 32);
-    t32(S, C, 0);                    // mov qword [rsp+32], 0
-    call_iat(S, C, 1);               // WriteFile
+    if bare == 1 {
+        emit_bare_write(S, C, 16);   // the handle at [rbp-16]: one syscall for `true` or `false`
+    } else {
+        tb(S, C, 139);
+        tb(S, C, 77);
+        tb(S, C, 240);               // mov rcx, [rbp-16] — the stream
+        tb(S, C, 76);
+        tb(S, C, 141);
+        tb(S, C, 77);
+        tb(S, C, 216);               // lea r9, [rbp-40]
+        tb(S, C, 72);
+        tb(S, C, 199);
+        tb(S, C, 68);
+        tb(S, C, 36);
+        tb(S, C, 32);
+        t32(S, C, 0);                // mov qword [rsp+32], 0
+        call_iat(S, C, 1);           // WriteFile
+    }
     tb(S, C, 201);                   // leave
     tb(S, C, 195);                   // ret
 }
 
 /// `(rcx = byte)` → one byte on stdout. Its own routine because `WriteFile` wants an address.
+/// The tail the three printers share when the image has no import table: `rcx` holds the handle,
+/// `rdx` the bytes and `r8` how many, and the write is the syscall `WriteFile` would have ended
+/// in — `NtWriteFile(handle, 0, 0, 0, &iosb, buffer, length, 0, 0)`, the same nine arguments
+/// `emit_bwstr` lays out, with the status block at `[rsp+0x50]` and the four stack arguments from
+/// `[rsp+0x28]` upward (`12 § 8.93`). `off` is where the caller put the handle, `rbp - off`.
+///
+/// A caller's frame must reserve 96 bytes below its own for this — which is why the two printers
+/// that use it subtract 256 in a bare image and 128 when hosted. The alternative was a byte at a
+/// time through `LBL_WBYTE`, and that is what kept a bare image from printing a number at all
+/// (`12 § 8.101`).
+fn emit_bare_write(S: [i64], C: [i64], off: i64) {
+    tb(S, C, 76);
+    tb(S, C, 139);
+    tb(S, C, 85);
+    tb(S, C, 256 - off);             // mov r10, [rbp-off] — the kernel takes argument 1 from r10
+    x_lea_rsp(S, C, R_CX, 80);       // lea rcx, [rsp+0x50] — the io status block
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 76);
+    tb(S, C, 36);
+    tb(S, C, 40);                    // mov [rsp+0x28], rcx — argument 5
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 84);
+    tb(S, C, 36);
+    tb(S, C, 48);                    // mov [rsp+0x30], rdx — argument 6: the bytes
+    tb(S, C, 76);
+    tb(S, C, 137);
+    tb(S, C, 68);
+    tb(S, C, 36);
+    tb(S, C, 56);                    // mov [rsp+0x38], r8 — argument 7: the length
+    x_store_rsp(S, C, 64, 0);        // argument 8: no byte offset
+    x_store_rsp(S, C, 72, 0);        // argument 9: no key
+    x_xor32(S, C, R_DX, R_DX);       // argument 2: no event
+    x_xor32(S, C, R_8, R_8);         // argument 3: no APC
+    x_xor32(S, C, R_9, R_9);         // argument 4: no context
+    x_mov32(S, C, R_AX, 8);          // mov eax, 8 — NtWriteFile
+    tb(S, C, 15);
+    tb(S, C, 5);                     // syscall
+}
+
+/// `(rcx = byte)` → one byte on stdout, in an image with no import table. The hosted version
+/// builds the byte in its own frame and calls `WriteFile`; this one builds a one-byte *string
+/// object* in its frame — a length word and the byte — and calls the bare `LBL_WSTR`, because a
+/// byte is a string of length one and that routine already knows the syscall and the PEB handle
+/// (`12 § 8.93`, `§ 8.101`).
+fn emit_bwbyte(S: [i64], C: [i64]) {
+    mark(S, LBL_WBYTE);
+    tb(S, C, 85);
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 229);                   // push rbp; mov rbp, rsp
+    tb(S, C, 72);
+    tb(S, C, 131);
+    tb(S, C, 228);
+    tb(S, C, 240);                   // and rsp, -16
+    tb(S, C, 72);
+    tb(S, C, 129);
+    tb(S, C, 236);
+    t32(S, C, 48);                   // sub rsp, 48
+    tb(S, C, 72);
+    tb(S, C, 199);
+    tb(S, C, 69);
+    tb(S, C, 232);
+    t32(S, C, 1);                    // mov qword [rbp-24], 1 — the length word
+    tb(S, C, 136);
+    tb(S, C, 77);
+    tb(S, C, 240);                   // mov [rbp-16], cl — the byte, at object+8
+    tb(S, C, 72);
+    tb(S, C, 141);
+    tb(S, C, 77);
+    tb(S, C, 232);                   // lea rcx, [rbp-24] — the object
+    std_handle(S, C, 11);            // the process's own StandardOutput, out of the PEB
+    tb(S, C, 72);
+    tb(S, C, 137);
+    tb(S, C, 194);                   // mov rdx, rax — the stream
+    call_l(S, C, LBL_WSTR);
+    tb(S, C, 201);
+    tb(S, C, 195);                   // leave; ret
+}
 fn emit_kwbyte(S: [i64], C: [i64]) {
     mark(S, LBL_WBYTE);
     tb(S, C, 85);
@@ -12038,11 +12135,13 @@ fn print_slot(src: str, S: [i64], C: [i64], mode: i64, i: i64, j: i64) -> bool {
 }
 
 fn stmt_print(src: str, S: [i64], C: [i64], mode: i64, end: i64) -> bool {
-    // A bare image prints, and prints strings only: the syscall `WriteFile` ends in needs no import
-    // and the handle is in the PEB (`12 § 8.93`), so `LBL_WSTR` is carried and this statement emits
-    // ordinary code. What a bare image still cannot print is a *number*: its printer writes each
-    // digit as one byte through `LBL_WBYTE`, which is refused by name at the piece that asks for
-    // it (`12 § 8.90`) — the same rule as everywhere else, one line at the site that needs it.
+    // A bare image prints a string, a number, a boolean and a byte: the syscall `WriteFile` ends in
+    // needs no import and the handle is in the PEB (`12 § 8.93`), so `LBL_WSTR` is carried, and
+    // `LBL_KPUT`, `LBL_KBOOL` and `LBL_WBYTE` are carried with the same tail, one syscall for the
+    // whole number instead of one byte at a time (`12 § 8.101`). What a bare image still cannot
+    // print is a fixed-point number — `{:.N}` — whose printer is refused by name at the piece that
+    // asks for it (`12 § 8.90`), the same rule as everywhere else, one line at the site that needs
+    // it.
     if !expect(src, S, "!") {
         S[S_ERR] = 50;
         return false;
@@ -13482,6 +13581,15 @@ fn bare_carries(lbl: i64) -> bool {
     if lbl == LBL_WSTR {
         return true;
     }
+    if lbl == LBL_WBYTE {
+        return true;
+    }
+    if lbl == LBL_KPUT {
+        return true;
+    }
+    if lbl == LBL_KBOOL {
+        return true;
+    }
     false
 }
 
@@ -13489,8 +13597,8 @@ fn bare_carries(lbl: i64) -> bool {
 /// name in the language, what the image lacks. `12 § 8.8` makes each of these a row: a builtin the
 /// direct backend does not lower is refused by name, never silently answered wrong.
 fn bare_why(lbl: i64) -> str {
-    if lbl == LBL_KPUT || lbl == LBL_WBYTE || lbl == LBL_KBOOL || lbl == LBL_KFIX {
-        return "a number printed, which writes one byte at a time through `WriteFile`";
+    if lbl == LBL_KFIX {
+        return "`{:.N}` on a double, whose printer lays x87 state and text in one frame";
     }
     if lbl == LBL_RDFILE {
         return "`read_file` (`CreateFileA`)";
@@ -15751,13 +15859,17 @@ fn main() {
     S[S_ARENA] = arena;
     S[S_BASE] = base;
     S[S_FLAT] = flat;
-    // One megabyte of code and four of image: the compiler compiling itself is 470 KB of x86-64
-    // today, and the two buffers are the only sizes in this file that a larger source can outgrow.
-    // A run past the end traps with `E-0700`, which is how v0.54 found this: its own source had
-    // crossed 512 KB, and the gate said "index 524288 is out of bounds" instead of writing half an
-    // image.
-    let C = zeros(1048576);
-    let M = bytes(4194304);
+    // The two buffers are a function of what was asked for, not a size in the file. They used to be
+    // one megabyte of code and four of image, and v1.22 crossed the first one: this compiler's own
+    // source is 579,184 bytes and its image needs a little more than a megabyte, so the write landed
+    // at index 1048576 of a 1048576-byte array and trapped (`index 1048576 is out of bounds for
+    // length 1048576`). The comment here had already said a larger source would outgrow them —
+    // v0.54 crossed 512 KB the same way. A cap the caller cannot move is the defect, so the cap is
+    // now the input: four bytes of code and eight of image for every byte of source, with a floor
+    // small enough to fit a bare image's default 1 MiB arena (`12 § 8.91`).
+    let cap = len(src) * 4 + 262144;
+    let C = zeros(cap);
+    let M = bytes(cap * 2 + 196608);
 
     // `ui` is the one module this compiler answers for rather than refuses: its types, its surface
     // and its PNG writer are a prelude of ordinary Karat, prepended to the crate, so a `Canvas`
@@ -15904,11 +16016,14 @@ fn emit_runtime(S: [i64], C: [i64], bare: i64) {
         emit_kichk(S, C);
         emit_boob(S, C);
         emit_bwstr(S, C);
+        emit_bwbyte(S, C);
+        emit_kput_i64(S, C, 1);
+        emit_kbool(S, C, 1);
         return;
     }
     emit_kalloc(S, C);
-    emit_kput_i64(S, C);
-    emit_kbool(S, C);
+    emit_kput_i64(S, C, 0);
+    emit_kbool(S, C, 0);
     emit_kfix(S, C);
     emit_i2s(S, C);
     emit_f2s(S, C);
