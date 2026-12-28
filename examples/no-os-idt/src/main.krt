@@ -1,0 +1,43 @@
+//! no-os-idt: a table a process can build, and the two instructions it would take to install it
+//! (`12 § 8.106`).
+//!
+//! `12 § 8.105` ended on the sentence that a preemptive slice would need a timer's interrupt, and
+//! that an interrupt is taken through a table which belongs to ring 0. This crate is the table.
+//! A gate of the x86-64 interrupt descriptor table is sixteen bytes — a sixteen-bit code selector,
+//! a sixteen-bit type word, and a sixty-four-bit handler — so 256 vectors are 4,096 bytes and the
+//! limit an `lidt` is given is 4,095. The table itself is ordinary memory: `zeros(512)` is two
+//! words per gate, and every byte of it is a process's to write.
+//!
+//! What a process cannot do is install it, and the measurement says which half is the wall:
+//!
+//!   gates 256 bytes 4096     the table, built and counted by `len` rather than written as literals
+//!   limit 4095               sixteen bytes a gate, 256 gates, one less
+//!   sidt at 4096             `0F 01 /1` reads the machine's own table into an address it is given
+//!
+//! and then the process ends with status 0xC0000005 rather than with the words it would have
+//! printed next. That status is the measurement, and it is not the status of a forbidden
+//! instruction: `lidt` at ring 3 ends the process with 0xC0000096 (STATUS_PRIVILEGED_INSTRUCTION)
+//! and `sidt` *executes*, stores its ten bytes at the address, and faults on the store because
+//! address 4,096 — the first page of the address space — is never mapped. In other words this
+//! machine does not enforce UMIP: a ring-3 process may read the interrupt table, and what it may
+//! not do is use it. `bootstrap/no-os.ps1` § 16 measures both, one instruction to a program.
+//!
+//! The address is a literal because an image has no way to name one of its own buffers: `[i64]`
+//! is an address and a length at run time, and the language has no cast from an array to the
+//! number `lidt` takes (`12 § 8.88` is why `__store8` takes an address rather than a buffer, and
+//! the same stance decides here). So the crate pins a number that is known unmapped on every
+//! Windows process rather than an object it owns, which is what makes the fault a fact about the
+//! *instruction* and not about the crate.
+
+/// The first page of the address space: reserved by the loader, never mapped, so a store there
+/// faults no matter who is storing (`12 § 8.106`).
+const BAD: i64 = 4096;
+
+fn main() {
+    let table = zeros(512);
+    println!("gates {} bytes {}", len(table) / 2, len(table) * 8);
+    println!("limit {}", len(table) * 8 - 1);
+    println!("sidt at {}", BAD);
+    sidt(BAD);
+    println!("sidt returned");
+}

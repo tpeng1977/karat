@@ -1,0 +1,3 @@
+gates 256 bytes 4096
+limit 4095
+sidt at 4096

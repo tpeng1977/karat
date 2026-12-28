@@ -189,6 +189,7 @@ if ($FlatProbe -ne '') {
         ('bump=' + $bump)
     )
     [IO.File]::WriteAllLines($env:KARAT_FLAT_REPORT, $lines)
+    Write-Host ("idt: {0:N0} B, no import table, {1} byte(s) on stdout: a 256-gate table counted by len, and sidt at ring 3 ending at the store rather than at the instruction — the two one-instruction images are 7,168 B each, 0xC0000096 and 0xC0000005" -f $idtBytes, $idtWant.Length) -ForegroundColor Green
     Finish 0
 }
 
@@ -1737,7 +1738,90 @@ $sliceH = Run-Say $Karatn @($sliceSrc, $hostedOut)
 Check ($sliceH.code -eq 65 -and $sliceH.text -match 'is a machine instruction') ("'karatn' without '--bare' refuses the clock by name, exit 65: {0}" -f ($sliceH.text -split "`n")[0].Trim())
 Check (-not (Test-Path $hostedOut)) "and it wrote no image at all"
 
+# ---- 16. an interrupt table a process can build, and two instructions it cannot use ---------------
+#
+# Section 14 measured three instructions that end a ring-3 process with 0xC0000096. The interrupt
+# table is the fourth thing a kernel needs and the first one that is *memory*: 256 gates of sixteen
+# bytes, and every byte of it is a process's to write. What a process cannot do is install it, and
+# this section measures which half of that sentence is the wall, one instruction to a program:
+#
+#   fn main() -> i64 { lidt(4096) ; 0 }   ends with 0xC0000096 — installing a table is a ring-0 act
+#   fn main() -> i64 { sidt(4096) ; 0 }   ends with 0xC0000005 — the instruction ran and the store
+#                                        faulted, so *reading* the machine's table is permitted here
+#
+# The second status is the interesting one: STATUS_ACCESS_VIOLATION rather than
+# STATUS_PRIVILEGED_INSTRUCTION means the machine does not enforce UMIP, and a ring-3 process may
+# read the interrupt descriptor table it may not replace. Address 4,096 is the first page of the
+# address space, which the loader reserves and never maps, so the fault is a fact about the
+# instruction and not about the address that was chosen ('12 § 8.106').
+$idtCases = @(
+    @{ name = 'lidt'; call = 'lidt(4096)'; status = -1073741674; statusName = '0xC0000096 STATUS_PRIVILEGED_INSTRUCTION'; why = 'installing a table is a ring-0 act' },
+    @{ name = 'sidt'; call = 'sidt(4096)'; status = -1073741819; statusName = '0xC0000005 STATUS_ACCESS_VIOLATION'; why = 'the instruction ran and its store faulted, so the machine does not enforce UMIP' }
+)
+foreach ($ic in $idtCases) {
+    $isrc = Join-Path $gateTemp ('no-os-idt-' + $ic.name + '.krt')
+    $iimg = Join-Path $gateTemp ('no-os-idt-' + $ic.name + '.exe')
+    [IO.File]::WriteAllText($isrc, 'fn main() -> i64 {' + [char]10 + '    ' + $ic.call + [char]10 + '    0' + [char]10 + '}' + [char]10)
+    Remove-Item $iimg -ErrorAction SilentlyContinue
+    $ik = Run-Say $Karatn @('--bare', $isrc, $iimg)
+    Check ($ik.code -eq 0 -and (Test-Path $iimg)) ("'karatn --bare' builds a one-instruction program for {0} (exit {1})" -f $ic.call, $ik.code)
+    $ib = [IO.File]::ReadAllBytes($iimg)
+    $ipe = [int](U32 $ib 0x3C)
+    $iopt = $ipe + 4 + 20
+    Check ((U32 $ib ($iopt + 120)) -eq 0 -and (U32 $ib ($iopt + 124)) -eq 0) ("{0}'s image has no import table: directory #1 is '(0, 0)'" -f $ic.call)
+    Check ($ib.Length -eq 7168) ("and it is 7,168 B — one program, one instruction, nothing imported (got {0})" -f $ib.Length)
+    $ir = Run-Bytes $iimg
+    Check ($ir.ended -and $ir.code -eq $ic.status) ("running it ends with {0}: {1} (got {2})" -f $ic.statusName, $ic.why, $ir.code)
+    Check ($ir.bytes.Length -eq 0 -and $ir.err.Length -eq 0) "with nothing on either stream — the process was ended, not answered"
+}
+
+# The crate is the table itself: 256 gates of two words, counted by 'len' rather than written as a
+# literal, and then the one instruction above that is permitted. Its 'expected' is three lines and
+# the status is the fourth fact, because a fault is not a line of output.
+$idtCrate = Join-Path $repo 'examples\no-os-idt'
+$idtSrc = Join-Path $idtCrate 'src\main.krt'
+$idtImage = Join-Path $gateTemp 'no-os-idt.exe'
+$idtWant = Read-Raw (Join-Path $idtCrate 'expected')
+Check ($idtWant.Length -eq 45) ("examples/no-os-idt's 'expected' is 45 bytes — three lines, each with its newline (got {0})" -f $idtWant.Length)
+
+Remove-Item $idtImage -ErrorAction SilentlyContinue
+$idtK = Run-Say $Karatn @('--bare', $idtSrc, $idtImage)
+Check ($idtK.code -eq 0 -and (Test-Path $idtImage)) ("'karatn --bare' builds examples/no-os-idt (exit {0})" -f $idtK.code)
+$idtBytes = 0
+if (Test-Path $idtImage) {
+    $idb = [IO.File]::ReadAllBytes($idtImage)
+    $idtBytes = $idb.Length
+    $idpe = [int](U32 $idb 0x3C)
+    $idopt = $idpe + 4 + 20
+    Check ((U16 $idb $idopt) -eq 0x20B) "'no-os-idt.exe' is PE32+"
+    Check ((U32 $idb ($idopt + 120)) -eq 0 -and (U32 $idb ($idopt + 124)) -eq 0) "'no-os-idt.exe' has no import table: directory #1 is '(0, 0)'"
+    Check ([Text.Encoding]::ASCII.GetString($idb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+    Check ($idb.Length -eq 8192) ("and it is 8,192 B (got {0})" -f $idb.Length)
+
+    $idtRun = Run-Bytes $idtImage
+    Check (Same $idtRun.bytes $idtWant) "the image wrote all 45 bytes of 'expected' — the table counted, the limit computed, and the instruction named"
+    Check ($idtRun.err.Length -eq 0) "and nothing on the error stream"
+    Check ($idtRun.ended -and $idtRun.code -eq -1073741819) ("and the status is 0xC0000005, the store's fault and not the instruction's (got {0})" -f $idtRun.code)
+    Check ($idtRun.bytes.Length -eq $idtWant.Length) "the fourth line the crate would have printed next was never printed: the process ended at the store"
+
+    $idtDis = Run-Say $objdump @('-d', $idtImage)
+    Check (@($idtDis.text -split "`n" | Select-String -Pattern '0f 01 08').Count -eq 1) "the image carries one 'sidt (%rax)': '0F 01 /1', the byte section 9 would have predicted and the machine confirmed"
+}
+else {
+    Check $false "'karatn --bare' wrote no image for examples/no-os-idt"
+}
+
+$idtC = Run-Say $Karat @('build', $idtCrate)
+Check ($idtC.code -eq 3 -and $idtC.text -match '`sidt` is not a builtin the `c` backend implements') ("'karat build' refuses examples/no-os-idt by name, exit 3: {0}" -f ($idtC.text -split "`n")[0].Trim())
+$idtR = Run-Say $Karat @('run', $idtCrate)
+Check ($idtR.code -ne 0 -and $idtR.text -match 'unknown function `sidt`') ("'karat run' prints the three lines and then has no such function: {0}" -f (($idtR.text -split "`n") | Where-Object { $_ -match 'unknown function' } | Select-Object -First 1).Trim())
+$idtH = Join-Path $gateTemp 'no-os-idt-hosted.exe'
+Remove-Item $idtH -ErrorAction SilentlyContinue
+$idtHosted = Run-Say $Karatn @($idtSrc, $idtH)
+Check ($idtHosted.code -eq 65 -and $idtHosted.text -match 'is a machine instruction') ("'karatn' without '--bare' refuses the instruction by name, exit 65: {0}" -f ($idtHosted.text -split "`n")[0].Trim())
+Check (-not (Test-Path $idtH)) "and it wrote no image at all"
 Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage, $sliceImage -ErrorAction SilentlyContinue
+Remove-Item $idtImage -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1765,6 +1849,7 @@ if ($failures.Count -eq 0) {
     Write-Host ("super: {0:N0} B, no import table, 119 byte(s) on stdout from three nested contexts and status 7 — and all three refusals end with status 72 and no words" -f $sb.Length) -ForegroundColor Green
     Write-Host ("ring3: three one-instruction images, {0:N0} B each, importing nothing, each ending with status 0xC0000096 when it is run — 'cli', 'hlt' and 'sti' are names a ring-3 process may not execute" -f $privBytes) -ForegroundColor Green
     Write-Host ("slice: {0:N0} B, no import table, {1} byte(s) on stdout from three contexts that took four slices of eight units each, status 12 — the quantum is work and the clock is the witness" -f $lb.Length, $sliceWant.Length) -ForegroundColor Green
+    Write-Host ("idt: {0:N0} B, no import table, {1} byte(s) on stdout: a 256-gate table counted by len, and sidt at ring 3 ending at the store rather than at the instruction — the two one-instruction images are 7,168 B each, 0xC0000096 and 0xC0000005" -f $idtBytes, $idtWant.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

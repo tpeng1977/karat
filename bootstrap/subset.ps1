@@ -185,6 +185,10 @@ $refused = @(
     # 'let'` at line 73) and then each of `rdtsc`, `__ctx_switch` and `__ctx_exit` named as a
     # function this unit does not declare (12 § 8.13), fourteen errors, exit 65, no C (`12 § 8.105`).
     @{ name = 'no-os-slice' }
+    # v1.26 adds the crate that builds an interrupt table: `no-os-idt` calls `sidt` at ring 3 and
+    # this compiler declares no function of that name — ``karatc: a call to `sidt`: this unit
+    # declares no function of that name (12 § 8.13)``, one error, exit 65, no C written (§ 8.106).
+    @{ name = 'no-os-idt' }
 )
 
 
