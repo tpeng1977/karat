@@ -4492,3 +4492,63 @@ about a mistake in the *editing* that cost more time than the code did.
 - **R151-07 — one new file moves five numbers, and four of them are in this repository's prose.** `diff` **103 files / 191,042 tokens / 0**; `shape` **103 files / 1,332 items / 0**; `census` **103 files / 869 functions / 18,286 statements / 0**; `check` **42 crates / 44 files, 0 error, 4 warning**; `00 § Canonical numbers` now says 34 example crates, 11 of 34 compiled by `karatc`, 23 refused, **42 crates (44 files)**. `fixed`.
 - **R151-08 — the two compilers grew and the fixpoint held.** `karat build` **881,892 → 882,404 B**; `karat native` **887,808 → 888,832 B** (353 fns, 854,958 B of x86-64, 772 strings); the self-compiled image **1,141,248 → 1,142,784 B**, identical from the pipe, from a filename argument and from the compiler's own `write_bytes`. The new instruction is inside the fixpoint's own rule: both compilers in the tree write the same 8,192 bytes for `examples/no-os-idt`. `fixed`.
 - **R151-09 — a gate section is the only place a status can be asserted.** The two one-instruction programs are 7,168 B each with import directory `(0, 0)` and both streams empty; §16 of `no-os.ps1` asserts the image size, the absent import table, the status and the emptiness separately, because a status read through a pipeline is the pipeline's. The section adds 25 checks and the gate reports **451 ok / 0 fail**, up from 426. `fixed`.
+
+## Pass 152 — v1.27, a gate written into the table out of the crate's own buffer
+
+Seven comments: one sentence this delivery had to take back, one measurement that had to come
+before the feature could be described, and one mistake in the *editing* that cost a gate run its
+last four rows.
+
+- **R152-01 — v1.26 wrote down a limit that was not one.** `examples/no-os-idt`'s header said the
+  address had to be a literal "because an image has no way to name one of its own buffers", and
+  `12 § 8.106` repeated it as a limit. It is false: `__bptr(b)` has answered a block's first
+  payload byte since `8.68` and carries no bare-image gate, so `zeros(512)` was always an address a
+  crate could hand to `lidt`. The header now says so in the same paragraph it takes back, `8.106`
+  points forward, and `examples/no-os-gate` is the crate that proves it. A "capability does not
+  exist" sentence is the kind that survives longest, because nothing tests it. `fixed`.
+- **R152-02 — an address is a claim, and a byte probe is what makes it one.** Writing sixteen
+  bytes through `__bptr` and reading them back proves the *writes*; it does not prove that the
+  address names the array the source declared. So the crate spends its first line on identity:
+  `probe = zeros(1)`, `pbase = __bptr(probe)`, `probe[0] = 0x00088E0000000010`, then eight
+  `__load8` — and prints `probe bytes 16 0 0 0 0 142 8 0`, the little-endian bytes of the constant
+  through an address the program computed. A base that named the loader's page or a stale frame
+  cannot return those bytes. `fixed`.
+- **R152-03 — the gate's sixteen bytes are a table in the doc, and a check in the gate.** Selector
+  8 at 2–3, type `0x8E` at 5 (P=1, DPL 0, 64-bit interrupt gate), the offset split 0–1 / 6–7 /
+  8–9, bytes 4 and 10–15 zero; the handler's address comes from `__caddr(handler)` and not from a
+  constant. Every field is read back with `__load8` and compared, so `offset ok / selector ok /
+  type ok / reserved ok` are four `true`s that would be `false` if a byte had not landed. The
+  reserved span is checked apart from the offset's high half deliberately: `off_hi` is true on
+  bytes 10 and 11 being anything, and a dirty reserved field is a table a processor refuses. `fixed`.
+- **R152-04 — the refusal is one name earlier than the instruction, and that is the finding.**
+  All four engines refuse this crate at an *address* builtin, not at `lidt`: `karat build` exits 3
+  with ``cannot infer the type of `__bptr()` ``, `karat run` exits 1 with ``unknown function
+  `__bptr` ``, `karatn` without `--bare` exits 65 with "`__store8`/`__load8` writes to an address,
+  and this image has an operating system" — *which* of the two it names depends on the order the
+  lowering meets them, so §17 of the gate matches the sentence's half and not the builtin's name —
+  and `karatc` exits 65 on a type error at the `let` that would hold the address, then one error
+  per name. A crate that passed `lidt` a literal (`8.106`) got a refusal naming `lidt`; the
+  boundary moved one name earlier as soon as the crate had an address of its own. `fixed`.
+- **R152-05 — one crate and one script move seven numbers, and they are all in prose.**
+  `check` **43 crates / 45 files, 0 error, 4 warning**; `diff` **104 files / 191,696 tokens / 0**;
+  `shape` **104 files / 1,337 items / 0**; `census` **104 files / 871 functions / 18,332
+  statements / 0**; `subset` **11/11 + 8/8 + 22 refused** (was 21); `agree` **42 checks / 0
+  failures, 11 within `karatc`'s subset, 27 refused**; `00 § Canonical numbers` says 35 example
+  crates, 11 of 35 compiled by `karatc`, 24 refused, and 43 crates (45 files). `fixed`.
+- **R152-06 — a gate section that runs the image has to know where the second compiler is.**
+  §17 takes `-KaratnNative` (default `bootstrap/karatn/target/exe/karatn.exe`) and prints a
+  `Known` row when it is absent instead of failing, so a fresh clone can run the gate before
+  `karat native bootstrap/karatn` has ever been built. It also asserts what §16 could not: the
+  image is 13,824 B, its import directory is `(0, 0)`, `kernel32` does not appear in the bytes,
+  `lidt returned` is absent, `0f 01 18` occurs once and `0f 01 08` never, the sixteen bytes are
+  sixteen one-byte stores, and both compilers write the same 13,824 bytes. The gate reports
+  **470 ok / 0 fail**, up from 451. `fixed`.
+- **R152-07 — `.Replace` with a short anchor edited the wrong copy, and the script died silently.**
+  Adding a cleanup line, the anchor `Remove-Item $idtImage -ErrorAction SilentlyContinue` matched
+  an *earlier* occurrence inside §16, where `$gtImage` was still `$null`; `Remove-Item $null, ...`
+  is a parameter-binding error that `-ErrorAction SilentlyContinue` does not suppress, so the gate
+  stopped at that line with exit 0, an empty stderr and a `rows.log` fourteen rows shorter than
+  the run before it. The tell was a run that ended green-ish at 437 rows. Every `.Replace` in this
+  delivery goes through a unique multi-line anchor, and the landing line is checked with `git diff` before a gate
+  is trusted. `fixed`.
+

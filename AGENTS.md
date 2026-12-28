@@ -3067,3 +3067,32 @@ expression fails `cannot parse near byte 65 (check 0)` (`07` R150-09). And the c
 wanted an address could not name one: `[i64]` is an address and a length at run time with no cast
 to a number, so `lidt`/`sidt` take a literal page (`12 § 8.106` records the limit; a
 `__addr(x)` builtin is not this delivery's).
+## Baseline, re-measured 2026-12-28, after a gate was written into the table
+
+`12 § 8.106` ended by saying the address `lidt` takes had to be a literal "because an image has no
+way to name one of its own buffers", and that was wrong: `__bptr` answers a block's first payload
+byte (`12 § 8.68`) and carries no bare-image gate, so a bare image could always point at its own
+array. `examples/no-os-gate` is the crate that says so: a `zeros(512)` table, sixteen `__store8`
+that write gate 0 (offset from `__caddr(handler)`, selector 8, type `0x8E`, six zero bytes), sixteen
+`__load8` that read every field back and compare it, and four printed `true`s — after a byte-by-byte
+probe that establishes `__bptr` named the block the crate declared. The image is **13,824 B**, `PE32+`,
+import directory `(0, 0)`, no `kernel32`; **176 B** on stdout equal to its `expected`, nothing on
+stderr, status **0xC0000096**; one `0f 01 18`, no `0f 01 08`, sixteen one-byte stores `88 11`, and
+the same 13,824 bytes from both compilers. `bootstrap/no-os.ps1` gains §17 and `-KaratnNative` and
+reports **470 ok / 0 fail** (was 451); `bootstrap/subset.ps1` lists the crate among the refused —
+**22 refused** (was 21) — with `karatc`'s own type error at the `let` that would hold the address
+(`12 § 8.107`).
+
+`check examples vendor bootstrap` exits 0 over **43 crates / 45 files**, 0 error, and the four
+`W-0501`/`W-0502` warnings in `bootstrap/karatn/src/main.krt` are still the only warnings in the
+tree; `diff` **104 files / 191,696 tokens / 0**, `shape` **104 files / 1,337 items / 0**, `census`
+**104 files / 871 functions / 18,332 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1`
+**42 checks / 0 failures** (11 crates within `karatc`'s subset, 27 refused with a named error);
+`tests/native.ps1` **26/26** over 328,704 B of image; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123
+comparisons / 0 failures**; `tests/bench.ps1` four kernels inside their ceilings;
+`bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4;
+`bootstrap/karatn.ps1` **191/191**; `bootstrap/ladder.ps1` **7/7**; `bootstrap/subset.ps1`
+**11/11** compiled and identical to `karat run`, **8/8** by the `c` backend, **22 refused by name**;
+`bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **470 ok / 0 fail**. `docs/` is 13 files,
+13,062 lines.
+

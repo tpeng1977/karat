@@ -102,9 +102,14 @@ quantum of work and not of a timer, because the ring boundary is measured rather
 boundary has a second number in it: `lidt` and `sidt` are lowered, the table is ordinary memory a
 crate builds 256 gates at a time (`examples/no-os-idt`), `lidt` ends a process with **0xC0000096**
 and `sidt` ends it with **0xC0000005** — the instruction ran and its store faulted, so this
-machine does not enforce UMIP and a process may *read* the table it may not install (`§ 8.106`).
+machine does not enforce UMIP and a process may *read* the table it may not install (`§ 8.106`). Since v1.27 a crate writes a *gate* into that table — selector 8, type `0x8E`, the
+live code address of a handler taken from `__caddr`, six zero bytes — and reads all sixteen back,
+after a byte-by-byte probe that establishes `__bptr` named the block the crate declared; the
+install is still 0xC0000096, and the difference from v1.26 is what that status now excludes:
+the address is mapped and the bytes are right, so the refusal is about ring 0 and not about the
+table (`§ 8.107`).
 What the milestone still wants is what the list names: a bootloader, paging, the installation of
-an interrupt table, and a timer.
+an interrupt table at ring 0, and a timer.
 
 ## 3. Network services
 

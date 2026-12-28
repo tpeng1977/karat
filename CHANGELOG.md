@@ -1,3 +1,113 @@
+## v1.27 — a gate in the table, built out of the crate's own buffer
+
+`v1.26` closed with a list of three things a kernel still needs, and the first was "a **gate**
+written into the table". It also closed with a sentence it had no business asserting: that the
+address `lidt` takes had to be a literal "because an image has no way to name one of its own
+buffers". That is false, and this delivery is what it took to find out. `__bptr(b)` has answered
+the first payload byte of a block since `12 § 8.68` — `mov rax, [rax]; add rax, 8` — and, unlike
+`__store8`, it carries no bare-image gate. A bare image could always point at its own array.
+
+**Identity first, because an address is a claim.** `examples/no-os-gate` spends its first line
+proving that `__bptr` named the block the crate declared: `probe = zeros(1)`,
+`pbase = __bptr(probe)`, `probe[0] = 0x00088E0000000010`, then eight `__load8`, which print
+
+```
+probe bytes 16 0 0 0 0 142 8 0
+```
+
+— the constant's little-endian bytes, read back through an address the program computed. A base
+that named the loader's page or a stale frame cannot return them, so every `__store8` after this
+line writes into memory the crate owns.
+
+**Sixteen bytes that are a table.** Gate 0 of a 256-entry table is a selector, a type word and a
+sixty-four-bit offset, and the crate writes it in the order the hardware reads it:
+
+| bytes | what | where it comes from |
+|---|---|---|
+| 0–1 | the handler's bits 0–15 | `__caddr(handler) % 256`, `/ 256 % 256` |
+| 2–3 | the code selector `0x0008` | `const SEL: i64 = 8` |
+| 4 | IST and the low five type bits, zero | `0` |
+| 5 | `0x8E` — present, DPL 0, 64-bit interrupt gate | `const GATE: i64 = 142` |
+| 6–7 | the handler's bits 16–31 | `/ 65536 % 256`, `/ 16777216 % 256` |
+| 8–9 | the handler's bits 32–63 | `/ 4294967296 % 256`, `/ 1099511627776 % 256` |
+| 10–15 | reserved | `0` |
+
+`__caddr(handler)` is a live code address, so the descriptor points at an instruction that exists.
+The table is `zeros(512)` — 512 words, 4,096 bytes — sized by `len(table) * 8` rather than by a
+literal, so the limit the crate prints is the one `lidt` would be given: **4,095** over 256 gates.
+Every field is then read back with `__load8` and compared with the value written, and the four
+booleans the crate prints are the measurement:
+
+```
+table 512 words 4096 bytes
+gate 0 16 bytes
+selector 8
+type 142
+offset ok true
+selector ok true
+type ok true
+reserved ok true
+limit 4095
+lidt now
+```
+
+`type 142` is `0x8E` in decimal because this image's printer writes `i64`; a hexadecimal slot would
+be a second feature in the same version. The reserved bytes are checked apart from the offset's
+high half on purpose — `off_hi` stays true whatever bytes 10 and 11 hold, and a dirty reserved
+field is a table a processor refuses.
+
+**The image, measured.** **13,824 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the
+bytes, **176 bytes** on stdout equal to its `expected`, **nothing** on stderr, and status
+**0xC0000096** (`STATUS_PRIVILEGED_INSTRUCTION`). The last line, `lidt returned`, is never printed.
+`objdump` finds exactly one `0f 01 18` (`lidt [rax]`), no `0f 01 08` (`sidt`), and the sixteen
+bytes arriving as sixteen one-byte stores (`mov BYTE PTR [rcx], dl`, `88 11`) — the `__store8`
+lowering of `12 § 8.88`, not a `memcpy`. Both compilers in this tree write the same 13,824 bytes,
+byte for byte.
+
+`v1.26` ran `lidt` on an empty image and got the same status, and the honest reading was that the
+status might have been about the address. It was not: the address is mapped, the bytes are the
+bytes, and the answer is unchanged. **An interrupt table is a process's object to build and a
+kernel's to install, and those two halves are now separately visible.**
+
+**The refusal is one name earlier than the instruction.** This is the second finding, and it is
+the widest refusal spread in the tree:
+
+| command | exit | first line |
+|---|---|---|
+| `karat check examples/no-os-gate` | 0 | `1 crate(s), 1 file(s): 0 error(s), 0 warning(s)` |
+| `karat build examples/no-os-gate` | 3 | ``error[E-0001]: `c` backend: cannot infer the type of `__bptr()` `` |
+| `karat run examples/no-os-gate` | 1 | ``error: runtime: unknown function `__bptr` `` |
+| `karatn src out.exe` (no `--bare`) | 65 | ``karatn: `__store8` writes to an address, and this image has an operating system (12 § 8.88)`` |
+| `karatc src` | 65 | type error at the `let` that would hold the address, then one error per name, no C |
+
+Not one of them refuses `lidt`. The hosted refusal is about the function that takes an *address*:
+`__bptr` returns one and `__store8` writes through one, and the name in the sentence is whichever
+the lowering meets first — so the gate asserts the sentence's half (does it say "writes to an
+address"?) and not the builtin's name. In `v1.26`'s crate, which passed `lidt` a literal, the
+refusal named `lidt` because nothing else in it touched an address. As soon as a crate has an
+address of its own, the boundary moves one name earlier.
+
+**Gates.** `bootstrap/no-os.ps1` gains §17 and a `-KaratnNative` parameter (with a `Known` row if
+that compiler has not been built yet), and reports **470 ok / 0 fail**, up from **451**. It asserts
+the size, the absent import table, the absent `kernel32`, the absent `lidt returned`, one
+`0f 01 18` and no `0f 01 08`, sixteen one-byte stores and the two compilers' byte equality.
+`bootstrap/subset.ps1` lists `no-os-gate` among the refused — **22 refused**, up from 21 — with
+`karatc`'s own first sentence beside the name.
+
+`karat check` **43 crates / 45 files, 0 error, 4 warning**; `diff` **104 files / 191,696 tokens /
+0**; `shape` **104 files / 1,337 items / 0**; `census` **104 files / 871 functions / 18,332
+statements / 0**; `tests/run.ps1` **6/6**; `tests/agree.ps1` **42 checks / 0 failures** (11 within
+`karatc`'s subset, 27 refused); `tests/native.ps1` **26/26** over 328,704 B; `tests/proofs.ps1
+-Fuzz 30` **21 crates / 123 comparisons / 0**; `tests/bench.ps1` four kernels inside their
+ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`), 4/4;
+`bootstrap/ladder.ps1` **7/7**; `bootstrap/gui.ps1` **21/21**; `bootstrap/karatn.ps1` every row
+green. `12 § 8.107` states the delivery, `00 § Canonical numbers`, `03 § 2` and `07 Pass 152`
+carry the numbers, and `examples/no-os-idt`'s header now takes back the sentence it wrote.
+
+**What this buys and what it does not.** A process can build a complete, legal interrupt gate, read
+every byte of it back, and size the table it sits in. It cannot install it. Three things remain in
+the order they are needed: a **timer** to make the interrupt arrive, `iretq` to return from it, and
+ring 0 to install a table at all.
 ## v1.26 — an interrupt table a process can build, and the two instructions it cannot use
 
 `v1.25` measured the ring boundary for `cli`, `hlt` and `sti` and then *asserted* the fourth case:
