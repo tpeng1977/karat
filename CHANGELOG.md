@@ -1,3 +1,74 @@
+## v1.26 — an interrupt table a process can build, and the two instructions it cannot use
+
+`v1.25` measured the ring boundary for `cli`, `hlt` and `sti` and then *asserted* the fourth case:
+"`lidt` is a ring-0 instruction, so the table cannot be installed from a process, and an image that
+executed `lidt` would fault exactly as the three above do". This delivery lowers the two
+instructions that sentence is about — `lidt` and `sidt` — and runs them, one instruction to a
+program, and the measurement came back with a status the sentence did not predict.
+
+**Two names, and they are one instruction with a different field.** `0F 01 /3` loads the interrupt
+descriptor table register; `0F 01 /1` stores it. The operand is the address of a ten-byte
+descriptor in `rax` — base register, no displacement, because a bare image has no second register
+to spare (`12 § 8.88` is the stance `__store8` takes) — and both answer a unit:
+
+| instruction | emitted bytes | `objdump -d` | bare images |
+|---|---|---|---|
+| `lidt(addr)` | `0F 01 18` | `lidt [rax]` | yes; refused with an operating system present, exit 65 |
+| `sidt(addr)` | `0F 01 08` | `sidt [rax]` | yes; refused with one, exit 65 |
+
+`machine_name` reads their names the way it reads the six of `§ 8.95` — the six are eight now —
+and `fail_os` refuses them with an operating system present: ``karatn: `sidt` is a machine
+instruction, and this image has an operating system (12 § 8.95)``.
+
+**The finding: `sidt` does not end with 0xC0000096.** Two one-instruction programs, `--bare`,
+**7,168 B** each, import directory `(0, 0)`, nothing on either stream:
+
+| program | status | reading |
+|---|---|---|
+| `fn main() -> i64 { lidt(4096); 0 }` | **0xC0000096** `STATUS_PRIVILEGED_INSTRUCTION` | installing a table is a ring-0 act |
+| `fn main() -> i64 { sidt(4096); 0 }` | **0xC0000005** `STATUS_ACCESS_VIOLATION` | the instruction *ran*; its store faulted |
+
+The second row is the delivery's result. `0xC0000096` would have meant "ring 3 may not execute
+`sidt`"; the status the machine gave means the instruction executed and the write to address 4,096
+— the first page of the address space, reserved and never mapped — failed. **This machine does not
+enforce UMIP, so a ring-3 process may read the interrupt descriptor table it may not replace.**
+
+**`examples/no-os-idt`.** The table, built by the crate: 256 gates of sixteen bytes is
+`zeros(512)`, two words per gate, so `len(table) / 2` is **256**, `len(table) * 8` is **4,096**, and
+the limit an installer would be given is `len(table) * 8 - 1` = **4,095** — computed from the array
+rather than written as a literal. The crate prints three lines, then `sidt(4096)`, and the fourth
+line it would have printed next never appears:
+
+```
+gates 256 bytes 4096
+limit 4095
+sidt at 4096
+```
+
+**8,192 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the bytes, **45 bytes** on stdout
+equal to its `expected` byte for byte, an empty stderr, and status **0xC0000005**. `objdump` finds
+exactly one `0f 01 08`. Both compilers in the tree — `karatn` and `karatn` built by the C route —
+write the same 8,192 bytes.
+
+**Four engines, four refusals.** `karat check` passes (1 file, 1 fn, 0 error); `karat build` exits
+3 (``error[E-0001]: `c` backend: `sidt` is not a builtin the `c` backend implements``); `karat run`
+prints the three lines and then ``error: runtime: unknown function `sidt` ``; `karatn` without
+`--bare` exits 65 and writes no image; `karatc` exits 65 with ``a call to `sidt`: this unit
+declares no function of that name (12 § 8.13)`` and is listed refused in `bootstrap/subset.ps1`.
+
+**Why the address is a literal.** `lidt` and `sidt` take a number, and the language cannot make one
+out of an array: `[i64]` is an address and a length at run time, with no cast from the one to the
+other. So the crate pins **4,096** — a page no Windows process maps — and the fault stays a fact
+about the instruction; a `__addr(x)` builtin is named in `12 § 8.106` as work this delivery does
+not do.
+
+**Gates.** `no-os` **451 ok / 0 fail** (426 before; § 16 is the new section), `diff` **103 files /
+191,042 tokens / 0**, `shape` **103 files / 1,332 items / 0**, `census` **103 files / 869
+functions / 18,286 statements / 0**, `check` **42 crates / 44 files, 0 error, 4 warning**;
+`karat build` **882,404 B** and `karat native` **888,832 B**, the self-compiled image
+**1,142,784 B** and identical from the pipe, from an argument and from the compiler's own file
+write. `docs/12` gains `§ 8.106` and `§ 8.95` gains a measured paragraph; `docs/03 § 2` says the
+boundary now has a second number; `docs/07` gets Pass 151.
 ## v1.25 — a run queue, a quantum, and the two instructions ring 3 may not execute
 
 `v1.24` made a context that finishes and hands control back to whoever made it. A demo can stop

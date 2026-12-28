@@ -3033,3 +3033,37 @@ no guard page under one. And two shapes its own front end still will not parse, 
 the next delivery does not read them as its own defect: an empty function body (`cannot parse near
 byte 10 (check 60)`) and a body ending in `return 0` with no tail expression (`cannot parse near
 byte 65 (check 0)`).
+
+## Baseline, re-measured 2026-12-28, after an interrupt table became a table
+
+`v1.25` measured the ring boundary for `cli`, `hlt` and `sti` and then only *asserted* the
+fourth case — "`lidt` is a ring-0 instruction". `v1.26` lowers `lidt` and `sidt` and runs
+them, and the assertion was half right: `lidt` ends a ring-3 process with **0xC0000096** and
+`sidt` ends it with **0xC0000005**, because the instruction *executed* and its store faulted —
+address 4,096 is reserved and never mapped, and this machine does not enforce UMIP. A process may
+read the interrupt descriptor table it may not install; the crate that says so is
+`examples/no-os-idt`, 256 gates of `zeros(512)` counted by `len`, 8,192 B of image, 45 B on
+stdout and status 0xC0000005, byte-identical from both compilers.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **42 crates / 44 files**, 0 error,
+4 warning (the `W-0501`/`W-0502` in `karatn`'s own source); `diff` **103 files / 191,042
+tokens / 0**; `shape` **103 files / 1,332 items / 0** (1 skipped form); `census` **103 files /
+869 functions / 18,286 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1` **41 checks / 0
+failures** (11 crates inside `karatc`'s subset, 26 refused by name); `tests/native.ps1`
+**26/26** over 328,704 B of image; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123 comparisons /
+0**; `tests/bench.ps1` four kernels inside their ceilings; `bootstrap/selfhost.ps1` the C
+fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4 — `karatc`'s source did not change, which
+is why those two numbers did not move; `bootstrap/karatn.ps1` **191/191** with stage 0 at
+**888,832 B** (353 fn) and the self-compiled image at **1,142,784 B**, identical from the pipe,
+from an argument, from the compiler's own file write and from the C route; `bootstrap/ladder.ps1`
+**7/7** — 882,404 B `karatc` → **572,675 B** of C for `karatn` → one `cc` → 566,806 B →
+1,142,784 B of machine code → the same 1,142,784 B from the compiler that image is; and
+`bootstrap/subset.ps1` **11/11 + 8/8 + 21 refused**; `bootstrap/gui.ps1` 21/21;
+`bootstrap/no-os.ps1` **451 ok / 0 fail**.
+
+Two front-end limits cost time in this delivery and are still there: a function body that is empty
+fails `cannot parse near byte 10 (check 60)` and a body ending in `return 0` with no tail
+expression fails `cannot parse near byte 65 (check 0)` (`07` R150-09). And the crate that
+wanted an address could not name one: `[i64]` is an address and a length at run time with no cast
+to a number, so `lidt`/`sidt` take a literal page (`12 § 8.106` records the limit; a
+`__addr(x)` builtin is not this delivery's).

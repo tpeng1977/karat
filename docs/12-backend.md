@@ -5780,6 +5780,14 @@ crates at exit 65 with the same shape of sentence — ``a call to `__store8`: th
 function of that name (12 § 8.13)`` for the clock, which reaches the bare store before any machine
 name, and ``a call to `inb`: this unit declares no function of that name`` for the halt — which is why
 both are in `bootstrap/subset.ps1`'s refused table, twelve rows becoming fourteen.
+
+**Measured at v1.26.** The six names are eight: lidt and sidt are the same instruction with a
+different /r field and both are *run* rather than only disassembled (8.106). lidt ends a ring-3
+process with **0xC0000096**, as cli, hlt and sti do; sidt ends it with **0xC0000005**, which
+is the store's fault and not the instruction's — the machine does not enforce UMIP, and a process may
+read the table it may not replace. This section's sentence about what ring 3 may not do is therefore
+true of one of the two and wrong about the other, which is why the crate that measures them names
+both statuses in its header.
 ### 8.96 Memory a program gives back: `free`, and `arena_used` as the number that shows it
 
 `§ 8.91` gave a bare image a bump allocator: memory comes out of the image's own `.bss` and never goes
@@ -6727,6 +6735,97 @@ messages and exit statuses, and the agreement between the C route and the direct
 invariants of the compiler. No requirement in this section may be met by weakening one of them,
 and a pass that cannot show both a timing change and an unchanged gate report is not a pass.
 
+### 8.106 An interrupt table a process can build, and the two instructions it cannot use
+
+`8.105` closed on the four things a preemptive slice would need and the first of them was an
+interrupt table, with the sentence "`lidt` is a ring-0 instruction, so the table cannot be installed
+from a process, and an image that executed `lidt` would fault exactly as the three above do". That
+sentence was an assertion: the gate had disassembled `hlt`, `cli` and `sti` and *run* them, and
+`lidt` was in neither half. This delivery lowers two more instructions and measures both at ring 3,
+one instruction to a program — and the measurement came back with a result the sentence did not
+predict.
+
+**Two names, three bytes, one field of difference.** `lidt` and `sidt` are the same instruction with
+a different `/r` field: `0F 01 /3` loads the interrupt descriptor table register and `0F 01 /1`
+stores it. The operand is the address of a ten-byte descriptor — a two-byte limit and an eight-byte
+base — and the address is in `rax`, base register and no displacement, because a bare image has no
+second register to spare for a temporary (`8.88` is the same stance `__store8` takes). Both answer a
+unit:
+
+| instruction | emitted bytes | `objdump -d` | where |
+|---|---|---|---|
+| `lidt(addr)` | `0F 01 18` | `lidt [rax]` | `machine_name`, bare images only |
+| `sidt(addr)` | `0F 01 08` | `sidt [rax]` | `machine_name`, bare images only |
+
+`machine_name` reads the name off the source the same way it reads `hlt`, `cli`, `sti`, `outb`,
+`inb` and `rdtsc` — the six of `8.95` are eight now — and `fail_os` refuses both of them with an
+operating system present: ``karatn: `sidt` is a machine instruction, and this image has an operating
+system (12 § 8.95)``, exit 65, no image written. A process that wants one of these has exactly one
+alternative: `--bare` writes an image, and then it faults when it runs.
+
+**Which half of the wall is the wall, measured.** Two programs, one instruction each, `--bare`,
+7,168 B each, import directory `(0, 0)`, run as processes:
+
+| program | image | status | what it means |
+|---|---|---|---|
+| `fn main() -> i64 { lidt(4096); 0 }` | 7,168 B | **0xC0000096** `STATUS_PRIVILEGED_INSTRUCTION` | installing a table is a ring-0 act |
+| `fn main() -> i64 { sidt(4096); 0 }` | 7,168 B | **0xC0000005** `STATUS_ACCESS_VIOLATION` | the instruction *ran* and its store faulted |
+
+The second row is the finding. `0xC0000096` would have said "ring 3 may not execute `sidt`"; the
+status the machine actually gave says the instruction executed and the *write* to address 4,096
+failed, because that page is the first page of the address space, reserved by the loader and never
+mapped. A machine that enforces UMIP (User-Mode Instruction Prevention) faults the instruction
+instead, and this one does not: **a ring-3 process may read the interrupt descriptor table it may not
+replace.** The lesson is `8.95`'s one delivery later — a sentence about what ring 3 may not do is
+worth exactly what its status code is worth, and the status code is not infrequently a different
+number from the one the sentence implies.
+
+**The crate is the table.** `examples/no-os-idt` builds one and reads the other: 256 vectors of
+sixteen bytes is `zeros(512)` — two words per gate — so `len(table)` is 512, `len(table) / 2` is
+256 gates and `len(table) * 8 - 1` is the limit an `lidt` would be given, **4,095**. The numbers are
+computed from the array rather than written as literals, and the three lines the crate prints are
+the claim:
+
+```
+gates 256 bytes 4096
+limit 4095
+sidt at 4096
+```
+
+**8,192 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the bytes, **45 bytes** on stdout
+equal to its `expected`, an empty stderr, and status **0xC0000005** — the fourth line, `sidt
+returned`, is never printed, which is the measurement: the process ended at the store. `objdump`
+finds one `0f 01 08` and nothing else, and the same 8,192 bytes come out of both compilers in this
+tree, byte for byte (`karatn` and `karatn` built by the C route), which is the fixpoint's own rule
+applied to a new instruction.
+
+**Four engines, four refusals, and this is the widest spread in the tree.** The crate is evidence
+that each engine says *in its own words* what it will not do:
+
+| command | exit | first line |
+|---|---|---|
+| `karat check examples/no-os-idt` | 0 | `1 file(s)  1 fn  0 goal(s)  0 error(s)  0 warning(s)` |
+| `karat build examples/no-os-idt` | 3 | ``error[E-0001]: `c` backend: `sidt` is not a builtin the `c` backend implements`` |
+| `karat run examples/no-os-idt` | — | prints the three lines, then ``error: runtime: unknown function `sidt` `` |
+| `karatn src out.exe` (no `--bare`) | 65 | ``karatn: `sidt` is a machine instruction, and this image has an operating system (12 § 8.95)`` |
+| `karatc src` | 65 | ``karatc: a call to `sidt`: this unit declares no function of that name (12 § 8.13)`` |
+
+The evaluator printing the crate's three lines before refusing is not a defect and is not a
+deviation: the prints come before the instruction in the source, and `karat run` executes in order.
+What it does mean is that `examples/no-os-idt` has no line in `8.8`'s parity table — the crate is
+bare-image work, like the seven crates before it, and `bootstrap/subset.ps1` lists it among the
+refused with that sentence beside its name.
+
+**What this buys and what it does not.** The table is a *process's* object now: it can be built
+byte for byte, sized, and handed to the instruction that would install it, and the last step fails in
+a way that names the boundary instead of hiding it. Three things a kernel still needs are not here
+and are not near: a **gate** written into the table (a selector, a type word and a handler
+descriptor — a shape the language can build with `__store8` and the addresses of code, but nothing in this
+layer calls it), a **timer** to make the interrupt arrive (`8.105` lists the ports), and `iretq` to
+return from it — the reverse of a switch this layer already performs, and the one instruction whose
+operand is a stack frame the compiler does not model. `8.106` is the first delivery in this section
+whose subject is a *table* rather than an instruction, and the next one that wants to install it
+will have to be ring 0.
 ### 10.1 The four requirements that are met today
 
 These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the
