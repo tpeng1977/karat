@@ -829,7 +829,7 @@ What is left, all refused **by name with a file and a line**, none of them silen
 |---|---|---|
 | a closure anywhere but the one `on_draw` argument | `this closure has no lowering: on_draw is the one place the c backend takes a closure` | a capture list for every closure, an environment struct per closure type, and an indirect-call ABI — § 8.23 does the `on_draw` half with file-scope slots, which is enough because there is exactly one callback and it lives as long as the process |
 | `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
-| `{}` on a runtime value (`Color`, `Rect`) | `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet; `karat run` prints `Color { … }` `` | a `krt_show_N_Color` per runtime type, emitted the way `krt_show_S_…` is for a struct a crate declares (`§ 8.50`) — the value is the runtime's `krt_color`, so the rendering has to be the runtime's too (`§ 8.64`) |
+| `{}` on an `App` or a `Canvas` | `` `{}` on an `App`: this runtime type is a handle, and a handle has no rendering in the `c` backend; `karat run` prints it as a `<…>` form `` | nothing a rendering could be added to: `App` is `krt_app*` and `Canvas` is `krt_canvas*`, so the value is an address, and a crate that holds one is a `ui` crate this backend refuses before it reaches the slot (`§ 8.23`). `Color` and `Rect` **are** values and print since v1.32 (`§ 8.113`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
 | `__th0`/`__th1` — a thread a program starts and joins | `error[E-0001]: cannot infer the type of __th0()`, and `runtime: unknown function __th0` from the evaluator | a thread is a second stack and neither engine has one; the direct backend's half is `§ 8.77`, and what is still missing on both sides is a per-thread arena before a thread that allocates may exist. What changed in v1.05 is the pair a *program* can name: `thread_start`/`thread_join` are lowered by `karat run` and `karat build` and refused by `karatc` and `karatn` (§ 8.83), so this row is now about the private two only |
 | `tcp_listen`, `tcp_listen6`, `tcp_connect`, `tcp_connect6`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close` | ``direct backend: the call `tcp_listen(..)` is not in the direct subset yet (docs/12 § 8.8); `karat build` lowers it via C``, exit 3 | the direct backend writes PE32+ with three kernel32 imports and no loader of its own; a socket would mean naming `ws2_32.dll` in the import table and calling `WSAStartup` before anything else, which is a second DLL with its own initialisation order (`§ 8.71` did exactly that for one DLL, and the reason it worked is that the CLI, not an initialisation, decided when to call it). `karat build` lowers all eight — `§ 8.81` |
@@ -838,7 +838,8 @@ Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str`
 any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
 written, allocated with `zeros`, grown with `push`, **shrunk with `pop` and `clear` since v1.30**
 (`§ 8.110`, including the decision that an empty `pop` is the index obligation), **edited in the
-middle with `insert` and `remove` since v1.31** (`§ 8.112`), in a field, in a
+middle with `insert` and `remove` since v1.31** (`§ 8.112`), **a `Color` and a `Rect` as values —
+computed without a window, held in a struct, printed — since v1.32** (`§ 8.113`), in a field, in a
 parameter, in a return type,
 `&T`/`&mut T` parameters with the borrow the emitter adds at each call site (§ 8.20), `str.split`
 (§ 8.22), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
@@ -3715,7 +3716,7 @@ from 353 B to 535 B and from twenty-four lines to twenty-seven.
 | `Type::NAME` where the value is a struct | yes | yes | yes | refused by name (`§ 8.8`) |
 | `Type::NAME` where the value is a number | yes | yes | yes, since `§ 8.65` | refused by name (`§ 8.8`) |
 | `Type::NAME` where the value is a string or a float | yes | yes | `check 94` | refused by name (`§ 8.8`) |
-| `{}` on a runtime value (`Color`, `Rect`) | `Color { r: 10, g: 20, b: 30 }` | refused by name, this version | yes | refused with the whole of `ui` |
+| `{}` on a runtime value (`Color`, `Rect`) | `Color { r: 10, g: 20, b: 30 }` | yes, since v1.32 (`§ 8.113`) | yes | refused with the whole of `ui` |
 
 The `check 94` row is `karatn`'s, and `§ 8.65` closed half of it: a number constant inside an
 `impl` was refused because the number table is keyed by name alone, and two `impl`s can carry the
@@ -7397,6 +7398,92 @@ direct backend still has no method on a growable array (`§ 8.8`), so `karat nat
 at `pop` before it reaches `insert`, and `karatc` refuses it at its first method, which is the named
 degradation both are documented with rather than a silent difference.
 
+### 8.113 A `Color` is a value before it is a pixel
+
+`karat run` prints a `Color` as `Color { r: 1, g: 2, b: 3 }` and a `Rect` as
+`Rect { x: 1, y: 2, w: 3, h: 4 }`, because in the evaluator they are ordinary struct values with
+field names (`Value::Obj::render`). The `c` backend knew the same field lists — `native_ty` maps
+`Color` to `krt_color` and `Rect` to `krt_rect`, and `Color::rgb` emits
+`((krt_color){(int64_t)…})` — but the two typedefs were **inside the window runtime**, which is
+compiled only into a crate that says `use ui` (`§ 8.23`). So a console crate that computed a colour
+produced C naming a type nothing defined, and the program that proves it is four lines:
+
+    println!("{} {} {}", Color::WHITE.r, Color::WHITE.g, Color::WHITE.b);
+
+`karat run` printed `255 255 255`; `karat build` handed the C to `cc` and got
+`error: 'krt_color' undeclared`, and reported it as **a bug in the backend** with exit 1. That is
+the outcome `§ 4` exists to forbid — the backend's own words about the backend's own bug — and it
+was reachable without a window, without a device and without `use ui`.
+
+**The fix is where the type is declared.** The two typedefs moved out of the window runtime into
+the base runtime, so every crate's C defines them, and the window runtime now finds them already
+defined. Nothing else in the window path changed: a `ui` crate emits the same bytes as before
+(`bootstrap/gui.ps1` re-measures the frames).
+
+**The rendering belongs to the runtime.** `krt_show_nv_Color` and `krt_show_nv_Rect` sit beside
+`krt_show_i64_arr` and `krt_show_bytes`, and the `nv_` prefix is deliberate: a struct the *crate*
+declares keeps `krt_show_S_<Name>` (`§ 8.50`), so a program is free to declare its own `Color`
+without taking the runtime's printer away. Three code paths reach these two functions, and each
+was measured separately:
+
+| path | what it is | what the emitter writes |
+|---|---|---|
+| a slot | `println!("{}", c)` | `krt_put_s(krt_show_nv_Color(c), width, align)` — the width and the alignment are honoured, `{:>30}` and `{:^30}` pad exactly as `karat run` pads |
+| a field | `struct Theme { bg: Color }` printed with `{}` | `show_add` picks `krt_buf_str(&b, krt_show_nv_Color(v));`, so a nested value prints field-first |
+| a builder | `format!("… {}", c)` | the same function through `krt_buf_pad`, which is how `format!` and `str_of` share one rendering |
+
+**What is still refused, and why it is not the same gap.** `App` and `Canvas` are the other two
+`ui` types, and they are *handles*: `native_ty` maps them to `krt_app*` and `krt_canvas*`, the
+value is an address, and `karat run` prints `<app title>` and `<canvas>`. A rendering of an address
+is not a rendering of a value, and a crate that holds one is a `ui` crate, which `karat build`
+refuses before the slot is reached. The sentence is now about a handle rather than about "a runtime
+type", and it survives in `§ 8.8` as exactly that row (`§ 8.64`).
+
+**Measured.** `tests/proofs.ps1` holds four cases — `color-print` (the slot, both alignments,
+`Color::WHITE` as a constant), `rect-print`, `color-in-struct` (a struct the crate declares holding
+both runtime values, printed whole and by field) and `format-text-before-slot` (`§ 8.114`) — and the
+emitted C for each is rebuilt with `-ftrapv` and compared against `karat run`. `krt_runtime.h`
+moved 94,980 → 97,093 B and 2,458 → 2,502 lines, which `bootstrap/selfhost.ps1` checks before
+anything else. `karat native` still refuses all five `ui` types by name (`§ 8.8`), so this
+paragraph is about the `c` backend and the evaluator only.
+
+**A literal's length is counted by the compiler, not by a person.** The first cut of these two
+printers passed a number beside each literal — `krt_buf_add(&b, "Rect { x: ", 10)` — and the ten-byte
+string went out with `11`, so `krt_buf_add` read one byte past it and the printer wrote
+`Rect { x:           ]`, the tail of the next string. `krt_buf_lit(&b, s)` now takes the literal and
+`strlen`s it, and no printer added from here on has to count. The evidence that the class is real is
+that the wrong number was mine, written in the same commit as the section that argues for measured
+lengths.
+### 8.114 The builder's declaration goes above the text it builds
+
+v1.30 moved a format slot's statements to the slot's own position, so that an argument with side
+effects runs after the text before it (`§ 8.111`). The mechanism is that `pre` is drained at each
+slot; the invariant it assumes is that `pre` holds *this slot's* statements and nothing else. `format!`
+broke that invariant and had since v1.30: it pushed
+
+    krt_buf buf_3; krt_buf_init(&buf_3);
+
+into `pre` and then built the lines, and the first slot's drain moved that declaration down into the
+slot's position — below the literal text. The emitted C read
+
+    krt_buf_str(&buf_3, "in a format! ");
+    krt_buf buf_3; krt_buf_init(&buf_3);
+
+and `cc` answered `'buf_3' undeclared`. Nothing in the repository had exercised `format!` with text
+before a slot: the demos build their tables with `println!`, and the two `format!` uses in
+`examples/` start with a slot. It took a *colour* — `format!("in a format! {}", c)` — to write the
+shape, which is the reason this is a section of its own rather than a footnote in `§ 8.113`.
+
+**The fix is an order, not a special case.** The lines are built first, then the declaration is
+pushed, then the lines: declaration, text, slot statements, value. Anything that a macro pushes into
+`pre` before calling `macro_call_slots` joins the first drain, so the rule for a builder is "declare
+after you know where the statements go".
+
+`format-text-before-slot` is the gate case: `format!("n={} and twice {}", n, n * 2)` and
+`format!("[{}]", "x")`, both printed through `println!`, compared against the evaluator. The
+general lesson is one the review log has recorded twice already (`R155-02`, `R156-05`) and states
+once more here: a change that reorders statements owes a case in which the reordering is observable,
+and "no crate does that" is a fact about the crates, not about the language.
 ### 10.1 The four requirements that are met today
 
 These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the

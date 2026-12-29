@@ -1,3 +1,58 @@
+## v1.32 — a `Color` is a value before it is a pixel, and a builder that declares last
+
+`v1.32` answers the last row of the application side of `12 § 8.8` that was still refused — `{}`
+on a runtime value — and finds, underneath it, that the refusal had the wrong reason. The evaluator
+has printed a `Color` as `Color { r: 1, g: 2, b: 3 }` since the type existed, because it is an
+ordinary struct value with field names; the `c` backend knew the same field list, and mapped the
+name to `krt_color`. What it did not do was *define* `krt_color` outside the window runtime: the
+two typedefs lived in `UI_RUNTIME`, which is compiled only into a crate that says `use ui`.
+
+So the program that proves the gap is four lines and needs no window:
+
+    println!("{} {} {}", Color::WHITE.r, Color::WHITE.g, Color::WHITE.b);
+
+`karat run` printed `255 255 255`. `karat build` emitted `((krt_color){…}).r`, handed it to `cc`,
+read `error: 'krt_color' undeclared`, and reported it as **a bug in the backend** with exit 1 — the
+one outcome `§ 4` exists to forbid, reachable from a console crate. The fix is where the type is
+declared, not a printer: the two typedefs moved into the base runtime, and the window runtime finds
+them already there. A `ui` crate emits the same bytes as before, which is what `bootstrap/gui.ps1`
+measures.
+
+**Then the printers.** `krt_show_nv_Color` and `krt_show_nv_Rect` sit beside `krt_show_i64_arr`;
+the `nv_` prefix is deliberate, so a crate that declares its own `Color` keeps `krt_show_S_Color`
+(`§ 8.50`). Three paths reach them and each was measured: a slot (`krt_put_s(…, width, align)`,
+where `{:>30}`, `{:<30}` and `{:^30}` pad exactly as `karat run` pads), a field inside a crate's own
+struct (`show_add`, field-first), and a builder (`format!` through `krt_buf_pad`). `App` and
+`Canvas` stay refused, and the sentence now says why in one word: they are **handles**, the value
+is an address, `karat run` prints `<app title>`, and a crate that holds one is a `ui` crate that
+`karat build` refuses before the slot is reached (`§ 8.113`).
+
+**A second defect, older than this version.** `format!` had been emitting its builder declaration
+*below* its text since v1.30, when `§ 8.111` made format arguments run at the slot's position by
+draining `pre`: the macro pushed `krt_buf buf; krt_buf_init(&buf);` into `pre` and built its lines
+first, so the first drain moved the declaration under the literal and `cc` answered `'buf_3'
+undeclared`. Nothing in the repository wrote text before a slot — the demos use `println!` and the
+two `format!` uses under `examples/` start with a slot — so it took a colour to write
+`format!("in a format! {}", c)`. The fix is an order: build the lines, push the declaration, push
+the lines, and the rule for every builder is "declare after you know where the statements go"
+(`§ 8.114`, gate case `format-text-before-slot`).
+
+**A number I got wrong in the same commit.** The first cut of `krt_show_nv_Rect` passed `11` for
+the ten-byte `"Rect { x: "`, and `krt_buf_add` read one byte past it — `Rect { x:           ]`,
+the tail of the next string. `krt_buf_lit(&b, s)` now `strlen`s the literal, so no printer has to
+count; the lesson is recorded where the mistake was made (`§ 8.113`).
+
+Four gate cases join `tests/proofs.ps1` — `color-print`, `rect-print`, `color-in-struct` and
+`format-text-before-slot` — so `proofs -Fuzz 30` moves **141 → 149 comparisons / 0 failures**. The
+header `bootstrap/selfhost.ps1` reads first moves **94,980 → 97,093 B / 2,458 → 2,502 lines**. `check`
+is **46 crates / 48 files, 0 error / 4 warning**; `diff` **107 / 193,653**; `shape` **107 / 1,355**;
+`census` **107 / 879 functions / 18,480 statements** — all unchanged, because this version adds no
+Karat source, only runtime text and emitter paths. `native` **26/26 over 328,704 B**, `selfhost`
+fixpoint **159,399 B / FNV `D53FB452B7EE1D43`**, `ladder` **7/7**, `karatn` **191/191**, `subset`
+**11/11 + 9/9 + 25 refused**, `gui` **21/21**, `agree` **45 checks / 0 failures**,
+`bench` inside its ceilings, `no-os` **525 ok / 0 fail**, `docs` **13,910 lines** over 13 files,
+`tools/karat` **17,567 lines** in 11 files (`cgen.rs` 6,987).
+
 ## v1.31 — a vector edited in the middle: `insert` and `remove`, and the table that grew with them
 
 `v1.30` gave the vector a way to shed its last element. This delivery gives it a way to change

@@ -4838,3 +4838,69 @@ last four rows.
   a section number is not a token the census counts. Found while writing this section, fixed in the
   same version, header regenerated: 94,980 B in 2,458 lines before and after, with the digits
   corrected. `fixed`.
+
+## Pass 157 — v1.32, a `Color` is a value, and a builder that declares last (2026-12-29)
+
+- **R157-01 — the row said "no rendering", and the defect was "no declaration".** `12 § 8.8` listed
+  `{}` on a runtime value (`Color`, `Rect`) as refused, with the fix named in the same line: a
+  `krt_show_N_Color` per runtime type. A probe found the evaluator already prints both, as ordinary
+  struct values with field names, so the refusal was not the missing printer — it was that
+  `krt_color` and `krt_rect` were typedef'd inside the window runtime, which only a `use ui` crate
+  compiles. `Color::WHITE.r` in a console crate emitted C naming a type nothing defined, `cc` said
+  `'krt_color' undeclared`, and `karat build` reported **a bug in the backend** with exit 1. The fix
+  was to move two typedefs into the base runtime, and only then to add the printers. Four lines
+  reproduce it, which is why the section `12 § 8.113` exists. `fixed`.
+- **R157-02 — three paths reach a runtime value, and all three were measured separately.** A slot
+  (`krt_put_s(krt_show_nv_Color(c), width, align)`), a field inside a crate's own struct
+  (`show_add` → `krt_buf_str(&b, krt_show_nv_Color(v))`), and a builder (`format!` through
+  `krt_buf_pad`). The width and alignment question was open in my head and is closed by
+  measurement: `{:>30}`, `{:<30}` and `{:^30}` on a `Color` pad identically in both engines, and a
+  struct slot with a width pads too — the earlier reading that "a struct ignores a field width" was
+  10 characters of content against a width of 10, which is the shape of a wrong conclusion that
+  looks like a measurement. `fixed`.
+- **R157-03 — the row that survives names a handle, not a runtime type.** `App` and `Canvas` are
+  the other two `ui` types: `native_ty` maps them to `krt_app*` and `krt_canvas*`, the value *is* an
+  address, and `karat run` prints `<app title>` and `<canvas>`. A rendering of an address is not a
+  rendering of a value, and a crate that holds one is a `ui` crate that `karat build` refuses before
+  the slot is reached — so the sentence now says handle, and `macro_call_slots` refuses exactly
+  `App` and `Canvas` rather than every native type. `fixed`.
+- **R157-04 — `format!` has been emitting its declaration below its text since v1.30, and nothing
+  in the repository wrote that shape.** `§ 8.111` made a slot's statements run at the slot's
+  position by draining `pre`; `format!` pushed `krt_buf buf; krt_buf_init(&buf);` into `pre` and
+  built its lines before the first drain, so the declaration landed under the literal:
+  `krt_buf_str(&buf_3, "in a format! ");` then `krt_buf buf_3;` — `'buf_3' undeclared`. It took a
+  colour (`format!("in a format! {}", c)`) to write it. The demos build tables with `println!` and
+  the two `format!` uses under `examples/` start with a slot, so "no crate does that" was true and
+  irrelevant. The rule written down is that a builder declares after it knows where the statements
+  go (`12 § 8.114`), and `format-text-before-slot` is the gate case. `fixed`.
+- **R157-05 — my own first cut of `krt_show_nv_Rect` passed `11` for a ten-byte literal.** The
+  printer wrote `Rect { x:           ]` — one byte past `"Rect { x: "`, the tail of the next
+  string — because `krt_buf_add(&b, s, len)` takes a length a person counts. `krt_buf_lit(&b, s)`
+  now `strlen`s the literal, so the count is the compiler's. Two consequences are recorded: the
+  section was already arguing for measured lengths while carrying an unmeasured one, and no gate
+  could have caught it until a human read the digits — which is the argument for taking the number
+  out of the call at all. `fixed`.
+- **R157-06 — one version, six numbers, and five of them did not move.** `check` **46 crates / 48
+  files, 0 error, 4 warning**; `diff` **107 / 193,653 / 0**; `shape` **107 / 1,355 / 0**; `census`
+  **107 / 879 functions / 18,480 statements / 0**; `tests/run.ps1` **6/6** — all unchanged,
+  because this version added no Karat source, only runtime text and emitter paths. `proofs -Fuzz 30`
+  moves **141 → 149 comparisons / 0 failures** for the four new cases (`color-print`, `rect-print`,
+  `color-in-struct`, `format-text-before-slot`, each compared against `-ftrapv` and the evaluator),
+  and `krt_runtime.h` moves **94,980 → 97,093 B / 2,458 → 2,502 lines**, which `selfhost.ps1` reads
+  first. `native` **26/26 over 328,704 B**, `selfhost` fixpoint **159,399 B / FNV
+  `D53FB452B7EE1D43`**, `ladder` **7/7**, `karatn` **191/191**, `subset` **11/11 + 9/9 + 25
+  refused**, `gui` **21/21**, `agree` **45 checks / 0 failures**, `bench` inside its ceilings,
+  `no-os` **525 ok / 0 fail** — every one unchanged, which is what "the runtime gained two printers
+  and nothing else" should look like. `fixed`.
+- **R157-07 — four documents and one table row, each saying the same thing in its own place.**
+  `01 § 14` gains the coverage row for `{}` on a `Color` or a `Rect`; `11 § 4` gains the paragraph
+  that says the two are values and the two handles are addresses; `12 § 8.8` narrows the refusal to
+  handles; `12 § 8.64`'s last row moves to `yes, since v1.32 (§ 8.113)`; and `§ 8.113` / `§ 8.114`
+  are the two sections. A row that moves from refused to refused-with-a-different-reason is still a
+  row that has to change, or the next reader looks for a printer that exists. `fixed`.
+- **R157-08 — both defects of this version are the same species: a shape no program in the tree
+  writes.** No crate printed a colour; no crate put text before a `format!` slot; and no gate reads
+  a literal's length. `§ 8.114` states the rule this pass adds to the loop: every new emitter path
+  owes a case whose output differs if the path is wrong, and every call that takes a length beside
+  a literal owes a helper that computes it. The 11-for-10 showed what happens when the two rules
+  are stated in prose and not applied to the code being written in the same commit. `fixed`.

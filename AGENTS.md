@@ -3219,3 +3219,40 @@ prints 16 lines, and its binary is 270,989 B from 82,095 B of C with `index: 0 p
 call). Two documents were the only place a stale number could hide: `12 § 8.110`'s table of this
 crate and `00 § Canonical numbers`'s `tools/karat` size, which had been 17,239 / 6,708 since before
 `native.rs` grew and is now 17,492 / 6,912.
+
+## Baseline, re-measured 2026-12-29, after a `Color` stopped being a pixel
+
+The row `12 § 8.8` had listed as "`{}` on a runtime value (`Color`, `Rect`) — no rendering in the
+`c` backend" turned out to have the wrong reason. The evaluator had printed both since they existed,
+as ordinary struct values; the `c` backend had known their field lists; what it had *not* done was
+define `krt_color` and `krt_rect` outside the window runtime, which only a `use ui` crate compiles.
+So `println!("{} {}", Color::WHITE.r, …)` in a console crate emitted C naming a type nothing defined,
+`cc` said `'krt_color' undeclared`, and `karat build` reported **a bug in the backend** with exit 1 —
+the one thing `§ 4` forbids, reachable without a window. Two typedefs moved into the base runtime,
+then `krt_show_nv_Color` and `krt_show_nv_Rect` were added (the `nv_` prefix keeps a crate's own
+`Color` on `krt_show_S_Color`), `str_of` and `show_add` learned the two names, and the refusal
+narrowed to handles — `App` and `Canvas`, whose value is an address (`12 § 8.113`).
+
+Found under the same stone: `format!` had been emitting `krt_buf buf; krt_buf_init(&buf);` *below*
+the literal it built since v1.30, because `§ 8.111`'s `pre` drain moved the declaration into the
+first slot's position — `'buf_3' undeclared`. No crate in the tree wrote text before a slot; a
+`format!("in a format! {}", c)` did. The fix is an order (lines, then declaration, then lines) and
+the rule is "a builder declares after it knows where the statements go" (`12 § 8.114`). And a third,
+mine: `krt_show_nv_Rect` first passed `11` for the ten-byte `"Rect { x: "`, one byte past the literal
+— `krt_buf_lit(&b, s)` `strlen`s it now, so no printer counts a literal by hand.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **46 crates / 48 files, 0 error /
+4 warning**; `diff` **107 files / 193,653 tokens / 0**, `shape` **107 / 1,355 / 0**, `census`
+**107 / 879 functions / 18,480 statements / 0**, `tests/run.ps1` **6/6** — all four unchanged,
+because this version adds no Karat source, only runtime text and emitter paths. `tests/proofs.ps1
+-Fuzz 30` **22 crates / 149 comparisons / 0 failures** (141 → +8 for `color-print`, `rect-print`,
+`color-in-struct`, `format-text-before-slot`, each compared against `-ftrapv` and the evaluator);
+`krt_runtime.h` **97,093 B / 2,502 lines** (94,980 / 2,458), which `selfhost.ps1` checks first;
+`tests/native.ps1` **26/26 over 328,704 B**; `tests/agree.ps1` **45 checks / 0 failures** (11
+within `karatc`'s subset, 30 refused); `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B**
+(`D53FB452B7EE1D43`) and 4/4; `bootstrap/ladder.ps1` **7/7**; `bootstrap/karatn.ps1` **191/191**;
+`bootstrap/subset.ps1` **11/11 + 9/9 + 25 refused**; `bootstrap/gui.ps1` **21/21**;
+`bootstrap/no-os.ps1` **525 ok / 0 fail**; `tests/bench.ps1` inside its ceilings. `docs` is
+**13,910 lines**; `tools/karat` **17,567 lines** in 11 files (`cgen.rs` 6,987). The two documents
+that had to move with it were `00 § Canonical numbers` (the `tools/karat` size, the 149, the
+documents' line count) and the tables of `12 § 8.8` and `12 § 8.64`.

@@ -159,6 +159,13 @@ does `karatc`, whose sentence is ``a method karatc does not lower``.
 `ui`: `Canvas::{width height frame fps fill clear fill_rect vgrad round_rect circle ring line
 text_at}`, plus `App::new`, `App::on_draw`, `Color::rgb`, `Rect::new`, `Exit::{Close, Next}`.
 
+`Color` and `Rect` are values before they are pixels: a program that never opens a window can
+compute one, hold one in a struct and print one, and `{}` answers `Color { r: 1, g: 2, b: 3 }` in
+this engine and — since v1.32 — in the `c` backend, with the width and the alignment honoured like
+a string's (`12 § 8.113`). `App` and `Canvas` are handles: this engine prints `<app title>` and
+`<canvas>`, and the `c` backend refuses `{}` on them by name because the value there is an address
+(`12 § 8.8`).
+
 **The parallel and device names**, which exist so that one source can use every core and the GPU
 (`12 § 9`): `cores()`, `par_run(lo, hi, chunks, work)`, `gpu_run(lo, hi, chunks, work)`,
 `gpu_device()`, and `arg(i)` (one argument without indexing an array, `""` past the end). The pair a
