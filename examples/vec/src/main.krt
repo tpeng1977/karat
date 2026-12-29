@@ -1,0 +1,76 @@
+//! vec: a vector that grows and shrinks — `push`, `pop`, `clear` in one program.
+//!
+//! `push` was the earlier claim: a vector grows, and the `c` backend revokes the length proof
+//! that a grow invalidates. This crate closes the other direction. `pop` answers the last
+//! element and `clear` answers `()`, both drop the length word, and both revoke the same proof —
+//! because a length that went *down* is a length no earlier fact covers either (`12 § 8.110`).
+//!
+//! Two things are worth watching in the digits rather than in the prose:
+//!
+//! * a `pop` on an empty vector is the read at `n - 1`, i.e. `a[i]` with `i < 0`. It is the
+//!   same obligation an index is, so it answers the same sentence and exits 70 — in both
+//!   engines, because an earlier draft had the evaluator answer `()` where the image trapped,
+//!   and "two answers" is the one thing this repository does not ship:
+//!
+//!       karat run   examples/vec -- --empty
+//!       karat build examples/vec --run -- --empty
+//!
+//! * `clear` keeps the capacity, so a `push` after a `clear` does not allocate again: only the
+//!   length word moved. The report below prints the length after the clear and then the first
+//!   element after the next push, which is the digit that proves the buffer was reused.
+//!
+//! Run and build and compare the lines: they are byte-identical, including the line that reads
+//! `len` and pops in the same `println!` — argument order is the other half of this version
+//! (`12 § 8.111`).
+
+struct Item {
+    key: i64,
+}
+
+/// The one path in this crate that ends in a trap: an empty vector, asked for its last element.
+fn show_empty() {
+    let mut e = zeros(0);
+    println!("len {}", e.len());
+    println!("top {}", e.pop());
+}
+
+fn main() -> Exit {
+    if arg(0) == "--empty" {
+        show_empty();
+        return 0;
+    }
+
+    // LIFO: four in, four out, and the digits come out backwards. `len` and `pop` share one
+    // format string on purpose — that is the statement whose two halves the backend used to
+    // evaluate in the wrong order.
+    let mut s = [4, 8, 15];
+    s.push(16);
+    println!("len {} top {}", s.len(), s.pop());
+    println!("len {} top {}", s.len(), s.pop());
+    println!("len {} top {}", s.len(), s.pop());
+    println!("len {} top {}", s.len(), s.pop());
+    println!("empty? len {}", s.len());
+
+    // Shrink to zero, then grow again: `clear` does not free the buffer.
+    s.push(1);
+    s.push(2);
+    s.clear();
+    println!("after clear len {}", s.len());
+    s.push(3);
+    println!("after clear+push len {} v0 {}", s.len(), s[0]);
+
+    // A `[str]` stack: the element type comes from the literal, and `pop` answers it.
+    let mut names = ["alpha", "beta"];
+    names.push("gamma");
+    println!("{} {} {}", names.len(), names.pop(), names.pop());
+    println!("left {}", names.len());
+
+    // A `[Item]` stack: the element is a struct, so `pop` copies the whole thing out of the
+    // buffer. Nothing is boxed and nothing is shared.
+    let mut it = [Item { key: 7 }, Item { key: 9 }];
+    let last = it.pop();
+    println!("key {} len {}", last.key, it.len());
+    it.clear();
+    println!("len {}", it.len());
+    0
+}

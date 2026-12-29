@@ -3135,6 +3135,42 @@ impl Cg {
         }
     }
 
+    /// Every argument of a call or a method, rendered left to right, with the reads of the
+    /// earlier ones taken *before* any statement a later one emitted (`12 § 8.111`). A call's
+    /// arguments become one C expression, and C evaluates that expression after everything
+    /// hoisted above it — so `mix(v.len(), v.pop())` used to pass the length the vector had
+    /// *after* the pop. A temp inserted at the point where the argument's own statements ended
+    /// puts the read back where the source wrote it.
+    fn args_ordered(&mut self, args: &[Expr], pty: Option<&Vec<Ty>>) -> R<Vec<String>> {
+        let mut vals = Vec::new();
+        let mut marks = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            marks.push(self.pre.len());
+            let w = pty.and_then(|v| v.get(i));
+            vals.push(self.arg_for(w, a)?);
+        }
+        marks.push(self.pre.len());
+        let total = self.pre.len();
+        for i in (0..args.len()).rev() {
+            if total <= marks[i + 1] {
+                continue;
+            }
+            let v = vals[i].clone();
+            if v.starts_with('&') || v.starts_with("(*(") {
+                continue;
+            }
+            let ty = self.ty(&args[i])?;
+            if matches!(ty, Ty::Unit) {
+                continue;
+            }
+            let c = ty.c();
+            let t = self.fresh("arg");
+            self.pre.insert(marks[i + 1], format!("{c} {t} = {v};"));
+            vals[i] = t;
+        }
+        Ok(vals)
+    }
+
     fn call(&mut self, callee: &Expr, args: &[Expr]) -> R<String> {
         if let Expr::Path(p) = callee {
             if p.len() == 1 && (p[0] == "par_run" || p[0] == "gpu_run") {
@@ -3173,11 +3209,7 @@ impl Cg {
                 }
             }
         }
-        let mut vals = Vec::new();
-        for (i, a) in args.iter().enumerate() {
-            let w = pty.as_ref().and_then(|v| v.get(i));
-            vals.push(self.arg_for(w, a)?);
-        }
+        let vals = self.args_ordered(args, pty.as_ref())?;
         let join = vals.join(", ");
         // `len(x)` means "number of elements" for an array and "number of bytes" for a `str`,
         // as it does in the interpreter (`11 § 4`). The C differs, so the choice is made here,
@@ -3586,8 +3618,21 @@ impl Cg {
     }
 
     fn binary(&mut self, op: &str, a: &Expr, b: &Expr) -> R<String> {
-        let l = self.ex(a)?;
+        let mut l = self.ex(a)?;
+        let mark = self.pre.len();
         let r = self.ex(b)?;
+        // `12 § 8.111`: if the right operand emitted statements, the left read has to be taken
+        // before them, at its own position. The temp is inserted at `mark` — after the left
+        // side's own statements and before the right side's — so the three run in source order.
+        if self.pre.len() > mark && !l.starts_with('&') && !l.starts_with("(*(") {
+            let t = self.fresh("lhs");
+            let ta = self.ty(a)?;
+            if !matches!(ta, Ty::Unit) {
+                let c = ta.c();
+                self.pre.insert(mark, format!("{c} {t} = {l};"));
+                l = t;
+            }
+        }
         let ta = self.ty(a)?;
         let tb = self.ty(b)?;
         if op == "&&" || op == "||" {
@@ -3738,6 +3783,33 @@ impl Cg {
 
     fn method(&mut self, recv: &Expr, name: &str, args: &[Expr]) -> R<String> {
         let rt = self.ty(recv)?;
+        // A vector that shrinks (`12 § 8.110`). Both of these write the receiver's length word,
+        // so both need the *place* rather than the value — the same reason `push` is handled as
+        // a statement — and both revoke the length fact a later `v[i]` would rest on, because
+        // `arrlen` is a premise about `n` and these are the two ways `n` goes down. Revoking the
+        // proof is the only safe move: nothing here proves the new length, so the next index is
+        // kept as a check, exactly as it is after a `push`.
+        if let Ty::Arr(et) = &rt {
+            if args.is_empty() && (name == "pop" || name == "clear") {
+                let lv = self.lvalue(recv)?;
+                if let Expr::Path(p) = recv {
+                    if p.len() == 1 {
+                        self.arrlen.remove(&lv);
+                        self.env.insert(p[0].clone(), Rg::TOP);
+                    }
+                }
+                if name == "clear" {
+                    self.pre.push(format!("krt_arr_clear(&{});", lv));
+                    return Ok("((void)0)".to_string());
+                }
+                let c = (**et).clone().c();
+                let tmp = self.fresh("pop");
+                self.pre.push(format!(
+                    "{c} {tmp} = (*(({c}*)krt_arr_pop(&{lv}, (int64_t)sizeof({c}))));"
+                ));
+                return Ok(tmp);
+            }
+        }
         if let Some(base) = match &rt {
             Ty::Struct(t) => Some(t.as_str()),
             Ty::Ref(inner) => match &**inner {
@@ -3761,11 +3833,7 @@ impl Cg {
             _ => None,
         };
         let pty = mkey.as_ref().and_then(|k| self.ptys.get(k)).cloned();
-        let mut vals = Vec::new();
-        for (i, a) in args.iter().enumerate() {
-            let w = pty.as_ref().and_then(|v| v.get(i));
-            vals.push(self.arg_for(w, a)?);
-        }
+        let vals = self.args_ordered(args, pty.as_ref())?;
         if let Ty::Struct(t) = &rt {
             let key = format!("{}::{}", t, name);
             if !self.methods.contains_key(&key) {
@@ -3914,6 +3982,25 @@ impl Cg {
                             ));
                         }
                     }
+                    // `12 § 8.111`: a slot's own side effects run *here* — between the text
+                    // before it and the text after it — and its value is read here too. Without
+                    // this the statements sat above every `fputs`, so an argument that mutated
+                    // something printed its digits before the literal that preceded it.
+                    let val = if self.pre.is_empty() {
+                        val
+                    } else {
+                        for p in self.pre.drain(..) {
+                            lines.push(p);
+                        }
+                        if matches!(ty, Ty::Unit) || val.starts_with('&') || val.starts_with("(*(") {
+                            val
+                        } else {
+                            let t = self.fresh("slot");
+                            let c = ty.c();
+                            lines.push(format!("{c} {t} = {val};"));
+                            t
+                        }
+                    };
                     lines.push(print_call_io(ty, &val, width, align, prec, to_buf, stream));
                 }
             }
@@ -4093,10 +4180,14 @@ impl Cg {
                         "split" => Ty::Arr(Box::new(Ty::Str)),
                         _ => return err(format!("cannot infer the type of `str::{name}`")),
                     },
-                    Ty::Arr(_) => match name.as_str() {
+                    // `pop` answers the element type, which is why it is the one array method
+                    // whose type cannot be written without the receiver's (`12 § 8.110`).
+                    Ty::Arr(e) => match name.as_str() {
                         "join" => Ty::Str,
                         "len" => Ty::I64,
                         "push" => Ty::Unit,
+                        "clear" => Ty::Unit,
+                        "pop" => (**e).clone(),
                         _ => return err(format!("cannot infer the type of `[..]::{name}`")),
                     },
                     Ty::I64 => match name.as_str() {
@@ -5390,6 +5481,25 @@ static void krt_arr_push(krt_arr* a, const void* src, int64_t esz) {
     memcpy((char*)(uintptr_t)a->p + a->n * (int64_t)esz, src, (size_t)esz);
     a->n += 1;
 }
+
+/* `v.pop()`: the last element, and the length drops by one (`12 § 8.110`). The element stays in
+   the buffer, so the pointer handed back is still readable — it is the *length* that moved. An
+   empty array is the read at `n - 1`, i.e. `a[i]` with `i < 0`, and it traps with the same
+   sentence the index check does, because the interpreter settled that this is not a question
+   with an answer. */
+static const void* krt_arr_pop(krt_arr* a, int64_t esz) {
+    if (a->n <= 0) {
+        fprintf(stderr, "error[E-0700]: index -1 is out of bounds for length 0\n");
+        fflush(stderr);
+        exit(70);
+    }
+    a->n -= 1;
+    return (const char*)(uintptr_t)a->p + a->n * esz;
+}
+
+/* `v.clear()`: the length word goes to zero and the capacity stays, so a `clear` then a `push`
+   does not reallocate — `12 § 8.110`. */
+static void krt_arr_clear(krt_arr* a) { a->n = 0; }
 
 /* A proof the C compiler cannot see is a proof that buys nothing. `krt_assume` hands one fact
    the analysis established to gcc/clang so that the optimiser inherits it instead of

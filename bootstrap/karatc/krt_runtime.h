@@ -1079,6 +1079,25 @@ static void krt_arr_push(krt_arr* a, const void* src, int64_t esz) {
     a->n += 1;
 }
 
+/* `v.pop()`: the last element, and the length drops by one (`12 § 8.110`). The element stays in
+   the buffer, so the pointer handed back is still readable — it is the *length* that moved. An
+   empty array is the read at `n - 1`, i.e. `a[i]` with `i < 0`, and it traps with the same
+   sentence the index check does, because the interpreter settled that this is not a question
+   with an answer. */
+static const void* krt_arr_pop(krt_arr* a, int64_t esz) {
+    if (a->n <= 0) {
+        fprintf(stderr, "error[E-0700]: index -1 is out of bounds for length 0\n");
+        fflush(stderr);
+        exit(70);
+    }
+    a->n -= 1;
+    return (const char*)(uintptr_t)a->p + a->n * esz;
+}
+
+/* `v.clear()`: the length word goes to zero and the capacity stays, so a `clear` then a `push`
+   does not reallocate — `12 § 8.110`. */
+static void krt_arr_clear(krt_arr* a) { a->n = 0; }
+
 /* A proof the C compiler cannot see is a proof that buys nothing. `krt_assume` hands one fact
    the analysis established to gcc/clang so that the optimiser inherits it instead of
    re-deriving it (`12 § 8.7`). It is an expression, so it can sit in a comma operator. */

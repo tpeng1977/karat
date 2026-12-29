@@ -1796,7 +1796,17 @@ impl Interp {
                     a.borrow_mut().push(args.into_iter().next().unwrap_or(Value::Unit));
                     Ok(Value::Unit)
                 }
-                "pop" => Ok(a.borrow_mut().pop().unwrap_or(Value::Unit)),
+                // `pop` on an empty array is a read at `n - 1`, so it is the same obligation an
+                // index is and answers the same sentence (`12 § 8.110`): the element a program
+                // asked for does not exist, and the two engines must say so alike rather than one
+                // inventing `()`. `pop` is not a way to ask a question, it is a read.
+                "pop" => {
+                    let len = a.borrow().len() as i64;
+                    if len == 0 {
+                        return coded("E-0700", "index -1 is out of bounds for length 0");
+                    }
+                    Ok(a.borrow_mut().pop().unwrap())
+                }
                 "clear" => {
                     a.borrow_mut().clear();
                     Ok(Value::Unit)

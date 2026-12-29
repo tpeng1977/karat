@@ -131,6 +131,12 @@ $built = @(
     # source prints the same 43 bytes on stdout and the same 28 on stderr through the evaluator, this
     # binary and `karatn --bare` (`12 § 8.93`).
     @{ name = 'no-os-print'; args = @() }
+    # v1.30 adds the ninth: `vec` grows, shrinks and empties one vector, and the row is what makes
+    # `pop` and `clear` a measurement in the `c` backend rather than a claim — every line, including
+    # the ones that read a length and pop in the same `println!`, has to be the evaluator's byte for
+    # byte (`12 § 8.110`, `12 § 8.111`). It is in the refused table as well, because `karatc` does
+    # not lower the two methods.
+    @{ name = 'vec'; args = @() }
 )
 
 
@@ -205,6 +211,11 @@ $refused = @(
     # 'no-os-gate' showed — and its last names `lgdt` after eighty-five other lines, exit 65,
     # 8,080 B of half-built C on stdout (12 § 8.109).
     @{ name = 'no-os-gdt' }
+    # v1.30 adds the crate about a vector that shrinks: `pop` and `clear` are methods this compiler
+    # does not lower, so its refusal is a *method* one and not a name it does not declare —
+    # ``karatc: examples/vec/src/main.krt: line 34: a method karatc does not lower (at `}')``,
+    # twelve errors, exit 65, 3,496 B of half-built C on stdout (12 § 8.110).
+    @{ name = 'vec' }
 )
 
 

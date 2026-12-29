@@ -764,6 +764,45 @@ if (-not (Test-Path $indexC)) {
     }
 }
 
+# ---------------------------------------------------------------- E. one vector, two answers
+# `12 § 8.110` (the shrink methods) and `12 § 8.111` (argument order). Both were found by the
+# same crate, and both belong to the class of defect that prints a plausible number instead of
+# crashing: one engine is simply one step ahead of the other, and every number is a number some
+# program could have produced. `agree` is the only assertion that catches that.
+New-Case 'vec-order-slot' @'
+    let mut v = [1, 2, 3];
+    println!("{} {}", v.len(), v.pop());
+    println!("{} {}", v.len(), v.pop());
+    println!("{}", v.len());
+'@ 'agree'
+New-Case 'vec-order-args' @'
+    let mut v = [1, 2, 3];
+    println!("{}", mix(v.len(), v.pop()));
+    println!("{}", v.len());
+}
+
+fn mix(a: i64, b: i64) -> i64 { a * 100 + b }
+'@ 'agree'
+New-Case 'vec-order-binop' @'
+    let mut v = [1, 2, 3];
+    println!("{}", v.len() * 10 + v.pop());
+    println!("{}", v.len() * 10 + v.pop());
+'@ 'agree'
+New-Case 'vec-clear' @'
+    let mut v = [4, 5, 6];
+    v.clear();
+    println!("{}", v.len());
+    v.push(7);
+    println!("{} {}", v.len(), v[0]);
+'@ 'agree'
+# The trap is an *index* obligation, so it is checked by the same helper that checks `a[i]`:
+# E-0700 in both engines, the same status, and a `krt_arr_pop` in the code the program became.
+New-Index-Case 'pop-empty' @'
+    let mut e = zeros(0);
+    println!("{}", e.len());
+    println!("{}", e.pop());
+'@ 'krt_arr_pop\(' '' 'trap'
+
 # ---------------------------------------------------------------- report
 Write-Host ""
 Write-Host ("proof audit: {0} crate(s) exercised, {1} comparison(s), {2} failure(s)" -f $accepted, $script:cases, $script:failures.Count)
