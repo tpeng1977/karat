@@ -1811,6 +1811,34 @@ impl Interp {
                     a.borrow_mut().clear();
                     Ok(Value::Unit)
                 }
+                // `insert` and `remove` edit the middle (`12 § 8.112`). Both bounds are one index
+                // obligation with an upper end that differs by one — an insert at `n` is an append
+                // — and both answer E-0700 with the numbers that actually apply, because a middle
+                // edit is `a[i]`-shaped work and not a query.
+                "insert" => {
+                    let len = a.borrow().len() as i64;
+                    let i = args.first().cloned().unwrap_or(Value::Int(len)).as_int()?;
+                    if i < 0 || i > len {
+                        return coded(
+                            "E-0700",
+                            &format!("index {i} is out of bounds for length {len}"),
+                        );
+                    }
+                    let v = args.get(1).cloned().unwrap_or(Value::Unit);
+                    a.borrow_mut().insert(i as usize, v);
+                    Ok(Value::Unit)
+                }
+                "remove" => {
+                    let len = a.borrow().len() as i64;
+                    let i = args.first().cloned().unwrap_or(Value::Int(0)).as_int()?;
+                    if i < 0 || i >= len {
+                        return coded(
+                            "E-0700",
+                            &format!("index {i} is out of bounds for length {len}"),
+                        );
+                    }
+                    Ok(a.borrow_mut().remove(i as usize))
+                }
                 "get" => {
                     let i = args.first().cloned().unwrap_or(Value::Int(0)).as_int()?;
                     self.get_indexed(&Value::Arr(a), i)

@@ -802,6 +802,55 @@ New-Index-Case 'pop-empty' @'
     println!("{}", e.len());
     println!("{}", e.pop());
 '@ 'krt_arr_pop\(' '' 'trap'
+# `insert` and `remove` are the same obligation with a different pair of bounds (`12 § 8.112`):
+# an insert is legal at `n` and a remove is not, so the two traps are one index either side of
+# the end. The agreeing cases hold the two engines to the same lines, and the index cases hold
+# them to the same sentence, status and runtime call.
+New-Case 'vec-middle' @'
+    let mut v = [1, 2, 3];
+    v.insert(1, 9);
+    println!("{} {} {} {}", v.len(), v[0], v[1], v[2]);
+    v.insert(v.len(), 4);
+    println!("{} {}", v.len(), v[4]);
+    let g = v.remove(0);
+    println!("{} {} {}", g, v.len(), v[0]);
+    let mut w = ["a", "b"];
+    w.insert(1, "c");
+    println!("{}", w.join(","));
+    println!("{}", w.remove(2));
+'@ 'agree'
+New-Case 'vec-middle-struct' @'
+    let mut it = [Item { key: 7 }, Item { key: 9 }];
+    it.insert(0, Item { key: 3 });
+    let last = it.remove(2);
+    println!("{} {} {} {}", it.len(), it[0].key, it[1].key, last.key);
+}
+
+struct Item {
+    key: i64,
+}
+'@ 'agree'
+New-Index-Case 'insert-past-end' @'
+    let mut v = [1, 2, 3];
+    v.insert(99, 5);
+    println!("{}", v.len());
+'@ 'krt_arr_insert\(' '' 'trap'
+New-Index-Case 'remove-past-end' @'
+    let mut v = [1, 2, 3];
+    let x = v.remove(3);
+    println!("{}", x);
+'@ 'krt_arr_remove\(' '' 'trap'
+# An argument that reads the length beside one that changes it is the same statement the order
+# fix was written for (`12 § 8.111`), one level in: the index of an `insert` and the value that
+# pops are both arguments of one call.
+New-Case 'vec-middle-order' @'
+    let mut v = [1, 2, 3];
+    v.insert(v.len() - 1, v.pop());
+    println!("{} {} {} {}", v.len(), v[0], v[1], v[2]);
+    let mut w = [10, 20, 30];
+    let k = w.remove(w.len() - 1);
+    println!("{} {} {}", k, w.len(), w[1]);
+'@ 'agree'
 
 # ---------------------------------------------------------------- report
 Write-Host ""

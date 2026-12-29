@@ -499,7 +499,7 @@ pub struct Cg {
     /// What a `push` said the element type of a binding is, keyed like `arrlen` by the *declared
     /// C name*. `let mut v = [];` has no element to inspect, so the first `push` into `v` is where
     /// the program says what `v` holds — and the element type decides the stride of every later
-    /// `v[i]` (`12 § 8.17`).
+    /// `v[i]` (`12 § 8.21`).
     elems: HashMap<String, Ty>,
     /// The declared parameter types of every function the crate defines, keyed `name` for a free
     /// function and `T::name` for one in an `impl`. A parameter typed `&T` is an address in C, and
@@ -3790,6 +3790,46 @@ impl Cg {
         // proof is the only safe move: nothing here proves the new length, so the next index is
         // kept as a check, exactly as it is after a `push`.
         if let Ty::Arr(et) = &rt {
+            // `insert` and `remove` move the length too, in both directions, and the middle of
+            // the buffer with it (`12 § 8.112`). Same interception, same revocation, same
+            // sentence on a bad index — the only new thing is that the element that moves is a
+            // copy, so `remove` answers through a slot the emitter declares and `insert` reads
+            // the value into one before the shift starts.
+            if args.len() == 2 && name == "insert" {
+                let lv = self.lvalue(recv)?;
+                let vals = self.args_ordered(args, None)?;
+                if let Expr::Path(p) = recv {
+                    if p.len() == 1 {
+                        self.arrlen.remove(&lv);
+                        self.env.insert(p[0].clone(), Rg::TOP);
+                    }
+                }
+                let c = (**et).clone().c();
+                let tmp = self.fresh("insv");
+                self.pre.push(format!("{c} {tmp} = {};", vals[1]));
+                self.pre.push(format!(
+                    "krt_arr_insert(&{lv}, (int64_t)({}), &{tmp}, (int64_t)sizeof({c}));",
+                    vals[0]
+                ));
+                return Ok("((void)0)".to_string());
+            }
+            if args.len() == 1 && name == "remove" {
+                let lv = self.lvalue(recv)?;
+                let i = self.ex(&args[0])?;
+                if let Expr::Path(p) = recv {
+                    if p.len() == 1 {
+                        self.arrlen.remove(&lv);
+                        self.env.insert(p[0].clone(), Rg::TOP);
+                    }
+                }
+                let c = (**et).clone().c();
+                let tmp = self.fresh("rmv");
+                self.pre.push(format!("{c} {tmp};"));
+                self.pre.push(format!(
+                    "krt_arr_remove(&{lv}, (int64_t)({i}), &{tmp}, (int64_t)sizeof({c}));"
+                ));
+                return Ok(tmp);
+            }
             if args.is_empty() && (name == "pop" || name == "clear") {
                 let lv = self.lvalue(recv)?;
                 if let Expr::Path(p) = recv {
@@ -4188,6 +4228,8 @@ impl Cg {
                         "push" => Ty::Unit,
                         "clear" => Ty::Unit,
                         "pop" => (**e).clone(),
+                        "insert" => Ty::Unit,
+                        "remove" => (**e).clone(),
                         _ => return err(format!("cannot infer the type of `[..]::{name}`")),
                     },
                     Ty::I64 => match name.as_str() {
@@ -5465,21 +5507,62 @@ static krt_arr krt_arr_lit(const void* src, int64_t n, int64_t esz) {
     return a;
 }
 
+/* One element more, which needs room: the buffer doubles, and the length and capacity words are
+   the only state that moves. Two callers need this (`push` at the end, `insert` in the middle),
+   and both must see the same growth rule or a vector would have two capacities depending on how
+   it was filled (`12 § 8.21`, `12 § 8.112`). */
+static void krt_arr_grow(krt_arr* a, int64_t esz) {
+    int64_t cap = a->c > 0 ? a->c * 2 : 4;
+    void* p = malloc((size_t)cap * (size_t)esz);
+    if (!p) krt_fatal("out of memory in `push`");
+    if (a->n > 0) memcpy(p, a->p, (size_t)a->n * (size_t)esz);
+    free((void*)(uintptr_t)a->p);
+    a->p = p;
+    a->c = cap;
+}
+
 /* `v.push(x)`: one element at the end, doubling the buffer when it is full. The doubling is why
    the capacity is in the struct rather than inferred: `n` pushes cost `n` copies, not `n²`, and a
-   physics demo pushes tens of thousands of vectors into a trajectory (`12 § 8.17`). */
+   physics demo pushes tens of thousands of vectors into a trajectory (`12 § 8.21`). */
 static void krt_arr_push(krt_arr* a, const void* src, int64_t esz) {
-    if (a->n >= a->c) {
-        int64_t cap = a->c > 0 ? a->c * 2 : 4;
-        void* p = malloc((size_t)cap * (size_t)esz);
-        if (!p) krt_fatal("out of memory in `push`");
-        if (a->n > 0) memcpy(p, a->p, (size_t)a->n * (size_t)esz);
-        free((void*)(uintptr_t)a->p);
-        a->p = p;
-        a->c = cap;
-    }
+    if (a->n >= a->c) krt_arr_grow(a, esz);
     memcpy((char*)(uintptr_t)a->p + a->n * (int64_t)esz, src, (size_t)esz);
     a->n += 1;
+}
+
+/* `v.insert(i, x)`: one element in the middle, and everything from `i` moves up by one slot
+   (`12 § 8.112`). The bound is `0 <= i <= n` — `i == n` is an append and takes the same path —
+   and anything else is the index obligation `12 § 8.7`, so it answers that obligation's sentence
+   with its own two numbers rather than a new code. */
+static void krt_arr_insert(krt_arr* a, int64_t i, const void* src, int64_t esz) {
+    if (i < 0 || i > a->n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)a->n);
+        fflush(stderr);
+        exit(70);
+    }
+    if (a->n >= a->c) krt_arr_grow(a, esz);
+    char* p = (char*)(uintptr_t)a->p;
+    memmove(p + (i + 1) * esz, p + i * esz, (size_t)(a->n - i) * (size_t)esz);
+    memcpy(p + i * esz, src, (size_t)esz);
+    a->n += 1;
+}
+
+/* `v.remove(i)`: the element at `i` comes out and the tail moves down one slot. The element is
+   copied into the caller's slot *before* the shift, because after it the slot holds its
+   neighbour — which is the whole reason this takes an `out` pointer rather than answering one
+   like `pop` does: any width comes out intact, a struct included (`12 § 8.112`). */
+static void krt_arr_remove(krt_arr* a, int64_t i, void* out, int64_t esz) {
+    if (i < 0 || i >= a->n) {
+        fprintf(stderr, "error[E-0700]: index %lld is out of bounds for length %lld\n",
+                (long long)i, (long long)a->n);
+        fflush(stderr);
+        exit(70);
+    }
+    char* p = (char*)(uintptr_t)a->p;
+    memcpy(out, p + i * esz, (size_t)esz);
+    memmove(p + i * esz, p + (i + 1) * esz, (size_t)(a->n - i - 1) * (size_t)esz);
+    a->n -= 1;
 }
 
 /* `v.pop()`: the last element, and the length drops by one (`12 § 8.110`). The element stays in
@@ -5914,7 +5997,7 @@ static char* krt_substr(krt_str s, int64_t from, int64_t to) {
    the two cases nothing else would agree on: a string that ends with the separator has an empty
    last part, and an empty separator yields an empty part, one part per byte, and an empty part —
    `len + 2` of them. Two engines that disagree about how many words a header has disagree about
-   the header (`12 § 8.17`). */
+   the header (`12 § 8.22`). */
 static krt_arr krt_str_split(krt_str s, krt_str sep) {
     int64_t sl = s ? (int64_t)strlen(s) : 0;
     int64_t pl = sep ? (int64_t)strlen(sep) : 0;
