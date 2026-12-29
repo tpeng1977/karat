@@ -884,6 +884,23 @@ New-Case 'format-text-before-slot' @'
     println!("{} then {}", t, t);
 '@ 'agree'
 
+# The three questions a text program asks, in the shapes an answer can take: a suffix that matches
+# and one that does not, an empty suffix (a suffix of length zero is a suffix), a needle at 2, a
+# needle that is not there (-1), an empty needle (0), every occurrence replaced and none, and
+# `str::replace`'s empty needle — `-a-b-c-` — because that is what a reader of Rust expects and the
+# rule both engines now spell (`12 § 8.115`).
+New-Case 'str-find-replace' @'
+    let s = "a-b-c";
+    println!("{} {}", s.ends_with("c"), s.ends_with(""));
+    println!("{} {} {}", s.find("b"), s.find("z"), s.find(""));
+    println!("{}", s.replace("-", "+"));
+    println!("{}", s.replace("-", ""));
+    println!("{}", "abc".replace("", "-"));
+    println!("{} {}", s.find("a-b"), s.replace("a-b", "x"));
+    let path = "/tmp/log.txt";
+    println!("{} {}", path.ends_with(".txt"), path.replace("/tmp/", ""));
+'@ 'agree'
+
 # ---------------------------------------------------------------- report
 Write-Host ""
 Write-Host ("proof audit: {0} crate(s) exercised, {1} comparison(s), {2} failure(s)" -f $accepted, $script:cases, $script:failures.Count)

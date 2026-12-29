@@ -1531,6 +1531,9 @@ static int64_t krt_exit(int64_t code) {
     return 0; /* not reached: xit does not return, and C wants a value */
 }
 
+
+
+
 /* `substr(s, from, to)`: byte offsets, clamped, so a lexer can name a token it found. Splitting
    a UTF-8 sequence yields the bytes as they are; the language has no `char` for it to break. */
 static char* krt_substr(krt_str s, int64_t from, int64_t to) {
@@ -1802,6 +1805,7 @@ static void krt_buf_add(krt_buf* b, const char* s, size_t len) {
     b->p[b->n] = 0;
 }
 
+
 /* A literal's length, counted once by the compiler. The printers below used to pass a number beside
    a literal — `krt_buf_add(&b, "Rect { x: ", 10)` — and `11` for a ten-byte string reads one byte
    past it, which printed `Rect { x:           ]` before v1.32's gate saw it (`12 § 8.113`). A
@@ -1844,6 +1848,41 @@ static krt_str krt_buf_take(krt_buf* b) { return b->p; }
 /* The whole-value renderings `{}` prints, one per element kind: `[1, 2, 3]`, `[a, b]`,
    `[3 bytes]` — the text `karat run` prints for a buffer, never the address of one. A struct's
    rendering is one function per type, written where the type is declared (`12 § 8.50`). */
+/* `find` answers a byte offset, or -1 for a needle that is not there: the total answer a program
+   can test without a `None` variant, the same shape `byte_at` answers for an index out of range.
+   `replace` follows `str::replace`, its empty needle included — `to` before the first byte,
+   between every pair, after the last — because the two engines have to print the same text and
+   Rust's reading is the one this language's `str` already speaks (`12 § 8.115`). */
+static int64_t krt_str_find(krt_str s, krt_str n) {
+    const char* hit = strstr(s, n);
+    return hit ? (int64_t)(hit - s) : -1;
+}
+
+static krt_str krt_str_replace(krt_str s, krt_str from, krt_str to) {
+    krt_buf b;
+    size_t n = strlen(s), f = strlen(from), t = strlen(to), i = 0;
+    krt_buf_init(&b);
+    if (f == 0) {
+        krt_buf_add(&b, to, t);
+        for (i = 0; i < n; i += 1) {
+            krt_buf_add(&b, s + i, 1);
+            krt_buf_add(&b, to, t);
+        }
+        return krt_buf_take(&b);
+    }
+    while (i <= n) {
+        const char* hit = strstr(s + i, from);
+        if (!hit) {
+            krt_buf_add(&b, s + i, n - i);
+            break;
+        }
+        krt_buf_add(&b, s + i, (size_t)(hit - s) - i);
+        krt_buf_add(&b, to, t);
+        i = (size_t)(hit - s) + f;
+    }
+    return krt_buf_take(&b);
+}
+
 static krt_str krt_show_i64_arr(krt_arr a) {
     krt_buf b; krt_buf_init(&b);
     krt_buf_add(&b, "[", 1);

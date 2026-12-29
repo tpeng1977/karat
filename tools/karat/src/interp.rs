@@ -1870,7 +1870,29 @@ impl Interp {
                     let needle = args.first().map(|v| v.render()).unwrap_or_default();
                     Ok(Value::Bool(s.contains(&needle)))
                 }
-                "starts_with" => Ok(Value::Bool(s.starts_with(&args.first().map(|v| v.render()).unwrap_or_default()))),
+"starts_with" => Ok(Value::Bool(s.starts_with(&args.first().map(|v| v.render()).unwrap_or_default()))),
+                // The three questions a text program asks and `str` did not answer (`12 § 8.115`).
+                // `ends_with` was *typed* in the `c` backend's table since that table was written
+                // and implemented in neither engine, so the table was a claim and not a fact.
+                "ends_with" => Ok(Value::Bool(s.ends_with(&args.first().map(|v| v.render()).unwrap_or_default()))),
+                // `find` answers a byte offset or -1, the same total answer `byte_at` gives for
+                // out of range: `len` is bytes (`12 § 2`), so the offset indexes the byte the
+                // `c` runtime's `strstr` found.
+                "find" => {
+                    let needle = args.first().map(|v| v.render()).unwrap_or_default();
+                    Ok(Value::Int(match s.find(&needle) {
+                        Some(i) => i as i64,
+                        None => -1,
+                    }))
+                }
+                // `str::replace`'s rule, including its empty needle: `to` before the first byte,
+                // between every pair and after the last — Rust's own behaviour, so the two
+                // engines' answers are the same text rather than two reasonable readings.
+                "replace" => {
+                    let from = args.first().map(|v| v.render()).unwrap_or_default();
+                    let to = args.get(1).map(|v| v.render()).unwrap_or_default();
+                    Ok(Value::Str(Rc::new(s.replace(&from, &to))))
+                }
                 "split" => {
                     let sep = args.first().map(|v| v.render()).unwrap_or_default();
                     let parts: Vec<Value> = s.split(&sep).map(|p| Value::Str(Rc::new(p.to_string()))).collect();

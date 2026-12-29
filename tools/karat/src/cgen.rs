@@ -3933,7 +3933,20 @@ impl Cg {
             (Ty::Str, "trim") => format!("krt_trim({})", r),
             (Ty::Str, "repeat") => format!("krt_str_repeat({}, {})", r, a0),
             (Ty::Str, "contains") => format!("(strstr({}, {}) != NULL)", r, a0),
-            (Ty::Str, "starts_with") => format!("(strncmp({}, {}, strlen({})) == 0)", r, a0, a0),
+(Ty::Str, "starts_with") => format!("(strncmp({}, {}, strlen({})) == 0)", r, a0, a0),
+            // Inlined rather than a helper: `ends_with` is one comparison and the empty needle
+            // falls out of it (a suffix of length zero is a suffix, which is Rust's answer).
+            (Ty::Str, "ends_with") => format!(
+                "(strlen({0}) >= strlen({1}) && strcmp({0} + strlen({0}) - strlen({1}), {1}) == 0)",
+                r, a0
+            ),
+            (Ty::Str, "find") => format!("krt_str_find({}, {})", r, a0),
+            (Ty::Str, "replace") => format!(
+                "krt_str_replace({}, {}, {})",
+                r,
+                a0,
+                vals.get(1).cloned().unwrap_or_default()
+            ),
             (Ty::Str, "parse") => format!("krt_parse_i64({})", r),
             (Ty::Str, "split") => format!("krt_str_split({}, {})", r, a0),
             (Ty::I64, "to_string") => format!("krt_i64_str({})", r),
@@ -4226,7 +4239,13 @@ impl Cg {
                     Ty::Str => match name.as_str() {
                         "len" => Ty::I64,
                         "to_string" | "to_upper" | "to_lower" | "trim" | "repeat" => Ty::Str,
+// `ends_with` was named here since this table existed and lowered by
+                        // neither engine until v1.33: a table that answers for a method the
+                        // backend then refuses is the same species of defect as `§ 8.113`'s
+                        // typedef (`12 § 8.115`).
                         "contains" | "starts_with" | "ends_with" => Ty::Bool,
+                        "find" => Ty::I64,
+                        "replace" => Ty::Str,
                         "parse" => Ty::I64,
                         "split" => Ty::Arr(Box::new(Ty::Str)),
                         _ => return err(format!("cannot infer the type of `str::{name}`")),
@@ -6007,6 +6026,9 @@ static int64_t krt_exit(int64_t code) {
     return 0; /* not reached: xit does not return, and C wants a value */
 }
 
+
+
+
 /* `substr(s, from, to)`: byte offsets, clamped, so a lexer can name a token it found. Splitting
    a UTF-8 sequence yields the bytes as they are; the language has no `char` for it to break. */
 static char* krt_substr(krt_str s, int64_t from, int64_t to) {
@@ -6278,6 +6300,7 @@ static void krt_buf_add(krt_buf* b, const char* s, size_t len) {
     b->p[b->n] = 0;
 }
 
+
 /* A literal's length, counted once by the compiler. The printers below used to pass a number beside
    a literal — `krt_buf_add(&b, "Rect { x: ", 10)` — and `11` for a ten-byte string reads one byte
    past it, which printed `Rect { x:           ]` before v1.32's gate saw it (`12 § 8.113`). A
@@ -6320,6 +6343,41 @@ static krt_str krt_buf_take(krt_buf* b) { return b->p; }
 /* The whole-value renderings `{}` prints, one per element kind: `[1, 2, 3]`, `[a, b]`,
    `[3 bytes]` — the text `karat run` prints for a buffer, never the address of one. A struct's
    rendering is one function per type, written where the type is declared (`12 § 8.50`). */
+/* `find` answers a byte offset, or -1 for a needle that is not there: the total answer a program
+   can test without a `None` variant, the same shape `byte_at` answers for an index out of range.
+   `replace` follows `str::replace`, its empty needle included — `to` before the first byte,
+   between every pair, after the last — because the two engines have to print the same text and
+   Rust's reading is the one this language's `str` already speaks (`12 § 8.115`). */
+static int64_t krt_str_find(krt_str s, krt_str n) {
+    const char* hit = strstr(s, n);
+    return hit ? (int64_t)(hit - s) : -1;
+}
+
+static krt_str krt_str_replace(krt_str s, krt_str from, krt_str to) {
+    krt_buf b;
+    size_t n = strlen(s), f = strlen(from), t = strlen(to), i = 0;
+    krt_buf_init(&b);
+    if (f == 0) {
+        krt_buf_add(&b, to, t);
+        for (i = 0; i < n; i += 1) {
+            krt_buf_add(&b, s + i, 1);
+            krt_buf_add(&b, to, t);
+        }
+        return krt_buf_take(&b);
+    }
+    while (i <= n) {
+        const char* hit = strstr(s + i, from);
+        if (!hit) {
+            krt_buf_add(&b, s + i, n - i);
+            break;
+        }
+        krt_buf_add(&b, s + i, (size_t)(hit - s) - i);
+        krt_buf_add(&b, to, t);
+        i = (size_t)(hit - s) + f;
+    }
+    return krt_buf_take(&b);
+}
+
 static krt_str krt_show_i64_arr(krt_arr a) {
     krt_buf b; krt_buf_init(&b);
     krt_buf_add(&b, "[", 1);
