@@ -1,0 +1,104 @@
+//! no-os-iret: `iretq` on a five-word frame this crate writes (`12 § 8.108`).
+//!
+//! `iretq` is the only machine instruction in the language that reads a frame from the stack and
+//! *changes the stack pointer with it*: it pops RIP, CS, RFLAGS, RSP and SS, in that order, five
+//! words, and continues at the RIP and on the RSP those words name (`12 § 8.95`, `12 § 8.108`).
+//! At ring 3 with a frame that names ring 3 again, no privilege changes — the instruction is just
+//! a jump to a chosen address on a chosen stack, and it is how a saved context is put back. Every
+//! `hlt` and `lidt` this repository has measured since v1.25 ended at a status because the
+//! instruction was the last thing the process did; this one hands control to a *second*
+//! function, and the second function runs to its own epilogue and returns again.
+//!
+//! Reaching it needs one thing `hlt` did not: an `rsp` the crate chooses. `__ctx_switch`
+//! (`12 § 8.88`) is that door twice over — it saves the callee-saved words on the real stack,
+//! then loads the stack pointer out of a handle's word 0 and pops `r15 r14 r13 r12 rbp rbx`
+//! and a return address from it. So:
+//!
+//!   * `hop` is entered through the handle, on a stack inside `stk`, so its `rsp` is a distance
+//!     below `h0` that this crate can compute and write to;
+//!   * `hop`'s prologue is `push rbp; mov rbp, rsp; and rsp, -16; sub rsp, 1024` — the return
+//!     address leaves `rsp` at `h0 + 56`, the push puts it at `h0 + 48`, and a 1024-byte frame
+//!     puts it at `h0 - 976`. The five words are written there;
+//!   * `hop` prints, calls `iretq`, and `iretq` pops that frame: control arrives in `landed` with
+//!     `RSP = sa + 12288` — the crate's number, not Windows' — and `landed` returns to `fin`,
+//!     which prints and calls `hlt` (0xC0000096, the one clean ending a ring-3 image has).
+//!
+//! The arithmetic depends on two facts, both observable from inside the crate. `__bptr` answers
+//! a block's first payload byte, and a payload starts 8 bytes past a 64-byte-aligned header, so
+//! `sa` is 8 modulo 16. And the handle's word 0 is not the block header but the first word the
+//! switch pops. Taking `h0 = sa + 8184` rather than `sa + 8192` puts `h0` on a 16-byte boundary,
+//! so `and rsp, -16` moves nothing and the frame lands exactly at `h0 - 976`; the same crate
+//! with `sa + 8192` reads the frame one word low and `iretq` faults loading a selector of zero
+//! (§8.108 measured both). `h0 sixteen 0` and the two word indices below are that arithmetic
+//! checked before the switch, not after it.
+//!
+//! A frame is five words and a switch is seven; `landed` needs a stack of its own too, because
+//! its prologue is `push rbp; and rsp, -16; sub rsp, 1024` — `sa + 12288` is 3 kB inside the
+//! block's top, which leaves 3,584 bytes above the frame for that prologue and 2,048 below it
+//! for the block's bottom. `fin`'s address is written where `landed`'s `leave; ret` will pop it.
+
+/// The ring-3 code selector, `0x33`: index 6 of the GDT, ring 3, 64-bit. What `cs` reads under
+/// this process, and what a frame must name to stay at ring 3.
+const CS: i64 = 51;
+
+/// The ring-3 data selector, `0x2B`: index 5 of the GDT, ring 3. What `ss` reads here.
+const SS: i64 = 43;
+
+/// `RFLAGS` as a frame may carry it: bit 1 is always one, and every other bit zero — interrupts
+/// disabled (`IF`), no direction flag (`DF`), no trap flag. Bit 1 zero is #GP on the `iretq`
+/// itself, which is why this constant is two and not zero.
+const FLAGS: i64 = 2;
+
+/// The function `iretq` lands in: it prints one line and returns, so the frame's `RSP` is a
+/// stack this crate built and the epilogue that follows it is a compiler's, not a hand-written
+/// `ret`.
+fn landed() -> i64 {
+    println!("landed");
+    0
+}
+
+/// The end: one line, then `hlt`, which at ring 3 is 0xC0000096 and the process stops. Nothing
+/// below this line runs, and no line after `switch returned` may print in an image.
+fn fin() -> i64 {
+    println!("fin");
+    hlt();
+    0
+}
+
+/// The frame's owner: it is entered by the switch, so its stack is `stk`, and the words it pops
+/// were written by `main`. The print is here to separate the two stacks in the transcript — it
+/// runs on the crate's stack, before the instruction, and leaves `rsp` where the prologue put it.
+fn hop() {
+    println!("hop");
+    iretq();
+    println!("hop returned");
+}
+
+fn main() {
+    let stk = zeros(2048);
+    let sa = __bptr(stk);
+    let h = zeros(3);
+    let from = zeros(3);
+    let h0 = sa + 8184;
+    h[0] = h0;
+    let ret = (h0 + 48 - sa) / 8;
+    stk[ret] = __caddr(hop);
+    let f = (h0 - 976 - sa) / 8;
+    stk[f] = __caddr(landed);
+    stk[f + 1] = CS;
+    stk[f + 2] = FLAGS;
+    stk[f + 3] = sa + 12288;
+    stk[f + 4] = SS;
+    stk[1536] = __caddr(fin);
+    println!("h0 sixteen {}", h0 % 16);
+    println!("ret word {}", ret);
+    println!("frame word {}", f);
+    println!("rip ok {}", stk[f] == __caddr(landed));
+    println!("cs {}", stk[f + 1]);
+    println!("ss {}", stk[f + 4]);
+    println!("flags {}", stk[f + 2]);
+    println!("rsp ok {}", stk[f + 3] == sa + 12288);
+    println!("switch now");
+    __ctx_switch(from, h);
+    println!("switch returned");
+}

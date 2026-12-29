@@ -1,0 +1,12 @@
+h0 sixteen 0
+ret word 1029
+frame word 901
+rip ok true
+cs 51
+ss 43
+flags 2
+rsp ok true
+switch now
+hop
+landed
+fin

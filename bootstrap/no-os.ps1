@@ -56,6 +56,11 @@
 #      address taken with '__caddr', every field read back and compared — and 'lidt' ending the
 #      process with 0xC0000096 anyway, because what it checks first is the caller and not the
 #      descriptor: the table is a process's to build and a kernel's to install ('12 § 8.107')
+#  14. an 'iretq' that lands — five words a crate writes (RIP, CS, RFLAGS, RSP, SS), a switch that
+#      puts 'rsp' inside the crate's own block, and a transcript of four functions: 'hop', 'landed',
+#      'fin', then status 0xC0000096; the one-instruction probe is 7,168 B and ends at 0xC0000005,
+#      and the engines that have an operating system refuse the name ('12 § 8.108')
+#
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
 # 'NtTerminateProcess(0, status)' because a bare image is the whole process and the compiler has no
@@ -1912,9 +1917,130 @@ Remove-Item $gtHosted -ErrorAction SilentlyContinue
 $gtH = Run-Say $Karatn @($gtSrc, $gtHosted)
 Check ($gtH.code -eq 65 -and $gtH.text -match 'writes to an address') ("'karatn' without '--bare' refuses the store by name, exit 65: {0}" -f ($gtH.text -split "`n")[0].Trim())
 Check (-not (Test-Path $gtHosted)) "and it wrote no image at all"
+# ---- 18. an 'iretq' that lands: five words a crate writes, popped by the machine ----------------
+#
+# Section 17 built a gate a ring-3 process may own and measured the instruction it still may not
+# execute. 'iretq' is the other half of that boundary: it is what a kernel executes after taking an
+# interrupt, and — with a frame that names ring 3 again — what puts a saved context back. It reads
+# five words from the stack and *moves the stack pointer with them*: RIP, CS, RFLAGS, RSP and SS, in
+# that order ('12 § 8.95', '12 § 8.108'). Nothing before v1.28 had a stack to hand it, because every
+# image that ended at an instruction ended when the instruction was the last thing the process did.
+#
+# This crate hands it one. '__ctx_switch' ('12 § 8.88') saves the callee-saved words on the real
+# stack, then loads the stack pointer out of a handle's word 0 and pops six words and a return
+# address from it, so 'hop' is entered on a stack inside the crate's own 'zeros(2048)'. The prologue
+# of 'hop' is 'push rbp; and rsp, -16; sub rsp, 1024', which leaves its 'rsp' a fixed distance below
+# the handle's word 0 — and that distance is what this crate computes and writes the frame to. Then
+# the machine pops it: 'hop' prints, 'iretq' lands in 'landed' with an RSP the crate chose, 'landed'
+# returns to 'fin', and 'fin' prints and calls 'hlt'. Five functions, one process, one instruction in
+# the middle of it.
+#
+# The arithmetic has one trap worth a row of its own: '__bptr' answers a payload that starts 8 bytes
+# past a 64-byte-aligned header, so 'sa + 8192' is 8 modulo 16, 'and rsp, -16' moves the frame one
+# word down, and 'iretq' faults loading a selector of zero. The crate takes 'sa + 8184' instead and
+# prints both word indices before the switch, so the numbers are checked before the instruction
+# rather than inferred from a status afterwards ('12 § 8.108').
+#
+# The one-instruction probe is here too, because it is the half of the claim the crate cannot make:
+# 'iretq' alone, with no frame of its own, is a bare image of 7,168 B that ends at 0xC0000005 — and
+# the engines that have an operating system refuse the name, each in its own words.
+$irCrate = Join-Path $repo 'examples\no-os-iret'
+$irSrc = Join-Path $irCrate 'src\main.krt'
+$irImage = Join-Path $gateTemp 'no-os-iret.exe'
+$irOffImage = Join-Path $gateTemp 'no-os-iret-native.exe'
+$irProbeSrc = Join-Path $gateTemp 'no-os-iret-one.krt'
+$irProbe = Join-Path $gateTemp 'no-os-iret-one.exe'
+$irHosted = Join-Path $gateTemp 'no-os-iret-hosted.exe'
+$irWant = Read-Raw (Join-Path $irCrate 'expected')
+$irBytes = 0
+Check ($irWant.Length -eq 112) ("examples/no-os-iret's 'expected' is 112 bytes — eleven lines, each ending in a newline (got {0})" -f $irWant.Length)
+
+Remove-Item $irImage -ErrorAction SilentlyContinue
+$irK = Run-Say $Karatn @('--bare', $irSrc, $irImage)
+Check ($irK.code -eq 0 -and (Test-Path $irImage)) ("'karatn --bare' builds examples/no-os-iret (exit {0})" -f $irK.code)
+if (Test-Path $irImage) {
+    $ib = [IO.File]::ReadAllBytes($irImage)
+    $irBytes = $ib.Length
+    $ipe = [int](U32 $ib 0x3C)
+    $iopt = $ipe + 4 + 20
+    Check ((U16 $ib $iopt) -eq 0x20B) "'no-os-iret.exe' is PE32+"
+    Check ((U32 $ib ($iopt + 120)) -eq 0 -and (U32 $ib ($iopt + 124)) -eq 0) "'no-os-iret.exe' has no import table: directory #1 is '(0, 0)'"
+    Check ([Text.Encoding]::ASCII.GetString($ib).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+    Check ($ib.Length -eq 10752) ("and it is 10,752 B — two handles, one 16,384-byte block, five frame words, one 'iretq' (got {0})" -f $ib.Length)
+
+    $irRun = Run-Bytes $irImage
+    Check (Same $irRun.bytes $irWant) "the image wrote all 112 bytes of 'expected': the alignment, the two word indices, five fields read back, and four lines from four functions"
+    Check ($irRun.err.Length -eq 0) "and nothing on the error stream"
+    Check ($irRun.ended -and $irRun.code -eq -1073741674) ("and the status is 0xC0000096 — the process ended at the 'hlt' in 'fin', 1,024 bytes above the frame it popped (got {0})" -f $irRun.code)
+    Check ([Text.Encoding]::ASCII.GetString($irRun.bytes).IndexOf('switch returned') -lt 0) "'switch returned' was never printed: the switch did not come back, the frame did"
+    Check ([Text.Encoding]::ASCII.GetString($irRun.bytes).IndexOf('hop returned') -lt 0) "and 'hop returned' was never printed either: 'iretq' did not fall through to the line after it"
+
+    $irDis = Run-Say $objdump @('-d', $irImage)
+    Check (@($irDis.text -split "`n" | Select-String -Pattern '48 cf').Count -eq 1) "the image carries one '48 CF' — the encoding v1.28 gave the language"
+    Check (@($irDis.text -split "`n" | Select-String -Pattern 'iretq').Count -eq 1) "and objdump reads it back as exactly one 'iretq', in the one function that names it"
+
+    if (Test-Path $KaratnNative) {
+        Remove-Item $irOffImage -ErrorAction SilentlyContinue
+        $irOn = Run-Say $KaratnNative @('--bare', $irSrc, $irOffImage)
+        Check ($irOn.code -eq 0 -and (Test-Path $irOffImage)) ("the native 'karatn --bare' builds it too (exit {0})" -f $irOn.code)
+        if (Test-Path $irOffImage) {
+            $io = [IO.File]::ReadAllBytes($irOffImage)
+            Check (Same $io $ib) ("and writes the same {0:N0} B, byte for byte — the frame the machine popped is the language's, not a backend's" -f $ib.Length)
+        }
+        else {
+            Check $false "the native 'karatn --bare' wrote no image for examples/no-os-iret"
+        }
+    }
+    else {
+        Known ("the native 'karatn' is not built here ({0}); 'bootstrap/karatn.ps1' is the gate that holds the two builds together" -f $KaratnNative)
+    }
+}
+else {
+    Check $false "'karatn --bare' wrote no image for examples/no-os-iret"
+}
+
+# The probe: 'iretq' and nothing else. Its frame is whatever the process's own stack held, so the
+# selector it loads is not a selector, and the fault is an access violation rather than a
+# privileged-instruction one — the instruction executes at ring 3 and faults on its own operand.
+[IO.File]::WriteAllText($irProbeSrc, 'fn main() -> i64 {' + [char]10 + '    iretq()' + [char]10 + '    0' + [char]10 + '}' + [char]10)
+Remove-Item $irProbe -ErrorAction SilentlyContinue
+$irPk = Run-Say $Karatn @('--bare', $irProbeSrc, $irProbe)
+Check ($irPk.code -eq 0 -and (Test-Path $irProbe)) ("'karatn --bare' builds a program whose only instruction is 'iretq' (exit {0})" -f $irPk.code)
+if (Test-Path $irProbe) {
+    $prb = [IO.File]::ReadAllBytes($irProbe)
+    $prbe = [int](U32 $prb 0x3C)
+    $prbopt = $prbe + 4 + 20
+    Check ((U32 $prb ($prbopt + 120)) -eq 0 -and (U32 $prb ($prbopt + 124)) -eq 0) "the probe has no import table: directory #1 is '(0, 0)'"
+    Check ($prb.Length -eq 7168) ("and it is 7,168 B — one program, one instruction, nothing imported (got {0})" -f $prb.Length)
+    $prbRun = Run-Bytes $irProbe
+    Check ($prbRun.ended -and $prbRun.code -eq -1073741819) ("running it ends with status 0xC0000005 — it executed, and faulted on the frame it found (got {0})" -f $prbRun.code)
+    Check ($prbRun.bytes.Length -eq 0 -and $prbRun.err.Length -eq 0) "with nothing on either stream"
+    Remove-Item $irProbe -ErrorAction SilentlyContinue
+}
+
+# With an operating system present, 'iretq' is a machine instruction and not a language builtin —
+# '12 § 8.95''s line, now with the instruction it was written for behind it.
+$irH = Run-Say $Karatn @($irProbeSrc, $irHosted)
+Check ($irH.code -eq 65) ("'karatn' without '--bare' exits 65 (got {0})" -f $irH.code)
+Check ($irH.text -match '`iretq` is a machine instruction, and this image has an operating system') "'karatn' names 'iretq' and says the instruction is the machine's"
+Check (-not (Test-Path $irHosted)) "and writes no image at all"
+
+# The crate itself, four ways. 'check' accepts it because 'iretq' is a name the checker knows; the
+# engines that would have to run it stop at the first name they cannot represent, and that name is
+# 'hlt' or 'print' or '__bptr' — one word earlier than the instruction this section is about.
+$irChk = Run-Say $Karat @('check', $irCrate)
+Check ($irChk.code -eq 0 -and $irChk.text -match '0 error') ("'karat check' accepts the crate whole: {0}" -f (($irChk.text -split "`n") | Where-Object { $_ -match 'checked ' } | Select-Object -First 1).Trim())
+$irC = Run-Say $Karat @('build', $irCrate)
+Check ($irC.code -eq 3 -and $irC.text -match 'is not a builtin the .c. backend implements') ("'karat build' refuses it through C, exit 3: {0}" -f ($irC.text -split "`n")[0].Trim())
+$irN = Run-Say $Karat @('native', $irCrate, '--no-os', '--out', $irHosted)
+Check ($irN.code -eq 3 -and $irN.text -match 'needs an operating system') ("'karat native --no-os' refuses it too, exit 3: {0}" -f ($irN.text -split "`n")[0].Trim())
+$irR = Run-Say $Karat @('run', $irCrate)
+Check ($irR.code -ne 0 -and $irR.text -match 'unknown function .__bptr.') ("'karat run' has no such function to call: {0}" -f (($irR.text -split "`n") | Where-Object { $_ -match 'unknown function' } | Select-Object -First 1).Trim())
+
 Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage, $sliceImage -ErrorAction SilentlyContinue
 Remove-Item $idtImage -ErrorAction SilentlyContinue
 Remove-Item $gtImage, $gtOffImage, $gtHosted -ErrorAction SilentlyContinue
+Remove-Item $irImage, $irOffImage, $irProbe, $irHosted -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($failures.Count -eq 0) {
@@ -1944,6 +2070,7 @@ if ($failures.Count -eq 0) {
     Write-Host ("slice: {0:N0} B, no import table, {1} byte(s) on stdout from three contexts that took four slices of eight units each, status 12 — the quantum is work and the clock is the witness" -f $lb.Length, $sliceWant.Length) -ForegroundColor Green
     Write-Host ("idt: {0:N0} B, no import table, {1} byte(s) on stdout: a 256-gate table counted by len, and sidt at ring 3 ending at the store rather than at the instruction — the two one-instruction images are 7,168 B each, 0xC0000096 and 0xC0000005" -f $idtBytes, $idtWant.Length) -ForegroundColor Green
     Write-Host ("gate: {0:N0} B, no import table, {1} byte(s) on stdout: one sixteen-byte gate built from a selector, a type word and `__caddr(handler)`, every field read back, one `lidt` and status 0xC0000096 — the table is the process's and the installation is not" -f $gtBytes, $gtWant.Length) -ForegroundColor Green
+    Write-Host ("iret: {0:N0} B, no import table, {1} byte(s) on stdout from four functions — 'hop' prints on the crate's stack, 'iretq' pops a frame this crate wrote, 'landed' runs on the RSP that frame named, and 'fin' ends the process at 0xC0000096; the one-instruction probe is 7,168 B and ends at 0xC0000005" -f $irBytes, $irWant.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

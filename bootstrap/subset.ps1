@@ -194,6 +194,11 @@ $refused = @(
     # declares none of them. Its first sentence is not one of those — it is a type error on the
     # `let` that would hold the address — so that is the line this gate quotes, followed by all four names, exit 65.
     @{ name = 'no-os-gate' }
+    # v1.28 adds the crate that pops its own frame: 'no-os-iret' asks for iretq beside hlt,
+    # __bptr, __store8 and __caddr, and this compiler declares none of them — its first
+    # sentence names hlt, the second names iretq, then a type error on a let at line 78 —
+    # five names in all, exit 65, no C written (12 § 8.108).
+    @{ name = 'no-os-iret' }
 )
 
 

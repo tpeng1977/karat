@@ -13477,15 +13477,18 @@ fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
     let is_tsc = name_is(src, p, e, "rdtsc");
     let is_lidt = name_is(src, p, e, "lidt");
     let is_sidt = name_is(src, p, e, "sidt");
-    if !is_hlt && !is_cli && !is_sti && !is_out && !is_in && !is_tsc && !is_lidt && !is_sidt {
+    let is_iretq = name_is(src, p, e, "iretq");
+    if !is_hlt && !is_cli && !is_sti && !is_out && !is_in && !is_tsc && !is_lidt && !is_sidt && !is_iretq {
         return 0;
     }
     if S[S_BARE] == 0 {
         fail_machine(src, p, e);
     }
 
-    // `hlt()`, `cli()` and `sti()`: one byte each, no operand, and unit for an answer.
-    if is_hlt || is_cli || is_sti {
+    // `hlt()`, `cli()`, `sti()` and `iretq()`: no operand, and unit for an answer. The first three
+    // are one byte each; `iretq` is two, because in 64-bit mode the opcode `CF` still needs the
+    // `REX.W` prefix that says which width it pops at (`12 § 8.108`).
+    if is_hlt || is_cli || is_sti || is_iretq {
         if !expect(src, S, "(") {
             return 2;
         }
@@ -13500,6 +13503,10 @@ fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
         }
         if is_sti {
             tb(S, C, 251);               // FB — sti
+        }
+        if is_iretq {
+            tb(S, C, 72);                // 48 — REX.W
+            tb(S, C, 207);               // CF — iretq: RIP, CS, RFLAGS, RSP, SS off this stack
         }
         mov_imm(S, C, 0);
         return 1;
