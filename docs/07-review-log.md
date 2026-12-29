@@ -4552,3 +4552,82 @@ last four rows.
   delivery goes through a unique multi-line anchor, and the landing line is checked with `git diff` before a gate
   is trusted. `fixed`.
 
+
+## Pass 153 — v1.28, `iretq` pops a frame a crate writes
+
+- **R153-01 — the instruction is two bytes, and the `REX.W` in front of it is the whole point.**
+  `CF` alone pops a sixteen-bit frame, `CF` with `0x66` a thirty-two-bit one; in 64-bit mode the
+  sixty-four-bit return is `48 CF`, which is why the emitter writes `tb(S, C, 72)` and then
+  `tb(S, C, 207)` rather than the one byte the three previous instructions needed. `machine_name`
+  reads nine names now (`hlt`, `cli`, `sti`, `outb`, `inb`, `rdtsc`, `lidt`, `sidt`, `iretq`), the
+  guard against the two-operand forms grew `&& !is_iretq`, and the operand-less path that already
+  emits `sti` emits it one `if` later — so no new reading of the operand is needed to add the
+  instruction. It is bare-only: with an operating system present `fail_machine` answers
+  ``karatn: `iretq` is a machine instruction, and this image has an operating system (12 § 8.95)``
+  and exits 65. `12 § 8.108`. `fixed`.
+- **R153-02 — the frame is arithmetic a crate can do, and it prints the arithmetic before it
+  switches.** `zeros(2048)` is 16 KB of block; `sa = __bptr(stk)` is its first payload byte;
+  `h0 = sa + 8184` is the top word the handoff will use; the return slot is word
+  `(h0 + 48 - sa) / 8` — **1029**, because `__ctx_switch` pushes six registers and then returns
+  into the slot at `+48` — and the five-word frame starts at word `(h0 - 976 - sa) / 8` — **901**,
+  because `hop`'s prologue reserves 1,024 bytes and the frame's last word is at `h0 - 8`. The five
+  words are `__caddr(landed)`, `51`, `2`, `sa + 12288`, `43`: a live code address, the two
+  selectors the processor will load, flags with bit 1 set, and a stack the crate chose. Every one
+  is either an index into the block or a pointer the crate computed, and the eight lines printed
+  before `switch now` are those two indexes and four read-backs:
+  `h0 sixteen 0 / ret word 1029 / frame word 901 / rip ok true / cs 51 / ss 43 / flags 2 / rsp ok
+  true`. The compiler contributes the instruction and nothing else. `fixed`.
+- **R153-03 — one word off in the frame's address, and the same instruction faults on a zero
+  selector.** `__bptr` returns the payload, and the payload sits eight bytes past a sixty-four-byte
+  aligned header, so `sa ≡ 8 (mod 16)`. Taking `h0 = sa + 8192` therefore made `h0 ≡ 8 (mod 16)`,
+  and the `and rsp, -16` inside `hop` moved `rsp` from `h0 + 48` to `h0 + 40`: the frame the crate
+  wrote at 901 was popped from 900, `rip` became zeros and the selector became 0, and the machine
+  answered `0xC0000005` on a frame that was, by every number the crate printed, correct. `gdb
+  -batch` stopped the fault at `0x14000198f  iretq` with `rsp = 0x140005c50` — that is
+  `h0 + 40 - 1024` — and `x/8gx $rsp-8` showed the frame one word low, which is the difference
+  between a wrong address and a wrong *alignment*. `h0 = sa + 8184` makes `h0 ≡ 0 (mod 16)` and the
+  instruction lands on the crate's words. A second off-by-one sat in the same crate: the return
+  slot was written at 1030 first, and the machine jumped to address 0 instead — invisible until a
+  status was read, since the image prints the same twelve lines either way. `fixed`.
+- **R153-04 — the status is the last function's `hlt`, and the claim is the two lines that are
+  absent.** **10,752 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the bytes, **112
+  bytes** on stdout equal to `expected` byte for byte, nothing on stderr, status
+  **0xC0000096** — which is `fin`'s `hlt`, the last thing that runs, and not a fault. `hop
+  returned` and `switch returned` are never printed: a delivery that goes *into* the frame and
+  never comes back is told apart from one that faults by the lines that do not appear. The
+  transcript is twelve lines, `switch now / hop / landed / fin` being the four that matter.
+  `objdump` finds exactly one `48 cf` and no other `iretd`/`iret` form, and both compilers in this
+  tree write the same 10,752 bytes, byte for byte. `fixed`.
+- **R153-05 — the instruction alone answers a different status, and that is the finding.** A
+  one-instruction probe, `fn main() -> i64 { iretq(); 0 }`, `--bare`: **7,168 B**,
+  **0xC0000005**, nothing on either stream, no import directory. It faults because there is no
+  frame — the instruction reads a stack the image never wrote — and the pair of statuses is what a
+  kernel author needs to keep apart: `0xC0000096` says the machine was asked for something only
+  ring 0 may do, `0xC0000005` says the memory was not there. Hosted `karatn` refuses it and names
+  `iretq`; `karatc` answers ``a call to `iretq`: this unit declares no function of that name (12 §
+  8.13)``, `1 error(s) - no C written`, exit 65. `fixed`.
+- **R153-06 — five engines, five different first sentences, and four of them are about something
+  else.** `karat check` exits 0 (`1 crate(s), 1 file(s): 0 error(s), 0 warning(s)`); `karat build`
+  exits 3 with ``error[E-0001]: `c` backend: `hlt` is not a builtin the `c` backend implements``;
+  `karat native --no-os` exits 3 with ``direct backend: `print` needs an operating system``;
+  `karat run` exits 1 with ``unknown function `__bptr` ``; `karatn` without `--bare` exits 65 naming
+  `hlt`; `karatc` exits 65 on five names — `hlt`, then `iretq`, then ``line 78: cannot type this
+  `let' (at `;')`` — while still writing **2,643 B** of half-built C to stdout. The crate that
+  runs furthest into a kernel is refused by four of the six at a `print` or at `hlt`, and only the
+  two compilers that read the source name the instruction. A boundary expressed as "the first
+  thing that cannot be lowered" is always a boundary about a *different* name than the one the
+  author added. `fixed`.
+- **R153-07 — one crate and one script move nine numbers.** `check` **44 crates / 46 files, 0
+  error, 4 warning**; `diff` **105 files / 192,077 tokens / 0**; `shape` **105 files / 1,344 items
+  / 0** (one declaration form skipped); `census` **105 files / 875 functions / 18,370 statements /
+  0**; `subset` **11/11 + 8/8 + 23 refused** (was 22); `agree` **43 checks / 0 failures, 11 within
+  `karatc`'s subset, 28 refused** (was 42 and 27); `no-os` **497 ok / 0 fail** (was 470); `00 §
+  Canonical numbers` says **36** example crates, **11 of 36** compiled by `karatc`, **25** refused,
+  and 44 crates (46 files). Nine numbers, one crate of 125 lines. `fixed`.
+- **R153-08 — the summary block prints its `gate:` line twice.** The new `iret:` row had to follow
+  the last `gate:` line, and there are two of them — the `FlatProbe` early-exit block prints one
+  too — so `.Replace` would have decorated the wrong copy and left the summary without its row.
+  The line is located by taking the *last* index of the anchor and splicing there instead of
+  replacing by text. This is R152-07's species exactly, in a script where the previous delivery
+  already paid for it, which makes the short anchor a habit and not an accident: in
+  `no-os.ps1`, `gate: {0:N0}` is not a unique string. `fixed`.

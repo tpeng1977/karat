@@ -76,7 +76,7 @@ bootstrap/lexer/       the front end written in Karat: two stages, one crate, on
   src/shape.krt        stage 1: the item grammar, whose census is diffed against `karat shape` (493 lines)
   src/census.krt       stage 2: the statement grammar, diffed against `karat census` (755 lines)
 bootstrap/karatc/      stage 3: a Karat compiler that emits C, written in Karat
-  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,554 lines);
+  src/main.krt         lexer + three passes + Pratt expressions + a type pass + the C emitter (4,565 lines);
                        since v0.43 it lowers the five `ui` types, their methods and the one `on_draw`
                        closure, so a crate that draws compiles here too (`12 § 8.24`)
   krt_runtime.h        printed by `karat build --emit-runtime`; the gate fails if it drifts (2,398 lines, 92,011 B)
@@ -86,8 +86,8 @@ bootstrap/karatn/      the fifth stage, and the only one with no C in it: a comp
   src/main.krt         lexer + parser + encoder + linker for the subset; compiles the file its
                        argument names (or stdin when there is none) and writes the image to the
                        path a second argument names, or to stdout when there is none, so both
-                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (14,764 lines)
-  examples/            thirty-seven fixtures plus stdin-echo and args-file, each compiled by stages 0, 1
+                       `karatn src.krt out.exe` and `karatn src.krt > out.exe` (16,656 lines)
+  examples/            fifty-five fixture sources, each compiled by stages 0, 1
                        and 2 (12 § 8.11; the three newest are `literal-receiver`, 12 § 8.66; `impl-number`, 12 § 8.65; `assoc-const`, 12 § 8.64;
                        and `ui-types`, 12 § 8.63)
 bootstrap/selfhost.ps1 the seventh gate: karatc -> stage1.c -> cc -> stage2 -> stage2.c, and
@@ -97,12 +97,12 @@ bootstrap/karatn.ps1   the ninth gate: stage0 == stage1 == stage2 for six fixtur
                        to a path it opens (and the compiler built from that image writing it again),
                        every image a PE32+ that runs and prints what was written down, bad source
                        refused twice
-bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 88 files / 174,866 tokens, 0 mismatches
-bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 88 files / 1,212 items, 0 mismatches
-bootstrap/census.ps1   the statement diff: 793 functions / 16,643 statements over 88 files, 0 mismatches
+bootstrap/diff.ps1     the token diff, as a gate: builds the crate, compares 105 files / 192,077 tokens, 0 mismatches
+bootstrap/shape.ps1    the item diff, as a gate: same crate, compares 105 files / 1,344 items, 0 mismatches
+bootstrap/census.ps1   the statement diff: 875 functions / 18,370 statements over 105 files, 0 mismatches
 bootstrap/subset.ps1   what the Karat-written compilers accept, and what they refuse in their own
-                       words: karatc on its own source and nine example crates (10/10 identical to
-                       `karat run`), six more through the `c` backend (6/6), and nine refused with
+                       words: karatc on its own source and ten example crates (11/11 identical to
+                       `karat run`), eight more through the `c` backend (8/8), and twenty-three refused with
                        the compiler's first line quoted verbatim
 bootstrap/gui.ps1      the fourteenth gate: a compiled binary that draws — gui-demo's PNGs and
                        raytracer's PPM byte-identical between `karat build` and `karat run`
@@ -174,7 +174,7 @@ cargo run --release -- build --emit-runtime ../../bootstrap/karatc/krt_runtime.h
 
 # the direct backend (docs/12 § 8.9): bytes, no C — and the three-way gate
 cargo run --release -- native ../../tests/native/n10-primes --run
-pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 24 fixtures
+pwsh ../../tests/native.ps1            # interpreter == machine code == expectation, 26 fixtures
 
 # audit the range proofs (docs/12 § 8): -ftrapv rebuilds, differential fuzz, named shapes
 pwsh ../../tests/proofs.ps1 -Fuzz 60
@@ -196,7 +196,7 @@ cargo run --release -- build ../../examples/index --run -- --trap     # exit 70,
 .\target\release\karat.exe run ..\..\examples\gui-demo
 ```
 
-All fourteen gates must be green. `karat check` must exit 0 on every crate under `examples/` and
+All fifteen gates must be green. `karat check` must exit 0 on every crate under `examples/` and
 `vendor/` and `bootstrap/`; `tests/run.ps1` must report every fixture failing exactly as specified;
 `tests/agree.ps1` must report 0 failures, because it is the only check that runs the *two builds of
 the same compiler* over inputs that are not that compiler's own source — same exit status, same
@@ -215,7 +215,7 @@ doing work — it recompiles the emitted C with `gcc -ftrapv`, an opinion indepe
 compares the interpreter with the binary on 60 generated programs, six accelerator shapes, four index reads and three index writes. And `tests/native.ps1` must report every fixture agreeing three
 ways — interpreter, machine code, written-down expectation — because it is the only check that the
 *direct* backend (`docs/12 § 8.9`, the one with no `cc` behind it) is compiling the same language
-as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `46/46` — the
+as the engine a reader can step through. And `bootstrap/karatn.ps1` must report `191/191` — the
 compiler written in Karat compiles itself, stage 1 equals stage 2 byte for byte, the same source
 named as an argument produces the same image as the same source on the pipe, the compiler *writes
 that image to a path it opens itself* and the compiler built from that image writes the same one
@@ -460,7 +460,7 @@ write, and from the C route (**376,564 B** of exe) — and `karatn` on `karatc/s
 
 ## Reviewing these documents
 
-`docs/07-review-log.md` is the record of thirty-four review passes (twenty-one at twenty
+`docs/07-review-log.md` is the record of review passes (twenty-one at twenty
 comments, then one per delivery). It is
 not a museum: if you disagree with a `kept` item, reopen it there with a new entry rather
 than silently changing the text. When you change a document, the log gets a line, and any
@@ -3096,3 +3096,34 @@ comparisons / 0 failures**; `tests/bench.ps1` four kernels inside their ceilings
 `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **470 ok / 0 fail**. `docs/` is 13 files,
 13,062 lines.
 
+
+## Baseline, re-measured 2026-12-29, after `iretq` popped a frame a crate wrote
+
+`examples/no-os-iret` is the thirty-sixth crate and the first one that returns *from* a frame
+rather than into one. It computes both indexes out of its own block — the return slot at word
+**1029** (`(h0 + 48 - sa) / 8`, because `__ctx_switch` pushes six registers and returns into
+`+48`) and the five-word frame at word **901** (`(h0 - 976 - sa) / 8`, because `hop`'s prologue
+reserves 1,024 bytes) — writes `__caddr(landed) / 51 / 2 / sa + 12288 / 43` into it, prints the
+arithmetic, and hands over. **10,752 B**, `PE32+`, import directory `(0, 0)`, 112 B of stdout equal
+to `expected`, status **0xC0000096** (that is `fin`'s `hlt`, not a fault), `hop returned` and
+`switch returned` absent; one `48 cf` in the image; both compilers write the same bytes. The
+one-instruction probe `fn main() -> i64 { iretq(); 0 }` is **7,168 B** and answers **0xC0000005**
+instead: same instruction, no frame. The trap that cost the day is alignment, not arithmetic:
+`__bptr`'s payload sits 8 past a 64-byte header, so `sa ≡ 8 (mod 16)`; `h0 = sa + 8192` put the
+frame one word low once `hop`'s `and rsp, -16` moved `rsp` from `h0 + 48` to `h0 + 40`. `h0 = sa +
+8184` is the fix, and `12 § 8.108` is where it is written down.
+
+`karat check examples vendor bootstrap` **44 crates / 46 files, 0 error, 4 warning** (the four are
+`karatn`'s own `W-0501`/`W-0502`); `diff` **105 files / 192,077 tokens / 0**, `shape` **105 files /
+1,344 items / 0**, `census` **105 files / 875 functions / 18,370 statements / 0**; `tests/run.ps1`
+6/6; `tests/agree.ps1` **43 checks / 0 failures** (11 crates within `karatc`'s subset, 28 refused
+with a named error); `tests/native.ps1` **26/26** over 328,704 B of image; `tests/proofs.ps1 -Fuzz
+30` **21 crates / 123 comparisons / 0 failures**; `tests/bench.ps1` four kernels inside their
+ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4;
+`bootstrap/karatn.ps1` **191/191**, with `karatn`'s own C now **572,876 B**; `bootstrap/ladder.ps1`
+**7/7** — stage 1 **572,876 B** of C, stage 2 **567,318 B**, stage 3 and the fixpoint **1,143,296 B**
+(the compiler reproduces itself with no C compiler), `karatc` as machine code **341,504 B**;
+`bootstrap/subset.ps1` **11/11** compiled and identical to `karat run`, **8/8** by the `c` backend,
+**23 refused by name**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **497 ok / 0 fail**
+(§18 adds twenty-seven rows over the two new images and one hosted refusal). `docs/` is 13 files,
+**13,268 lines**.

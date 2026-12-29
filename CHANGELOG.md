@@ -1,3 +1,111 @@
+## v1.28 — `iretq` pops a frame a crate writes, and the stack moves one instruction
+
+`v1.27` closed with three things a kernel still needs, in the order they are needed: a **timer** to
+make the interrupt arrive, `iretq` to return from it, and ring 0 to install a table at all. This
+delivery lowers the second: `iretq`, the instruction that takes the processor back to the frame an
+interrupt pushed. The finding is that a *crate* can build that frame — every word of it — out of
+numbers it computes, and that the instruction executes in a process exactly when the stack it reads
+is where the crate put it, to the word.
+
+**Two bytes, and the `REX.W` in front of them is the instruction.** `CF` alone pops a sixteen-bit
+frame and `66 CF` a thirty-two-bit one; the sixty-four-bit return is `48 CF`. `machine_name` reads
+nine names now — `hlt`, `cli`, `sti`, `outb`, `inb`, `rdtsc`, `lidt`, `sidt`, `iretq` — and the
+emitter writes `tb(S, C, 72)` then `tb(S, C, 207)`, in the same block as `sti`. It is bare-only,
+like the eight before it: with an operating system present `fail_machine` answers
+``karatn: `iretq` is a machine instruction, and this image has an operating system (12 § 8.95)``
+and exits 65.
+
+**The frame is arithmetic a crate can do.** `examples/no-os-iret` takes a 16 KB block, asks
+`__bptr` for its first payload byte, and computes two *indexes* rather than any address the compiler
+had to know:
+
+| word | value | why |
+|---|---|---|
+| return slot | `(h0 + 48 - sa) / 8` = **1029** | `__ctx_switch` pushes six registers, then returns into `+48` |
+| frame | `(h0 - 976 - sa) / 8` = **901** | `hop`'s prologue reserves 1,024 bytes; the frame's last word is at `h0 - 8` |
+
+and then writes the five words `iretq` will pop: `__caddr(landed)`, `51` (`CS` = `0x33`), `2`
+(`RFLAGS`, bit 1 set), `sa + 12288` (a stack the crate chose), `43` (`SS` = `0x2B`). It prints the
+arithmetic before it hands over, so the eight lines are the measurement:
+
+```
+h0 sixteen 0
+ret word 1029
+frame word 901
+rip ok true
+cs 51
+ss 43
+flags 2
+rsp ok true
+switch now
+hop
+landed
+fin
+```
+
+`h0 sixteen 0` is `h0 % 16`, and it is the line that would have saved a day.
+
+**One word off, and the same instruction faults on a zero selector.** `__bptr` returns the payload,
+which sits eight bytes past a sixty-four-byte aligned header, so `sa ≡ 8 (mod 16)`. Taking
+`h0 = sa + 8192` made `h0 ≡ 8 (mod 16)`, and the `and rsp, -16` in `hop` moved `rsp` from `h0 + 48`
+to `h0 + 40`: the frame written at 901 was popped from 900, `rip` became zeros, the selector became
+0, and the machine answered **`0xC0000005`** on a frame every printed number called correct. `gdb
+-batch` stopped it at `0x14000198f  iretq`, `rsp = 0x140005c50` — that is `h0 + 40 - 1024` — and
+`x/8gx $rsp-8` showed the frame one word low. `h0 = sa + 8184` makes `h0 ≡ 0 (mod 16)` and the
+instruction lands on the crate's words. A second off-by-one sat beside it: the return slot was
+written at 1030 first, and the machine jumped to address 0 — invisible either way, because the image
+prints the same twelve lines into and out of a wrong frame.
+
+**The image, measured.** **10,752 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the
+bytes, **112 bytes** on stdout equal to `expected` byte for byte, nothing on stderr, status
+**0xC0000096** — which is `fin`'s `hlt`, the last thing that runs, and not a fault. `hop returned`
+and `switch returned` are never printed: a delivery that goes *into* the frame and never comes back
+is told apart from one that faults by the two lines that are absent. `objdump` finds exactly one
+`48 cf` and no other `iret` form, and both compilers in this tree write the same 10,752 bytes, byte
+for byte.
+
+**The instruction alone answers a different status.** `fn main() -> i64 { iretq(); 0 }`, `--bare`:
+**7,168 B**, **`0xC0000005`**, nothing on either stream, no import directory — there is no frame, so
+the instruction reads a stack the image never wrote. The pair is the thing a kernel author needs to
+keep apart: `0xC0000096` says the machine was asked for something only ring 0 may do; `0xC0000005`
+says the memory was not there. Hosted `karatn` refuses the probe and names `iretq`; `karatc` answers
+``a call to `iretq`: this unit declares no function of that name (12 § 8.13)``, `1 error(s) - no C
+written`, exit 65.
+
+**And the crate is refused by four of six engines at a name that is not the instruction.**
+
+| command | exit | first line |
+|---|---|---|
+| `karat check examples/no-os-iret` | 0 | `1 crate(s), 1 file(s): 0 error(s), 0 warning(s)` |
+| `karat build examples/no-os-iret` | 3 | ``error[E-0001]: `c` backend: `hlt` is not a builtin the `c` backend implements`` |
+| `karat native --no-os examples/no-os-iret` | 3 | ``direct backend: `print` needs an operating system`` |
+| `karat run examples/no-os-iret` | 1 | ``error: runtime: unknown function `__bptr` `` |
+| `karatn src out.exe` (no `--bare`) | 65 | ``karatn: `hlt` is a machine instruction, and this image has an operating system (12 § 8.95)`` |
+| `karatc src` | 65 | five names — `hlt`, then `iretq`, then ``line 78: cannot type this `let' (at `;')`` — and 2,643 B of half-built C on stdout |
+
+The crate that runs furthest into a kernel is refused by four of the six at a `print` or at `hlt`.
+
+**Gates.** `bootstrap/no-os.ps1` gains §18 — twenty-seven rows over two images and one hosted
+refusal — and reports **497 ok / 0 fail**, up from **470**; `bootstrap/subset.ps1` lists
+`no-os-iret` among the refused, **23 refused**, up from 22. `karat check` **44 crates / 46 files, 0
+error, 4 warning**; `diff` **105 files / 192,077 tokens / 0**; `shape` **105 files / 1,344 items /
+0**; `census` **105 files / 875 functions / 18,370 statements / 0**; `tests/run.ps1` **6/6**;
+`tests/agree.ps1` **43 checks / 0 failures** (11 within `karatc`'s subset, 28 refused);
+`tests/native.ps1` **26/26** over 328,704 B; `tests/proofs.ps1 -Fuzz 30` **21 crates / 123
+comparisons / 0**; `tests/bench.ps1` four kernels inside their ceilings; `bootstrap/selfhost.ps1`
+the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`), 4/4; `bootstrap/ladder.ps1` **7/7** —
+`karatn`'s C now **572,876 B**, stage 2 **567,318 B**, stage 3 and the fixpoint **1,143,296 B**,
+`karatc` as machine code **341,504 B**; `bootstrap/karatn.ps1` **191/191**; `bootstrap/gui.ps1`
+**21/21**. `docs/` is 13 files, **13,268 lines**. `12 § 8.108` states the delivery, `00 § Canonical
+numbers`, `03 § 2` and `07 Pass 153` carry the numbers.
+
+**What this buys and what it does not.** A process can compute a return frame, write every word of
+it into memory it owns, and take an image all the way to an instruction that pops it — and the only
+thing that stands between that and a kernel is privilege, not knowledge: the same instruction
+answers `0xC0000096` at ring 3 and would answer a restored ring with a frame. What remains, in the
+order it is needed: a **timer** to make the interrupt arrive at all, **ring 0** to install the table
+and a **TSS** to give the return a stack, then **paging** and a **bootloader** to be the thing that
+loads this image in the first place.
 ## v1.27 — a gate in the table, built out of the crate's own buffer
 
 `v1.26` closed with a list of three things a kernel still needs, and the first was "a **gate**

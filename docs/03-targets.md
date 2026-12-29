@@ -108,8 +108,16 @@ after a byte-by-byte probe that establishes `__bptr` named the block the crate d
 install is still 0xC0000096, and the difference from v1.26 is what that status now excludes:
 the address is mapped and the bytes are right, so the refusal is about ring 0 and not about the
 table (`§ 8.107`).
+Since v1.28 the reverse instruction is lowered as well: `iretq` is `48 CF`, bare images only, and it
+pops five words — RIP, CS, RFLAGS, RSP, SS — and *moves the stack pointer with them*, which no
+instruction before it in this layer did. `examples/no-os-iret` makes the machine pop a frame the
+crate wrote: `__ctx_switch` enters a function on a stack inside the crate's own block, the crate
+writes the five words at `h0 - 976` and prints both word indices before the switch, and control
+lands in a second compiled function on an RSP the crate chose, returns to a third, and ends at
+0xC0000096 — while the one-instruction probe is 7,168 B and ends at 0xC0000005, because the
+instruction executes at ring 3 and faults on the frame it found (`§ 8.108`).
 What the milestone still wants is what the list names: a bootloader, paging, the installation of
-an interrupt table at ring 0, and a timer.
+an interrupt table at ring 0, a timer, and a ring-0 `iretq` with a TSS stack behind it (`§ 8.108`).
 
 ## 3. Network services
 

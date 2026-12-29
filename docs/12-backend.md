@@ -6935,6 +6935,146 @@ they are needed: a **timer** to make the interrupt arrive (`8.105` lists the por
 return from it, and ring 0 to install a table at all. What this delivery changes is the register of
 evidence: before it, "the table is not installed" and "the table is not buildable" produced the
 same number, and now they do not.
+### 8.108 `iretq` on a frame the crate writes: five words, and the one instruction that moves the stack
+
+`8.107` closed with three things a kernel still needs, and the second was "`iretq` to return from
+it — the reverse of a switch this layer already performs, and the one instruction whose operand is
+a stack frame the compiler does not model". This delivery is that instruction. It is one byte of
+opcode behind a `REX.W` prefix, and it is the first instruction in this section whose effect is not
+a status code but a *stack pointer*: everything before it either printed, faulted, or was read back
+with `objdump`. `iretq` pops, restarts execution somewhere else, and lets the program that was
+running come back.
+
+**What it does.** In 64-bit mode `iretq` takes five words off the stack it is executing on — `RIP`,
+`CS`, `RFLAGS`, `RSP`, `SS`, in that order — and continues at the `RIP` and on the `RSP` those
+words name. With a `CS` that names ring 3 it is not a privilege transition at all, which makes it
+exactly what a saved context needs: a jump to a chosen address on a chosen stack, and the only
+instruction in the language that *changes the stack pointer with its operand*. One operand-less
+name, one lowering, and the same stance the other nine machine instructions take:
+
+| instruction | emitted bytes | `objdump -d` | where |
+|---|---|---|---|
+| `iretq()` | `48 CF` | `iretq` | `machine_name`, bare images only |
+
+`CF` is the opcode; the `48` is `REX.W`, and in 64-bit mode it is what selects the five-word form
+over the three-word 32-bit one, so the two bytes are one instruction and neither is decoration.
+`machine_name` reads the name the way it reads `hlt`, `cli`, `sti`, `outb`, `inb`, `rdtsc`, `lidt`
+and `sidt` — the nine of `8.95`, `8.106` and this section — and `fail_machine` refuses it with an
+operating system present: ``karatn: `iretq` is a machine instruction, and this image has an
+operating system (12 § 8.95)``, exit 65, no image written.
+
+**The missing piece was a stack.** A frame is data, and `8.107` proved a process can build data in
+its own buffer; what a crate could not do before this delivery is *reach an instruction with an
+`rsp` it chose*. `__ctx_switch` (`8.88`) is that door: it saves `rbx`, `rbp` and `r12`–`r15` on the
+real stack, stores `rsp` into the outgoing handle, loads the stack pointer out of the incoming
+handle's word 0, pops six words and one return address from it, and returns — so a function entered
+through a handle runs on a stack inside the crate's own block. Everything after that is arithmetic
+the crate can do in plain Karat:
+
+- the switch's return address is popped from `h0 + 48`, so the entered function starts with
+  `rsp = h0 + 56`;
+- its prologue is `push rbp; mov rbp, rsp; and rsp, -16; sub rsp, 1024` (`8.89`'s frame), so with
+  `h0` 16-byte aligned the `and` moves nothing and the body's `rsp` is exactly `h0 - 976`;
+- five words written at `h0 - 976` are therefore the frame `iretq` will pop.
+
+The crate writes them with the array store it already has, and prints the two word indices it
+wrote to before the switch, so the numbers are checked before the instruction rather than inferred
+from a status afterwards:
+
+```
+h0 sixteen 0
+ret word 1029
+frame word 901
+rip ok true
+cs 51
+ss 43
+flags 2
+rsp ok true
+switch now
+hop
+landed
+fin
+```
+
+`cs 51` is `0x33` and `ss 43` is `0x2B`: the selectors this machine reads in `CS` and `SS` at ring
+3, and the frame must name them again or the `iretq` faults loading a selector of the wrong ring.
+`flags 2` is `RFLAGS` bit 1 and nothing else — interrupts off, no direction flag — because bit 1
+zero is `#GP` on the instruction itself. `rsp ok true` is the crate's own next stack: `sa + 12288`,
+3 kB inside the top of a 16,384-byte block, which leaves room above the frame for `landed`'s
+prologue and below it for the block's floor. `ret word 1029` is where the switch's return address
+goes and `frame word 901` is where the frame goes; the difference between those two numbers and
+the naive `1030`/`902` is the whole arithmetic of this delivery.
+
+**One word, and it is not a hardware subtlety.** `__bptr` answers a block's first *payload* byte,
+and the payload starts 8 bytes past a 64-byte-aligned header, so `sa` is 8 modulo 16. Taking
+`h0 = sa + 8192` therefore puts `h0` at 8 modulo 16, `and rsp, -16` moves the frame one word down,
+and the five words `iretq` pops are one word off: `RIP` from the switch's last saved register,
+`CS` from whatever follows. The status is `0xC0000005` and the fault is *at the instruction* —
+`gdb` prints `0x14000198f iretq` with `rsp 0x140005c50`, which is `h0 + 40 - 1024` and not
+`h0 - 976`, and `x/8gx $rsp-8` shows the frame's words sitting one slot low. The crate takes
+`h0 = sa + 8184`, which is 16-byte aligned for the same reason `sa` is not, and prints
+`h0 sixteen 0`. This is the shape `8.106` taught: a fault is a measurement, and the measurement
+distinguishes "the instruction is illegal" from "the frame is one word off" — the first would be
+`0xC0000096`, and the second is what a wrong base produces.
+
+**The measurement.** `examples/no-os-iret` builds to **10,752 B**, `PE32+`, import directory
+`(0, 0)`, no `kernel32` in the bytes. It prints **112 B** of stdout equal to its `expected`, writes
+nothing to stderr, and ends with status **0xC0000096** — the `hlt` in `fin`, which is 1,024 bytes
+above the frame the machine popped. Two lines are absent from the transcript and their absence is
+the claim: `hop returned` and `switch returned` are never printed, so `iretq` did not fall through
+and the switch did not come back — control left `hop` through the frame and arrived in `landed`.
+`objdump` finds exactly one `48 CF` and reads it back as one `iretq`, in the one function that
+names it. Both compilers in this tree write the same 10,752 bytes, byte for byte, which is the
+fixpoint's rule applied to an instruction whose effect is a stack.
+
+**The one-instruction probe, and a second status.** `fn main() -> i64 { iretq(); 0 }`, `--bare`,
+**7,168 B**, import directory `(0, 0)`, run as a process: **0xC0000005**, nothing on either stream.
+That is not `0xC0000096`, and the difference is the delivery's own lesson twice over. `iretq`
+*executed*; what faulted was the frame it found on the stack it inherited, whose `CS` word is not a
+selector, so the fault is a `#GP` raised during the pop. `8.106` learned the same thing from `sidt`
+from the other side: an instruction a ring-3 process may execute, faulting on its operand, is a
+different fact from an instruction a ring-3 process may not execute at all, and only the status
+code tells them apart.
+
+**Refusals, five engines.** `iretq` is a name a bare image carries and a hosted program does not,
+and each engine says so in its own words:
+
+| command | exit | first line |
+|---|---|---|
+| `karat check examples/no-os-iret` | 0 | `checked 1 crate(s), 1 file(s): 0 error(s), 0 warning(s)` |
+| `karat build examples/no-os-iret` | 3 | ``error[E-0001]: `c` backend: `hlt` is not a builtin the `c` backend implements`` |
+| `karat native examples/no-os-iret --no-os` | 3 | ``error[E-0001]: direct backend: `print` needs an operating system, and `--no-os` builds an image with none (docs/12 § 8.88)`` |
+| `karat run examples/no-os-iret` | 1 | ``error: runtime: unknown function `__bptr` `` |
+| `karatn src out.exe` (no `--bare`) | 65 | ``karatn: `hlt` is a machine instruction, and this image has an operating system (12 § 8.95)`` |
+| `karatc src` | 65 | ``karatc: a call to `hlt`: this unit declares no function of that name (12 § 8.13)`` |
+
+Every row names a word *before* `iretq`, and that is `8.107`'s finding repeating: the crate needs
+`hlt` to end, `print` to speak, `__bptr` to own an address and `__caddr` to name code, and each
+engine refuses at the first of those it meets. The one-instruction probe is where `iretq` itself is
+refused, in two engines that can read it:
+
+| command | exit | what it says |
+|---|---|---|
+| `karatn probe.krt out.exe` (no `--bare`) | 65 | ``karatn: `iretq` is a machine instruction, and this image has an operating system (12 § 8.95)`` |
+| `karatc probe.krt` | 65 | ``karatc: a call to `iretq`: this unit declares no function of that name (12 § 8.13)``, then `1 error(s) — no C written` |
+
+`bootstrap/no-os.ps1` §18 holds all of it: the crate's bytes, the transcript, both statuses, the
+`objdump` byte, the two builds agreeing, and the refusals in the engines' own sentences —
+**497 rows, 0 failures**. `bootstrap/subset.ps1` lists `examples/no-os-iret` among the refused, one
+crate more than `8.107` left it.
+
+**What this buys and what it does not.** A ring-3 image can now end a context and reach an
+instruction with a stack of its own making: `__ctx_switch` picks the stack, the crate writes the
+frame, and `iretq` hands control to a second compiled function on that stack, which runs to its own
+epilogue and returns again. That is the whole loop a task switch needs except the part that
+belongs to ring 0. What is still missing, in the order it is needed: a **return to ring 0** — an
+`iretq` whose `CS` names ring 0 needs a TSS with a ring-0 stack behind it, which is the kernel's
+object and not a crate's; a **timer** to make an interrupt arrive (`8.105` lists the ports); and a
+**table installed** (`8.106`, `8.107`, both ending at `0xC0000096`). This delivery moves the
+boundary by one instruction: before it, `iretq` was the instruction the compiler did not model and
+the crate could not feed; after it, the frame is a crate's array, the stack is a crate's block,
+and the only thing left on the wrong side of the wall is the privilege level itself.
+
 ### 10.1 The four requirements that are met today
 
 These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the
