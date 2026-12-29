@@ -156,7 +156,7 @@ backend fails loudly instead of emitting something that compiles and means somet
 | refused | why it is refused rather than approximated |
 |---|---|
 | traits, generics | monomorphisation, and the backend has no type variables |
-| a closure outside the one `on_draw` argument | `on_draw` takes a closure with no captures, lowered as a function pointer plus file-scope slots (§ 8.23). Every other closure position would need an environment struct and an indirect-call ABI for a value the language does not have (a first-class function) — a change with its own argument to write, not a lowering detail (§ 8.8) |
+| a closure that captures a name, or one whose parameters and return are not annotated `i64`/`f64`/`bool`/`str`/`()` | a C function pointer is an address: it carries no environment, so a capture has nowhere to go, and it carries no inferred signature, so the parameter list has to be written down. The non-capturing, fully annotated shape **is** lowered (§ 8.116); the two others are refused by name |
 | a store of a non-`i64` element, or a store inside a `gpu_run` kernel | `a[i] = v` on an `i64` array *is* lowered (§ 8.7). Another element type would need the buffer laid out per type, and the device has no bounds check to fall back on, so a device store must be proved and is refused when it is not (§ 9) |
 | `App::size`, and a tuple anywhere else | a tuple has no layout here: it would need a struct per arity and `.0`/`.1` in the field rule (§ 8.8) |
 | `asm!(…)` and unknown macros | there is no lowering, and guessing one is how a compiler lies |
@@ -827,7 +827,8 @@ What is left, all refused **by name with a file and a line**, none of them silen
 
 | `karat run` accepts | `karat build` says | what it would take |
 |---|---|---|
-| a closure anywhere but the one `on_draw` argument | `this closure has no lowering: on_draw is the one place the c backend takes a closure` | a capture list for every closure, an environment struct per closure type, and an indirect-call ABI — § 8.23 does the `on_draw` half with file-scope slots, which is enough because there is exactly one callback and it lives as long as the process |
+| a closure that captures a name | a closure that captures `n` has no lowering in the `c` backend: a closure value there is a function pointer, so it captures nothing | an environment struct per closure type and an indirect-call ABI that passes it — § 8.23 does the `on_draw` half with file-scope slots, which is enough because there is exactly one callback and it lives as long as the process |
+| a closure as a parameter or return type of a named function, in a struct field, an array element, or with an unannotated parameter | cannot infer the type of this closure: annotate `x`'s type | a function type written in a signature (fn(i64) -> i64), a layout for it in a field or an array, and a signature inferred from the uses — three front-end questions, not one lowering. The shape that needs none of them is lowered (§ 8.116) |
 | `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
 | `{}` on an `App` or a `Canvas` | `` `{}` on an `App`: this runtime type is a handle, and a handle has no rendering in the `c` backend; `karat run` prints it as a `<…>` form `` | nothing a rendering could be added to: `App` is `krt_app*` and `Canvas` is `krt_canvas*`, so the value is an address, and a crate that holds one is a `ui` crate this backend refuses before it reaches the slot (`§ 8.23`). `Color` and `Rect` **are** values and print since v1.32 (`§ 8.113`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
@@ -840,7 +841,8 @@ written, allocated with `zeros`, grown with `push`, **shrunk with `pop` and `cle
 (`§ 8.110`, including the decision that an empty `pop` is the index obligation), **edited in the
 middle with `insert` and `remove` since v1.31** (`§ 8.112`), **a `Color` and a `Rect` as values —
 computed without a window, held in a struct, printed — since v1.32** (`§ 8.113`), **`str.ends_with`,
-`find` and `replace` since v1.33** (`§ 8.115`), in a field, in a'
+`find` and `replace` since v1.33** (`§ 8.115`), **a closure written where it is used — non-capturing,
+every parameter and the return annotated — since v1.34** (`§ 8.116`), in a field, in a'
 parameter, in a return type,
 `&T`/`&mut T` parameters with the borrow the emitter adds at each call site (§ 8.20), `str.split`
 (§ 8.22), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
@@ -1631,11 +1633,12 @@ call each (`krt_canvas_fill`, `…_fill_rect`, `…_vgrad`, `…_round_rect`, `�
 `…_line`, `…_text`, `…_text_centered`, `…_text_at`), `line`'s sixth argument defaults to 1 exactly
 as it does in the evaluator, and `width`/`height`/`frame`/`fps`/`bounds` are reads.
 
-**`on_draw` is the one closure the backend takes.** In C a callback is a function pointer, so the
-closure becomes `static void krt_draw_N(krt_canvas* canvas)` and the call site becomes
+**`on_draw` is the one closure the backend *registers* as a callback.** In C a callback is a function
+pointer, so the closure becomes `static void krt_draw_N(krt_canvas* canvas)` and the call site becomes
 `krt_app_on_draw(app, krt_draw_N)`. It is emitted *beside* the crate — a C function definition
 cannot sit inside another function — with a prototype in the crate's own declaration list, and it
-is numbered in the order emission reaches the `on_draw` sites.
+is numbered in the order emission reaches the `on_draw` sites. A closure anywhere else is a plain
+function pointer with no captures, which is a different lowering for a different job (§ 8.116).
 
 What it captures is the interesting half. The frame that wrote the closure is gone by the second
 frame, so a captured name cannot be a pointer into it: everything the body reads from outside
@@ -1669,11 +1672,12 @@ engines for 6 frames every 2, and requires the three `frame_*.png` files to be b
 renders offscreen and exits 0, which is the path a machine with no desktop takes.
 
 **What is still refused, by name.** A named function where a closure is expected (`on_draw` takes
-the closure written where it is used); a closure whose parameter list is not one `&mut Canvas`;
-`App::size`, which answers a tuple and a tuple has no layout here. `examples/gui-app` still does not
-build, and the reason is one construct: `(self.w, self.h)` — a tuple expression inside `vendor/ui`'s
-own `App::size` body, which the subset parser does not read. That is a front-end line, not a window
-one.
+the closure written where it is used); a closure whose parameter list is not one `&mut Canvas`; a
+closure that captures anything (§ 8.116 — the callback's own free names go to file-scope slots, and
+that is the only capture the backend performs); `App::size`, which answers a tuple and a tuple has no
+layout here. `examples/gui-app` still does not build, and the reason is one construct: `(self.w,
+self.h)` — a tuple expression inside `vendor/ui`'s own `App::size` body, which the subset parser does
+not read. That is a front-end line, not a window one.
 
 ### 8.24 The window host, when the compiler is the one written in Karat
 
@@ -7523,6 +7527,65 @@ removed — and `-ftrapv` and the evaluator print the same ten lines, byte for b
 `bootstrap/selfhost.ps1` reads first moved 97,093 → 98,410 B and 2,502 → 2,541 lines. `karat check`
 accepts the case with `0 error(s)`, which is the half that was wrong before: the table has to agree
 with the engines, or it is a third opinion about a language with two.
+
+### 8.116 A closure is a function pointer, and that is the whole of it
+
+The first application gap the annotation on `8.8` ordered: `let twice = |x: i64| -> i64 { x * 2 };`
+and then `twice(21)`. In C a closure with no captures *is* a function pointer — the value is the
+function, and a call through it is the indirect call the machine already has a form for. The
+lowering is exactly that, with nothing faked:
+
+| the Karat line | the C it becomes |
+|---|---|
+| `let twice = \|x: i64\| -> i64 { x * 2 };` | `static int64_t krt_clo_1(int64_t x_1) { return krt_add(x_1, 2LL); }` beside the crate, and `int64_t (*twice_2)(int64_t) = krt_clo_1;` where the `let` was |
+| `twice(21)` | `twice_2(21LL)` — the return type comes from the `let`'s annotation, so `ty()` answers it rather than guessing from the argument |
+| `\|a: i64, b: i64\| -> str` | `krt_str (*f)(int64_t, int64_t)` — a function pointer is the one C type where the name goes *inside* the declaration, which is what `Ty::decl` exists for |
+
+The body keeps its arithmetic: `x * 2` is the same interval-analysed `int_op` a named function gets,
+so a closed range still drops the overflow check inside a closure (`8`).
+
+**Three refusals, each naming the thing it refuses.** A closure that captures a name is refused by
+name — the value has no environment, so it captures nothing:
+
+```
+error[E-0001]: `c` backend: a closure that captures `n` has no lowering in the `c` backend: a
+closure value there is a function pointer, so it captures nothing (`12 § 8.116`)
+```
+
+Two more, because a C function pointer carries neither a signature nor a type the emitter could
+invent:
+
+```
+error[E-0001]: `c` backend: cannot infer the type of this closure: annotate `x`'s type (`12 § 8.116`)
+error[E-0001]: `c` backend: a closure returning `P`: the backend knows `i64`, `f64`, `bool`, `str` and `()` (`12 § 8.116`)
+```
+
+The capture refusal is the honest one: the evaluator's closures capture the defining scope (`11 § 4`),
+and a C function pointer cannot — so the two engines take different closure *shapes*, and the backend
+says which shape it takes instead of compiling the capturing one and dropping the capture on the floor.
+
+**Two things this version had to fix in the draw path that was already there.** `protos` numbered the
+draw functions from a walk that pushed *every* closure, so six general closures in a crate with no `ui`
+produced six `static void krt_draw_N(krt_canvas*)` prototypes for functions that never existed — and
+`krt_canvas` is not a type in that translation unit, which is how `cc` found it first: `unknown type
+name 'krt_canvas'; did you mean 'krt_chan'?`. The walk counts only a closure written as the argument
+of `on_draw` now, which is the only closure that becomes a draw function. And a closure definition is
+emitted *beside* the crate, after every body, so a function written above it needs a prototype: each
+closure gets one `static …;` line in front of the bodies, spliced in the same place the capture slots
+already are.
+
+**Measured.** `tests/proofs.ps1` holds one case, `closure-pointer`: four return types (`i64`, `str`,
+`bool`, and a two-parameter `i64`), a call in a loop and an accumulator — and `-ftrapv` over the emitted
+C and the evaluator print the same three lines. The audit went from 151 comparisons to **153**, 0
+failures. Both engines also print the same six lines for the probe that found the path, which is a
+crate and not a fixture — the gate case is what pins it.
+
+**What is still out of reach, by name.** A closure as a parameter or a return type of a named
+function (a signature has no `fn(i64) -> i64` in it, so the type could not be written down); a closure
+stored in a struct field or in an array; and any capture at all. `karat native` and `karatc` take
+the `on_draw` callback only, as their subset tables say (`8.19`, `7`). What is left of the
+application list after this version is the tuple — `App::size` is the one construct
+`examples/gui-app` cannot pass — and that is a front-end expression plus a layout, not a lowering.
 
 ### 10.1 The four requirements that are met today
 

@@ -1,3 +1,59 @@
+## v1.34 — a closure is a function pointer, and the draw walk was counting all of them
+
+`let twice = |x: i64| -> i64 { x * 2 };` is the first thing an application writes and the one thing
+the `c` backend refused. `12 § 8.8` carried the row "a closure anywhere but the one `on_draw`
+argument", and the annotation on that table ordered the application gaps first — so the gap came
+first, because in C a closure with no captures *is* a function pointer and refusing it was a hole,
+not a design.
+
+    let twice = |x: i64| -> i64 { x * 2 };
+    println!("{}", twice(21));           // 42
+
+    static int64_t krt_clo_1(int64_t x_1) { return krt_add(x_1, 2LL); }
+    int64_t (*twice_2)(int64_t) = krt_clo_1;
+
+The value is the function and the call is the indirect call the machine already has a form for. The
+type is `Ty::Fn(Box<Ty>, Vec<Ty>)` — a return type and a parameter list, because a C declarator is a
+string the emitter should spell, not a type the rest of the backend has to parse — and `Ty::decl`
+puts the name inside it: `krt_str (*say_7)(krt_str)`.
+
+**Three refusals, each naming the cause.** A capture:
+
+    error[E-0001]: `c` backend: a closure that captures `n` has no lowering in the `c` backend: a
+    closure value there is a function pointer, so it captures nothing (`12 § 8.116`)
+
+The evaluator's closures share the frame that wrote them (`11 § 4`) and a C function pointer cannot,
+so the two engines take different closure *shapes* — and the backend says which shape it takes
+instead of compiling the capturing one and dropping the capture on the floor. Two more, because a C
+function pointer carries neither a signature nor a type the emitter could invent:
+
+    error[E-0001]: `c` backend: cannot infer the type of this closure: annotate `x`'s type (`12 § 8.116`)
+    error[E-0001]: `c` backend: a closure returning `P`: the backend knows `i64`, `f64`, `bool`, `str` and `()` (`12 § 8.116`)
+
+**Two bugs in the draw path that was already there.** `find_draws_block` pushed *every* closure into
+the list of `on_draw` sites, so six general closures in a crate with no `ui` produced six
+`static void krt_draw_N(krt_canvas*)` prototypes for functions that never existed, and `cc` said
+`unknown type name 'krt_canvas'; did you mean 'krt_chan'?`. The walk counts only a closure written as
+the argument of `on_draw` now. And a closure definition is emitted beside the crate, after every body,
+so each closure gets one `static …;` line in front of the bodies — the same splice the draw capture
+slots already use, for the same reason.
+
+One gate case, `closure-pointer`, asks four return types at once (`i64`, `i64` with two parameters,
+`str`, `bool`), a call in a loop and an accumulator: `tests/proofs.ps1` moves **151 → 153**
+comparisons, 0 failures, and `-ftrapv` and the evaluator print the same three lines.
+
+What is still out of reach, by name: a closure as a parameter or return type of a named function, a
+closure in a struct field or an array, and any capture. `karat native` and `karatc` take the `on_draw`
+callback only. What is left of the application list is the tuple — `App::size` is the one construct
+`examples/gui-app` cannot pass — and that is a front-end expression plus a layout, not a lowering
+(`12 § 8.116`).
+
+Gates: `check` 46 crates / 48 files (0 errors, the same 4 `W-0501`/`W-0502`), `diff` 107 files /
+193,653 tokens, `shape` 107 / 1,355 items, `census` 107 / 879 functions / 18,480 statements, `run`
+6/6, `proofs` 153 comparisons / 0, `native` 26/26 over 328,704 B, `agree` 45 checks, `selfhost` the
+fixpoint `D53FB452B7EE1D43` and 4/4, `ladder` 7/7, `karatn` 191/191, `subset` 11/11 + 9/9 + 25
+refused, `gui` 21/21, `bench` inside every ceiling, `no-os` every row, `karat check` clean.
+
 ## v1.33 — three questions a text program asks, and a table that was a claim
 
 A program that reads a path, a config line or a log asks three things of a string: does this end

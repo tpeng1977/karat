@@ -51,7 +51,7 @@ reaches `user32`/`gdi32` through `extern "system"` declarations it writes itself
 | `const` (crate level and `Color::rgb(..)` assoc consts) | yes | yes | const bodies are evaluated at first use |
 | `enum`, `trait`, `extern`, `macro_rules!`, generics, `where` | yes | **skipped** | the item and its body are dropped; they never run |
 | `#[attr]`, `req`/`ens` clauses, doc comments, `use` | yes | **skipped** | `check`/`prove` own these; `run` does not read them |
-| closures `\|x\| e` | yes | yes | first-class; they capture the defining scope, so a captured `let mut` is shared, not copied |
+| closures `\|x\| e` | yes | yes | first-class; they capture the defining scope, so a captured `let mut` is shared, not copied. `karat build` lowers the non-capturing, fully annotated shape as a C function pointer and refuses a capture by name (`12 § 8.116`) |
 | `as` casts to `u8..u64`, `i8..i64`, `f32/f64`, `usize` | yes | yes | integer casts mask to the target width (`300 as u8 == 44`) |
 | bitwise `& \| ^ << >>` | yes | yes | on `i64`; a shift count is masked to 0–63 |
 | `unsafe(reason: "…")` blocks | yes | yes | the reason is read and dropped: it is `check`'s evidence, not `run`'s |

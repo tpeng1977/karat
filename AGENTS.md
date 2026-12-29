@@ -3286,3 +3286,37 @@ them against `-ftrapv` and the evaluator); `krt_runtime.h` **98,410 B / 2,541 li
 11 files (`cgen.rs` 7,045). The two documents that had to move with it were `00 § Canonical
 numbers` (the `tools/karat` size, the 151, the documents' line count) and the method string and
 semantics of `11 § 4`, with `01 § 14` gaining the coverage row.
+
+## Baseline, re-measured 2026-12-29, after a closure became a function pointer
+
+`karat build` takes the closure form an application writes — `let twice = |x: i64| -> i64 { x * 2 };`
+then `twice(21)` — as what it is in C: one `static int64_t krt_clo_1(int64_t x_1)` beside the crate and
+`int64_t (*twice_2)(int64_t) = krt_clo_1` where the `let` was, with the call lowered to the indirect
+call the machine already has a form for (`12 § 8.116`). The type is `Ty::Fn(Box<Ty>, Vec<Ty>)` and
+`Ty::decl` puts the name inside the declarator, because a C declarator is a string the emitter spells
+and not a type the rest of the backend parses. Three refusals name their cause — a capture, an
+unannotated parameter, a return type outside the five — and the first is the honest one: the
+evaluator's closures share the frame that wrote them (`11 § 4`) and a C function pointer cannot. Two
+bugs in the draw path were found by `cc` and fixed: `find_draws_block` counted *every* closure, so six
+general closures in a crate with no `ui` emitted six `static void krt_draw_N(krt_canvas*)` prototypes
+for functions that never existed (`unknown type name 'krt_canvas'; did you mean 'krt_chan'?`), and the
+emitted closure definitions sit after every body, so each closure now contributes one `static …;` line
+spliced in front of the bodies.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **46 crates / 48 files, 0 error /
+4 warning**; `diff` **107 files / 193,653 tokens / 0**, `shape` **107 / 1,355 / 0**, `census`
+**107 / 879 functions / 18,480 statements / 0** — all four unchanged, because this version adds no
+Karat source to the tree; `tests/run.ps1` **6/6**; `tests/proofs.ps1 -Fuzz 30` **22 crates / 153
+comparisons / 0 failures** (151 → +2 for `closure-pointer`, four return types, a call in a loop and an
+accumulator); `tests/native.ps1` **26/26 over 328,704 B**; `tests/agree.ps1` **45 checks / 0
+failures** (11 within `karatc`'s subset, 30 refused); `bootstrap/selfhost.ps1` the C fixpoint at
+**159,399 B** (`D53FB452B7EE1D43`, unchanged — the C `karatc` writes does not mention closures) and
+4/4; `bootstrap/ladder.ps1` **7/7** (567,318 B stage 2, a 1,143,296-byte image, 341,504 B `karatc`
+as machine code, the same 573,042 B of C out of it); `bootstrap/karatn.ps1` **191/191**;
+`bootstrap/subset.ps1` **11/11 + 9/9 + 25 refused**; `bootstrap/gui.ps1` **21/21**;
+`bootstrap/no-os.ps1` every row; `tests/bench.ps1` inside its ceilings. `krt_runtime.h` is
+**98,410 B / 2,541 lines**, unchanged, because the lowering is a `static` function and a pointer and
+adds nothing to the runtime. `docs` is **14,078 lines**; `tools/karat` **17,832 lines** in 11 files
+(`cgen.rs` 7,225). The documents that moved with it were `12 § 8.116` (new), `12`'s two refusal
+tables, `12 § 8.23`'s "the one closure" sentence, `01 § 1`'s engine note, `11 § 4`'s row, and
+`00 § Canonical numbers` (the size, the 153, the documents' line count).

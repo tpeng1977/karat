@@ -39,6 +39,14 @@ outlives its frame needs `Box<dyn Fn(..)>` or a named `#[monomorphize]` generic 
 why `App::on_draw(|canvas: &mut Canvas| …)` is a generic parameter, not a boxed callback, in
 the `gui-app` example.
 
+**What the two engines take today** is narrower than that sentence, and each says which shape it
+takes. `karat run` evaluates a closure with captures, because its closures share the frame that
+wrote them (`11 § 4`). `karat build` compiles a closure into a C function pointer — `let twice =
+|x: i64| -> i64 { x * 2 };` becomes one `static` function and a pointer to it — so the shapes it
+takes are *non-capturing, every parameter and the return annotated, types among `i64`, `f64`,
+`bool`, `str`, `()`*, and a capture is a named refusal rather than a silently dropped environment
+(`12 § 8.116`).
+
 ```karat
 impl Ord for Point as ByX { .. }
 ```

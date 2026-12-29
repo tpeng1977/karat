@@ -4937,3 +4937,44 @@ last four rows.
   surface `§ 8.8` lists). Both are named in `12 § 8.8`'s "Everything else" paragraph and in the
   subset's refusal list, so the gap is a stated boundary rather than a surprise in a build log.
   `open`.
+## Pass 159 — v1.34, a closure is a function pointer, and the draw walk was counting all of them (2026-12-29)
+
+- **R159-01 — the annotation on `8.8` ordered the application gaps first, and the closure was the
+  first of them.** The refusal table said "a closure anywhere but the one `on_draw` argument", which
+  meant the one form an application writes constantly — `let twice = |x: i64| -> i64 { x * 2 };`
+  then `twice(21)` — had no lowering at all while the callback form did. The capture half is a real
+  difference between engines (the evaluator's closures share the frame that wrote them, `11 § 4`;
+  a C function pointer has no frame), but the *non-capturing* half is just a function pointer, and
+  refusing it was a gap, not a design. `fixed` — `§ 8.116`.
+- **R159-02 — a `Ty` variant is a signature the compiler keeps, so its shape is a decision.**
+  `Ty::Fn(String)` holding a C declarator was the first cut: it works, and it makes the type
+  unparseable for anyone who needs the return type — `ty()` on a call through the value has to answer
+  the callee's return type, and the only reader of `int64_t (*)(int64_t)` would be a string scan.
+  `Ty::Fn(Box<Ty>, Vec<Ty>)` keeps the shape and spells the declarator in `c()`/`decl()` on demand.
+  The cost was three `E0023`s (three lone `Fn(_)` patterns), which is the cheap direction of the
+  choice. `fixed`.
+- **R159-03 — a walk that counts "all closures" counts the wrong thing once a second kind exists.**
+  `find_draws_block` pushed *every* closure into the draw list, so six general closures in a crate
+  with no `ui` produced six `static void krt_draw_N(krt_canvas*)` prototypes — and `krt_canvas` is
+  not a type in that translation unit. `cc` said `unknown type name 'krt_canvas'; did you mean
+  'krt_chan'?`, which is the compiler telling the backend that a prototype exists for a function
+  that does not. The walk now counts only a closure written as the argument of `on_draw`, which is
+  the only closure that becomes a draw function. `fixed`.
+- **R159-04 — a definition beside the crate needs a prototype, and one was missing.** Closures are
+  emitted into `side`, which is appended *after* every body, so a function written above them
+  referenced `krt_clo_6` before it existed and `cc` suggested `krt_color`. Each closure now contributes
+  one `static …;` line, spliced in front of the bodies at the same point the draw capture slots already
+  were — the same reason, one declaration list. `fixed`.
+- **R159-05 — "cannot infer" was two sentences wearing one coat.** An unannotated parameter, an
+  unannotated return and an annotation the backend has no value for (`-> P`) all printed
+  "annotate its return type", which is wrong for the first and unhelpful for the third. They are
+  three refusals now: `annotate `x`'s type`, `annotate its return type`, and `a closure returning
+  `P`: the backend knows `i64`, `f64`, `bool`, `str` and `()`. A refusal that names the wrong cause
+  costs a reader a debugging session. `fixed`.
+- **R159-06 — what this version did not do, said where a reader will look.** A closure as a parameter
+  or a return type of a named function (there is no `fn(i64) -> i64` in a signature), a closure in a
+  struct field or an array, and any capture stay refused by name, and `karat native` and `karatc`
+  take the `on_draw` callback only. The application list's last item is the tuple — `App::size` is
+  the one construct `examples/gui-app` cannot pass — and that is a front-end expression plus a
+  layout. Both are written down in `§ 8.116` and in the two refusal tables, so the boundary is
+  stated rather than discovered in a build log. `open`.
