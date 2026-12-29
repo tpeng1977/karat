@@ -60,6 +60,11 @@
 #      puts 'rsp' inside the crate's own block, and a transcript of four functions: 'hop', 'landed',
 #      'fin', then status 0xC0000096; the one-instruction probe is 7,168 B and ends at 0xC0000005,
 #      and the engines that have an operating system refuse the name ('12 § 8.108')
+#  15. a 'lgdt' that cannot run — ten descriptors a crate builds, the ring-3 pair at the two indices
+#      this process is already running on ('0x33' is descriptor 6, '0x2B' descriptor 5), a sixteen-byte
+#      64-bit TSS descriptor whose base is the crate's own address reassembled from the bytes it wrote,
+#      and 'lgdt' ending the process at 0xC0000096 while the one-instruction probe at address zero
+#      answers the *same* status, because the operand is never read ('12 § 8.109')
 #
 #
 # One thing is patched, and only one: 'karatn --bare' ends its entry point with the syscall
@@ -2040,6 +2045,123 @@ Check ($irR.code -ne 0 -and $irR.text -match 'unknown function .__bptr.') ("'kar
 Remove-Item $krtnImage, $heapImage, $entryImage, $entryAlt, $printImage, $flatImage, $flatAlt, $flatHigh, $freeImage, $markImage, $tasksImage, $numImage, $ctxImage, $supImage, $sliceImage -ErrorAction SilentlyContinue
 Remove-Item $idtImage -ErrorAction SilentlyContinue
 Remove-Item $gtImage, $gtOffImage, $gtHosted -ErrorAction SilentlyContinue
+# ---- 19. a 'lgdt' that cannot run: a GDT a crate builds, with a TSS descriptor in it -------------
+#
+# Sections 17 and 18 measured two halves of one boundary: a process can build an interrupt table
+# and a return frame, and it can install neither the table nor the instruction that pops the frame.
+# 'lgdt' is the third register of that '0F 01' family — /2 beside lidt's /3 and sidt's /1 — and it
+# decides something a ring-3 process has no business deciding: the selectors its own CS and SS
+# name. The crate can name every byte of the table the register would load and cannot load it.
+#
+# The table is data, and data is what a ring-3 image can build: ten descriptors, laid out where the
+# selectors this process is already running on point. CS is 0x33 and SS is 0x2B (section 18 read
+# both out of a real frame), a selector is an index times eight, so 0x33 is descriptor 6 and 0x2B is
+# descriptor 5: the ring-3 code segment sits at 6 and the ring-3 data segment at 5, ring-0 code and
+# data at 1 and 2, zero at 0, 3 and 4, and at 8 and 9 — the two slots a sixteen-byte descriptor
+# needs — the descriptor a kernel needs and a process cannot reach, a 64-bit available TSS. Eight
+# of those sixteen bytes are an address this crate computed rather than a constant: they are written
+# one 'store8' at a time and reassembled from the bytes afterwards, so a byte in the wrong half
+# would not sum to the address.
+#
+# The limits come from 'len' and not from a literal — 79 over an eighty-byte table, 103 over the
+# 104-byte TSS — and every field is read back before the instruction is named. Then 'lgdt' answers
+# 0xC0000096 and the line after it never prints.
+#
+# The probe is the instruction alone with an address of zero: 7,168 B, 0xC0000096, nothing on
+# either stream. Address zero is not mapped and the status is not an access violation, and that is
+# the finding section 18 could not make: a privilege fault is decided before the operand is read.
+$gdCrate = Join-Path $repo 'examples\no-os-gdt'
+$gdSrc = Join-Path $gdCrate 'src\main.krt'
+$gdImage = Join-Path $gateTemp 'no-os-gdt.exe'
+$gdOffImage = Join-Path $gateTemp 'no-os-gdt-native.exe'
+$gdProbeSrc = Join-Path $gateTemp 'no-os-gdt-one.krt'
+$gdProbe = Join-Path $gateTemp 'no-os-gdt-one.exe'
+$gdHosted = Join-Path $gateTemp 'no-os-gdt-hosted.exe'
+$gdWant = Read-Raw (Join-Path $gdCrate 'expected')
+$gdBytes = 0
+Check ($gdWant.Length -eq 238) ("examples/no-os-gdt's 'expected' is 238 bytes — fourteen lines, each ending in a newline (got {0})" -f $gdWant.Length)
+
+Remove-Item $gdImage -ErrorAction SilentlyContinue
+$gdK = Run-Say $Karatn @('--bare', $gdSrc, $gdImage)
+Check ($gdK.code -eq 0 -and (Test-Path $gdImage)) ("'karatn --bare' builds examples/no-os-gdt (exit {0})" -f $gdK.code)
+if (Test-Path $gdImage) {
+    $gb = [IO.File]::ReadAllBytes($gdImage)
+    $gdBytes = $gb.Length
+    $gdpe = [int](U32 $gb 0x3C)
+    $gdopt = $gdpe + 4 + 20
+    Check ((U16 $gb $gdopt) -eq 0x20B) "'no-os-gdt.exe' is PE32+"
+    Check ((U32 $gb ($gdopt + 120)) -eq 0 -and (U32 $gb ($gdopt + 124)) -eq 0) "'no-os-gdt.exe' has no import table: directory #1 is '(0, 0)'"
+    Check ([Text.Encoding]::ASCII.GetString($gb).IndexOf('kernel32') -lt 0) "and the string 'kernel32' is nowhere in it"
+    Check ($gb.Length -eq 17920) ("and it is 17,920 B — three blocks, ten descriptors, one 'lgdt' (got {0})" -f $gb.Length)
+
+    $gdRun = Run-Bytes $gdImage
+    Check (Same $gdRun.bytes $gdWant) "the image wrote all 238 bytes of 'expected': four descriptor byte rows, one TSS limit and type, two reassembled bases, and one limit from 'len'"
+    Check ($gdRun.err.Length -eq 0) "and nothing on the error stream"
+    Check ($gdRun.ended -and $gdRun.code -eq -1073741674) ("and the status is 0xC0000096 — 'lgdt' at ring 3 is a privileged instruction, not a bad operand (got {0})" -f $gdRun.code)
+    Check ([Text.Encoding]::ASCII.GetString($gdRun.bytes).IndexOf('lgdt returned') -lt 0) "'lgdt returned' was never printed: the instruction is the last thing this process does"
+
+    $gdDis = Run-Say $objdump @('-d', $gdImage)
+    Check (@($gdDis.text -split "`n" | Select-String -Pattern '0f 01 10').Count -eq 1) "the image carries one '0F 01 10' — the encoding v1.29 gave the language"
+    Check (@($gdDis.text -split "`n" | Select-String -Pattern 'lgdt').Count -eq 1) "and objdump reads it back as exactly one 'lgdt', in the one function that names it"
+    Check (@($gdDis.text -split "`n" | Select-String -Pattern '0f 01 18').Count -eq 0) "with no 'lidt' in this image"
+    Check (@($gdDis.text -split "`n" | Select-String -Pattern '0f 01 08').Count -eq 0) "and no 'sidt' either: one register is loaded, and it is the global one"
+
+    if (Test-Path $KaratnNative) {
+        Remove-Item $gdOffImage -ErrorAction SilentlyContinue
+        $gdOn = Run-Say $KaratnNative @('--bare', $gdSrc, $gdOffImage)
+        Check ($gdOn.code -eq 0 -and (Test-Path $gdOffImage)) ("the native 'karatn --bare' builds it too (exit {0})" -f $gdOn.code)
+        if (Test-Path $gdOffImage) {
+            $go = [IO.File]::ReadAllBytes($gdOffImage)
+            Check (Same $go $gb) ("and writes the same {0:N0} B, byte for byte — the table is the crate's and the encoding is the language's" -f $gb.Length)
+        }
+        else {
+            Check $false "the native 'karatn --bare' wrote no image for examples/no-os-gdt"
+        }
+    }
+    else {
+        Known ("the native 'karatn' is not built here ({0}); 'bootstrap/karatn.ps1' is the gate that holds the two builds together" -f $KaratnNative)
+    }
+}
+else {
+    Check $false "'karatn --bare' wrote no image for examples/no-os-gdt"
+}
+
+# The probe: 'lgdt' and nothing else, given address zero. Nothing is read from that address, so the
+# status is the same one the full crate gets, and the difference between this probe and section
+# 18's is the finding: 'iretq' reached the memory and faulted on it; this one never gets that far.
+[IO.File]::WriteAllText($gdProbeSrc, 'fn main() -> i64 {' + [char]10 + '    lgdt(0)' + [char]10 + '    0' + [char]10 + '}' + [char]10)
+Remove-Item $gdProbe -ErrorAction SilentlyContinue
+$gdPk = Run-Say $Karatn @('--bare', $gdProbeSrc, $gdProbe)
+Check ($gdPk.code -eq 0 -and (Test-Path $gdProbe)) ("'karatn --bare' builds a program whose only instruction is 'lgdt' (exit {0})" -f $gdPk.code)
+if (Test-Path $gdProbe) {
+    $gprb = [IO.File]::ReadAllBytes($gdProbe)
+    $gprbe = [int](U32 $gprb 0x3C)
+    $gprbopt = $gprbe + 4 + 20
+    Check ((U32 $gprb ($gprbopt + 120)) -eq 0 -and (U32 $gprb ($gprbopt + 124)) -eq 0) "the probe has no import table: directory #1 is '(0, 0)'"
+    Check ($gprb.Length -eq 7168) ("and it is 7,168 B — one program, one instruction, nothing imported (got {0})" -f $gprb.Length)
+    $gprbRun = Run-Bytes $gdProbe
+    Check ($gprbRun.ended -and $gprbRun.code -eq -1073741674) ("running it ends with status 0xC0000096 too — address zero is not even consulted; the privilege is (got {0})" -f $gprbRun.code)
+    Check ($gprbRun.bytes.Length -eq 0 -and $gprbRun.err.Length -eq 0) "with nothing on either stream"
+    Remove-Item $gdProbe -ErrorAction SilentlyContinue
+}
+
+# With an operating system present, 'lgdt' is a machine instruction and not a language builtin.
+$gdH = Run-Say $Karatn @($gdProbeSrc, $gdHosted)
+Check ($gdH.code -eq 65) ("'karatn' without '--bare' exits 65 (got {0})" -f $gdH.code)
+Check ($gdH.text -match '`lgdt` is a machine instruction, and this image has an operating system') "'karatn' names 'lgdt' and says the instruction is the machine's"
+Check (-not (Test-Path $gdHosted)) "and writes no image at all"
+
+# The crate itself, four ways: 'check' accepts it, and the engines that would have to run it stop
+# at the first name they cannot represent — '__bptr', 'zeros', or the allocation beneath them.
+$gdChk = Run-Say $Karat @('check', $gdCrate)
+Check ($gdChk.code -eq 0 -and $gdChk.text -match '0 error') ("'karat check' accepts the crate whole: {0}" -f (($gdChk.text -split "`n") | Where-Object { $_ -match 'checked ' } | Select-Object -First 1).Trim())
+$gdC = Run-Say $Karat @('build', $gdCrate)
+Check ($gdC.code -eq 3 -and $gdC.text -match 'cannot infer the type of .__bptr') ("'karat build' refuses it through C, exit 3: {0}" -f ($gdC.text -split "`n")[0].Trim())
+$gdN = Run-Say $Karat @('native', $gdCrate, '--no-os', '--out', $gdHosted)
+Check ($gdN.code -eq 3 -and $gdN.text -match 'needs an operating system') ("'karat native --no-os' refuses it, exit 3: {0}" -f ($gdN.text -split "`n")[0].Trim())
+$gdR = Run-Say $Karat @('run', $gdCrate)
+Check ($gdR.code -ne 0 -and $gdR.text -match 'unknown function .__bptr.') ("'karat run' has no such function to call: {0}" -f (($gdR.text -split "`n") | Where-Object { $_ -match 'unknown function' } | Select-Object -First 1).Trim())
+Remove-Item $gdImage, $gdOffImage, $gdProbe, $gdHosted -ErrorAction SilentlyContinue
 Remove-Item $irImage, $irOffImage, $irProbe, $irHosted -ErrorAction SilentlyContinue
 
 Write-Host ""
@@ -2071,6 +2193,7 @@ if ($failures.Count -eq 0) {
     Write-Host ("idt: {0:N0} B, no import table, {1} byte(s) on stdout: a 256-gate table counted by len, and sidt at ring 3 ending at the store rather than at the instruction — the two one-instruction images are 7,168 B each, 0xC0000096 and 0xC0000005" -f $idtBytes, $idtWant.Length) -ForegroundColor Green
     Write-Host ("gate: {0:N0} B, no import table, {1} byte(s) on stdout: one sixteen-byte gate built from a selector, a type word and `__caddr(handler)`, every field read back, one `lidt` and status 0xC0000096 — the table is the process's and the installation is not" -f $gtBytes, $gtWant.Length) -ForegroundColor Green
     Write-Host ("iret: {0:N0} B, no import table, {1} byte(s) on stdout from four functions — 'hop' prints on the crate's stack, 'iretq' pops a frame this crate wrote, 'landed' runs on the RSP that frame named, and 'fin' ends the process at 0xC0000096; the one-instruction probe is 7,168 B and ends at 0xC0000005" -f $irBytes, $irWant.Length) -ForegroundColor Green
+    Write-Host ("gdt: {0:N0} B, no import table, {1} byte(s) on stdout: ten descriptors built into a block with the ring-3 pair at the two indices this process already runs on, the two bases reassembled from the bytes they were written as, one 'lgdt' and status 0xC0000096 — the table is data a process owns and the register is not; the one-instruction probe is 7,168 B and answers 0xC0000096 as well" -f $gdBytes, $gdWant.Length) -ForegroundColor Green
     Finish 0
 }
 Write-Host ("{0} check(s) failed" -f $failures.Count) -ForegroundColor Red

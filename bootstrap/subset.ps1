@@ -199,6 +199,12 @@ $refused = @(
     # sentence names hlt, the second names iretq, then a type error on a let at line 78 —
     # five names in all, exit 65, no C written (12 § 8.108).
     @{ name = 'no-os-iret' }
+    # v1.29 adds the crate that builds a GDT and a TSS descriptor: 'no-os-gdt' asks for `__bptr`,
+    # `__store8`, `__load8` and `lgdt`, and this compiler declares none of them. Its first
+    # sentence is a type error on the `let` that would hold the address — the same shape
+    # 'no-os-gate' showed — and its last names `lgdt` after eighty-five other lines, exit 65,
+    # 8,080 B of half-built C on stdout (12 § 8.109).
+    @{ name = 'no-os-gdt' }
 )
 
 

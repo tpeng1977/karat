@@ -1,0 +1,122 @@
+//! no-os-gdt: a GDT this crate builds, a TSS descriptor inside it, and `lgdt` (`12 § 8.109`).
+//!
+//! `lgdt` is `0F 01 /2` — the third instruction of the family `lidt` (`/3`) and `sidt` (`/1`)
+//! belong to, and the third one this tree lowers. Its operand is the address of a ten-byte
+//! descriptor: a two-byte limit and an eight-byte base, exactly the shape `lidt` takes. The
+//! difference is what the register decides: a process that could load the GDTR could choose the
+//! selectors its own `CS` and `SS` name, and that is a privilege it does not have. So this is
+//! another instruction a crate can write every byte of and still not execute (`12 § 8.108`).
+//!
+//! The table itself is data, and data is what a ring-3 image *can* build. Its layout is the one
+//! the selectors this process is running on already name: `CS` is `0x33` and `SS` is `0x2B`
+//! (`12 § 8.108` read both out of a real frame), and a selector is an index times eight, so `0x33`
+//! is descriptor 6 and `0x2B` is descriptor 5. The table therefore carries the ring-3 code
+//! segment at 6 and the ring-3 data segment at 5, a ring-0 code and data segment at 1 and 2 where
+//! a kernel puts them, zero where nothing is (0, 3 and 4), and — at 8 and 9, the two slots a
+//! sixteen-byte descriptor needs — a 64-bit available TSS, the one descriptor a kernel needs and
+//! a process cannot reach.
+//!
+//! Every byte is read back through `__load8` before `lgdt` is named, and the TSS base and the GDTR
+//! base are reassembled from the bytes they were written as — eight bytes each — and compared
+//! with the addresses `__bptr` answered. A byte that did not land makes a `true` a `false`.
+
+/// Index 1, selector `0x08`: `limit 0xFFFF`, base 0, `0x9A` (present, ring 0, code, readable),
+/// `0xAF` (`G=1, D=1, L=1`) — bytes `FF FF 00 00 00 9A AF 00`.
+const KCODE: i64 = 0x00AF9A000000FFFF;
+
+/// Index 2, selector `0x10`: `0x92` (present, ring 0, data, writable), `0xCF` (`G=1, D=1`).
+/// Bytes `FF FF 00 00 00 92 CF 00`.
+const KDATA: i64 = 0x00CF92000000FFFF;
+
+/// Index 5, selector `0x2B` — the `SS` this process is running on: the same data segment at ring
+/// 3, so `0xF2` (present, ring 3, data, writable). Bytes `FF FF 00 00 00 F2 CF 00`.
+const UDATA: i64 = 0x00CFF2000000FFFF;
+
+/// Index 6, selector `0x33` — the `CS` this process is running on: the same code segment at ring
+/// 3, so `0xFA` (present, ring 3, code, readable). Bytes `FF FF 00 00 00 FA AF 00`.
+const UCODE: i64 = 0x00AFFA000000FFFF;
+
+/// A 64-bit available TSS: present, type 9, so byte 5 is `0x89` = 137.
+const TSS_TYPE: i64 = 137;
+
+/// The limit a 64-bit TSS is given: `0x67` = 103, one byte less than the 104-byte structure.
+const TSS_LIMIT: i64 = 103;
+
+fn main() {
+    // Eighty bytes of block for an eighty-byte table: ten descriptors, the last two of which are
+    // the two halves of one sixteen-byte TSS descriptor.
+    let g = zeros(10);
+    // One TSS, 112 bytes: a 64-bit TSS is 104 bytes and the descriptor's limit says 103.
+    let t = zeros(14);
+    let sa = __bptr(g);
+    let tbase = __bptr(t);
+    let bytes = len(g) * 8;
+
+    g[0] = 0;
+    g[1] = KCODE;
+    g[2] = KDATA;
+    g[3] = 0;
+    g[4] = 0;
+    g[5] = UDATA;
+    g[6] = UCODE;
+
+    // The TSS descriptor, sixteen bytes at `sa + 64` — descriptors 8 and 9 — written one byte at a
+    // time because eight of them are an address this crate computed: limit 15:0, base 15:0, base
+    // 23:16, type, limit 19:16 and flags (zero), base 31:24, base 63:32, and four reserved bytes.
+    __store8(sa + 64, TSS_LIMIT % 256);
+    __store8(sa + 65, TSS_LIMIT / 256);
+    __store8(sa + 66, tbase % 256);
+    __store8(sa + 67, tbase / 256 % 256);
+    __store8(sa + 68, tbase / 65536 % 256);
+    __store8(sa + 69, TSS_TYPE);
+    __store8(sa + 70, 0);
+    __store8(sa + 71, tbase / 16777216 % 256);
+    __store8(sa + 72, tbase / 4294967296 % 256);
+    __store8(sa + 73, tbase / 1099511627776 % 256);
+    __store8(sa + 74, tbase / 281474976710656 % 256);
+    __store8(sa + 75, tbase / 72057594037927936 % 256);
+    __store8(sa + 76, 0);
+    __store8(sa + 77, 0);
+    __store8(sa + 78, 0);
+    __store8(sa + 79, 0);
+
+    // The GDTR operand: a ten-byte descriptor in a block of its own, the table's length less one
+    // and then its eight-byte base.
+    let d = zeros(2);
+    let sd = __bptr(d);
+    __store8(sd, bytes - 1);
+    __store8(sd + 1, (bytes - 1) / 256);
+    __store8(sd + 2, sa % 256);
+    __store8(sd + 3, sa / 256 % 256);
+    __store8(sd + 4, sa / 65536 % 256);
+    __store8(sd + 5, sa / 16777216 % 256);
+    __store8(sd + 6, sa / 4294967296 % 256);
+    __store8(sd + 7, sa / 1099511627776 % 256);
+    __store8(sd + 8, sa / 281474976710656 % 256);
+    __store8(sd + 9, sa / 72057594037927936 % 256);
+
+    // The two bases, reassembled from the bytes they were written as. A high word that landed in
+    // the low half would still sum to something, so the halves are summed apart.
+    let t0 = __load8(sa + 66) + __load8(sa + 67) * 256 + __load8(sa + 68) * 65536 + __load8(sa + 71) * 16777216;
+    let t1 = __load8(sa + 72) + __load8(sa + 73) * 256 + __load8(sa + 74) * 65536 + __load8(sa + 75) * 16777216;
+    let tback = t0 + t1 * 4294967296;
+    let g0 = __load8(sd + 2) + __load8(sd + 3) * 256 + __load8(sd + 4) * 65536 + __load8(sd + 5) * 16777216;
+    let g1 = __load8(sd + 6) + __load8(sd + 7) * 256 + __load8(sd + 8) * 65536 + __load8(sd + 9) * 16777216;
+    let gback = g0 + g1 * 4294967296;
+
+    println!("gdt words {}", len(g));
+    println!("gdt bytes {}", bytes);
+    println!("limit {}", bytes - 1);
+    println!("code {} {} {} {} {} {} {} {}", __load8(sa + 8), __load8(sa + 9), __load8(sa + 10), __load8(sa + 11), __load8(sa + 12), __load8(sa + 13), __load8(sa + 14), __load8(sa + 15));
+    println!("data {} {} {} {} {} {} {} {}", __load8(sa + 16), __load8(sa + 17), __load8(sa + 18), __load8(sa + 19), __load8(sa + 20), __load8(sa + 21), __load8(sa + 22), __load8(sa + 23));
+    println!("udata {} {} {} {} {} {} {} {}", __load8(sa + 40), __load8(sa + 41), __load8(sa + 42), __load8(sa + 43), __load8(sa + 44), __load8(sa + 45), __load8(sa + 46), __load8(sa + 47));
+    println!("ucode {} {} {} {} {} {} {} {}", __load8(sa + 48), __load8(sa + 49), __load8(sa + 50), __load8(sa + 51), __load8(sa + 52), __load8(sa + 53), __load8(sa + 54), __load8(sa + 55));
+    println!("tss limit {}", __load8(sa + 64) + __load8(sa + 65) * 256);
+    println!("tss type {}", __load8(sa + 69));
+    println!("tss base ok {}", tback == tbase);
+    println!("gdtr limit {}", __load8(sd) + __load8(sd + 1) * 256);
+    println!("gdtr base ok {}", gback == sa);
+    println!("lgdt now");
+    lgdt(sd);
+    println!("lgdt returned");
+}

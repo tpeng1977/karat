@@ -1,0 +1,13 @@
+gdt words 10
+gdt bytes 80
+limit 79
+code 255 255 0 0 0 154 175 0
+data 255 255 0 0 0 146 207 0
+udata 255 255 0 0 0 242 207 0
+ucode 255 255 0 0 0 250 175 0
+tss limit 103
+tss type 137
+tss base ok true
+gdtr limit 79
+gdtr base ok true
+lgdt now

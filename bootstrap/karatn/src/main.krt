@@ -13454,8 +13454,8 @@ fn fail_os(src: str, a: i64, b: i64) {
 /// two routines an index check needs. Every label here is marked by `emit_runtime` under
 /// `S_BARE`, and a label outside this set has no bytes at all, so a call to it would land on the
 /// image's first instruction (`12 § 8.90`, `§ 8.91`).
-/// The eight instructions a kernel starts with, lowered where they are written (`12 § 8.95`,
-/// `12 § 8.106`).
+/// The nine instructions a kernel starts with, lowered where they are written (`12 § 8.95`,
+/// `12 § 8.106`, `12 § 8.109`).
 ///
 /// Answers 0 for a name that is not one of them, 1 after emitting the bytes, and 2 when the name
 /// is theirs and the emission failed — the caller's answer to a failed primitive. A name of theirs
@@ -13468,6 +13468,10 @@ fn fail_os(src: str, a: i64, b: i64) {
 /// port in `dx` and the byte in `al`, and both arguments may be calls that clobber either
 /// register, so the port is staged in the frame first — the same order `__store8` uses, for the
 /// same reason.
+///
+/// `lgdt` is the third of the `0F 01` family and the second one this tree lowers: `/2` loads the
+/// table register, so a crate that builds a GDT — and a TSS descriptor inside it — can name every
+/// byte of it and still not install it (`12 § 8.109`).
 fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
     let is_hlt = name_is(src, p, e, "hlt");
     let is_cli = name_is(src, p, e, "cli");
@@ -13478,7 +13482,9 @@ fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
     let is_lidt = name_is(src, p, e, "lidt");
     let is_sidt = name_is(src, p, e, "sidt");
     let is_iretq = name_is(src, p, e, "iretq");
-    if !is_hlt && !is_cli && !is_sti && !is_out && !is_in && !is_tsc && !is_lidt && !is_sidt && !is_iretq {
+    let is_lgdt = name_is(src, p, e, "lgdt");
+    if !is_hlt && !is_cli && !is_sti && !is_out && !is_in && !is_tsc && !is_lidt && !is_sidt && !is_iretq
+        && !is_lgdt {
         return 0;
     }
     if S[S_BARE] == 0 {
@@ -13538,7 +13544,7 @@ fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
     // the address is in `rax` (base register, no displacement) and both answer a unit. That is
     // what makes an interrupt table a *process's* object and its installation a kernel's: the
     // crate that wants one builds the table and this instruction is the line it cannot cross.
-    if is_lidt || is_sidt {
+    if is_lidt || is_sidt || is_lgdt {
         if !expect(src, S, "(") {
             return 2;
         }
@@ -13548,11 +13554,15 @@ fn machine_name(src: str, S: [i64], C: [i64], p: i64, e: i64, g: i64) -> i64 {
         if !expect(src, S, ")") {
             return 2;
         }
-        tb(S, C, 15);                    // 0F 01 /3 — lidt [rax]   (0F 01 /1 — sidt [rax])
+        tb(S, C, 15);                    // 0F 01 /3 lidt [rax], /2 lgdt [rax], /1 sidt [rax]
         tb(S, C, 1);
         if is_lidt {
             tb(S, C, 24);
-        } else {
+        }
+        if is_lgdt {
+            tb(S, C, 16);
+        }
+        if is_sidt {
             tb(S, C, 8);
         }
         mov_imm(S, C, 0);
