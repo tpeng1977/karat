@@ -309,11 +309,12 @@ for ($k = 1; $k -le $Fuzz; $k++) {
 # One case per rule the analysis claims. `trap` means both runtimes must fail; `agree` means
 # they must print the same thing, whatever that is. Each case is also rebuilt with `-ftrapv`, so
 # a silently wrapped elided check shows up as a trap the interpreter never reported.
-function New-Case([string]$name, [string]$body, [string]$expect) {
+function New-Case([string]$name, [string]$body, [string]$expect, [string]$prelude = '') {
     $dir = Join-Path $work $name
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'src') | Out-Null
     Set-Content (Join-Path $dir 'Karat.toml') "[package]`nname = `"$name`"`nversion = `"0.1.0`"`nedition = `"2027`"`nmode = `"safety`"`n`n[lib]`ncrate-type = [`"bin`"]`n" -NoNewline
-    Set-Content (Join-Path $dir 'src\main.krt') ("fn main() {`n$body`n}") -NoNewline
+    $top = if ($prelude) { "$prelude`n" } else { '' }
+    Set-Content (Join-Path $dir 'src\main.krt') ("$top" + "fn main() {`n$body`n}") -NoNewline
     $b = & $karat build $dir 2>&1
     if ($LASTEXITCODE -ne 0) { $script:failures.Add("$name : build failed: " + (($b | Select-String 'error') | Select-Object -First 1).Line); return }
     $exe = Join-Path $dir ("target\c\$name.exe")
@@ -850,6 +851,37 @@ New-Case 'vec-middle-order' @'
     let mut w = [10, 20, 30];
     let k = w.remove(w.len() - 1);
     println!("{} {} {}", k, w.len(), w[1]);
+'@ 'agree'
+
+# A `Color` and a `Rect` are runtime *values*: the runtime declares them and the runtime prints
+# them (`12 § 8.113`). Three shapes, because the slot, the padding and the string builder are
+# three different code paths in `cgen.rs`.
+New-Case 'color-print' @'
+    let c = Color::rgb(1, 2, 3);
+    println!("{}", c);
+    println!("[{:>30}]", c);
+    println!("[{:^30}]", c);
+    println!("{} {}", Color::WHITE.r, Color::WHITE.g);
+'@ 'agree'
+New-Case 'rect-print' @'
+    let r = Rect::new(5, 6, 7, 8);
+    println!("{}", r);
+    println!("[{:<30}]", r);
+'@ 'agree'
+New-Case 'color-in-struct' @'
+    let t = Theme { bg: Color::WHITE, box: Rect::new(1, 2, 3, 4), name: "t" };
+    println!("{}", t);
+    println!("{}", t.bg);
+'@ 'agree' "struct Theme { bg: Color, box: Rect, name: str }"
+
+# `format!` with text before a slot: v1.30's slot hoisting put the builder's declaration after
+# the literal, and v1.32 found it because the colour rendering needed this shape (`12 § 8.114`).
+New-Case 'format-text-before-slot' @'
+    let n = 7;
+    let s = format!("n={} and twice {}", n, n * 2);
+    println!("{}", s);
+    let t = format!("[{}]", "x");
+    println!("{} then {}", t, t);
 '@ 'agree'
 
 # ---------------------------------------------------------------- report

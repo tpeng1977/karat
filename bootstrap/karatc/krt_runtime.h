@@ -1802,6 +1802,14 @@ static void krt_buf_add(krt_buf* b, const char* s, size_t len) {
     b->p[b->n] = 0;
 }
 
+/* A literal's length, counted once by the compiler. The printers below used to pass a number beside
+   a literal — `krt_buf_add(&b, "Rect { x: ", 10)` — and `11` for a ten-byte string reads one byte
+   past it, which printed `Rect { x:           ]` before v1.32's gate saw it (`12 § 8.113`). A
+   length that has to be counted by a person is a length that will be counted wrong. */
+static void krt_buf_lit(krt_buf* b, const char* s) {
+    krt_buf_add(b, s, strlen(s));
+}
+
 static void krt_buf_str(krt_buf* b, krt_str s) {
     if (s) krt_buf_add(b, s, strlen(s));
 }
@@ -1877,14 +1885,50 @@ static krt_str krt_show_bytes(krt_bytes x) {
     return krt_buf_take(&b);
 }
 
+/* A `Color` and a `Rect` are values before they are pixels (`12 § 8.113`). These two typedefs
+   used to live inside the window runtime, which is only compiled into a crate that says
+   `use ui` — so a crate that computed a colour and never opened a window emitted C naming
+   `krt_color`, and `cc` answered `unknown type name 'krt_color'`, which is the backend's own
+   words about the backend's own bug (`12 § 4`). `Color::WHITE.r` reproduces that in four lines.
+   The window runtime uses these types and now finds them already defined. */
+typedef struct { int64_t r, g, b; } krt_color;
+typedef struct { int64_t x, y, w, h; } krt_rect;
+
+/* `{}` on one of them is the runtime's rendering, not a crate's: `karat run` prints
+   `Color { r: 1, g: 2, b: 3 }`, and a struct a crate declares gets its rendering from the crate
+   (`12 § 8.50`) while these get theirs from here, because the value is the runtime's
+   `krt_color` and the crate never wrote a field list (`12 § 8.64`, `12 § 8.113`). */
+static krt_str krt_show_nv_Color(krt_color v) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_lit(&b, "Color { r: ");
+    krt_buf_i64(&b, v.r, -1, 0);
+    krt_buf_lit(&b, ", g: ");
+    krt_buf_i64(&b, v.g, -1, 0);
+    krt_buf_lit(&b, ", b: ");
+    krt_buf_i64(&b, v.b, -1, 0);
+    krt_buf_lit(&b, " }");
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_nv_Rect(krt_rect v) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_lit(&b, "Rect { x: ");
+    krt_buf_i64(&b, v.x, -1, 0);
+    krt_buf_lit(&b, ", y: ");
+    krt_buf_i64(&b, v.y, -1, 0);
+    krt_buf_lit(&b, ", w: ");
+    krt_buf_i64(&b, v.w, -1, 0);
+    krt_buf_lit(&b, ", h: ");
+    krt_buf_i64(&b, v.h, -1, 0);
+    krt_buf_lit(&b, " }");
+    return krt_buf_take(&b);
+}
+
 #ifdef KRT_UI
 /* ---- the window host: a display list in, a window or a PNG out ---- */
 #if defined(_WIN32)
 #include <windows.h>
 #include <direct.h>
-
-typedef struct { int64_t r, g, b; } krt_color;
-typedef struct { int64_t x, y, w, h; } krt_rect;
 
 typedef struct krt_surf {
     HDC dc;

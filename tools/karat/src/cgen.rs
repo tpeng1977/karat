@@ -4009,16 +4009,20 @@ impl Cg {
                         return err(format!("format string names `{key}`, which is not in scope"));
                     };
                     if let Ty::Struct(n) = &ty {
-                        if native_ty(n).is_some() {
-                            // A runtime type has the runtime's C struct and no `krt_show_S_…`;
-                            // `karat run` prints `Color { r: 10, g: 20, b: 30 }`, and this
-                            // backend used to emit `krt_put_s(krt_color)` here, which `cc`
-                            // rejected with its own words about a type mismatch. A refusal that
-                            // names the type is the honest answer until the rendering exists
-                            // (`12 § 8.64`).
+                        // `Color` and `Rect` are the two runtime types that are *values*: the
+                        // runtime declares them and the runtime renders them, so the slot is an
+                        // ordinary `krt_put_s` of `krt_show_nv_…` (`12 § 8.113`). What is left
+                        // under this branch is a handle — `App`, `Canvas` — whose C type is
+                        // already an address and whose `karat run` rendering is a `<…>` form; a
+                        // crate that holds one is a `ui` crate, which this backend refuses before
+                        // it gets here (`12 § 8.8`, `§ 8.23`).
+                        if native_ty(n).is_some()
+                            && !matches!(n.as_str(), "Color" | "Rect")
+                        {
                             return err(format!(
-                                "`{{}}` on a `{n}`: a runtime type has no rendering in the `c` backend yet; \
-                                 `karat run` prints `{n} {{ … }}` (docs/12 § 8.64)"
+                                "`{{}}` on a `{n}`: this runtime type is a handle, and a handle \
+                                 has no rendering in the `c` backend; `karat run` prints it as a \
+                                 `<…>` form (docs/12 § 8.8)"
                             ));
                         }
                     }
@@ -4075,8 +4079,15 @@ impl Cg {
             }
             "format" => {
                 let buf = self.fresh("buf");
-                self.pre.push(format!("krt_buf {}; krt_buf_init(&{});", buf, buf));
+                // The declaration goes to `pre` *after* the lines are built, and that order is
+                // the fix for a defect v1.30's slot-hoisting introduced: a slot drains `pre` into
+                // its own position, so a declaration pushed before the first slot was emitted
+                // *after* the literal text that preceded it — `krt_buf_str(&buf, "in a format! ")`
+                // on the line above `krt_buf buf;`, which `cc` answers with `undeclared`
+                // (`12 § 8.114`). Nothing had exercised `format!` with text before a slot until
+                // v1.32's colour rendering needed one.
                 let lines = self.macro_call_slots(args, Some(&buf), false)?;
+                self.pre.push(format!("krt_buf {}; krt_buf_init(&{});", buf, buf));
                 for l in lines {
                     self.pre.push(l);
                 }
@@ -4375,6 +4386,13 @@ fn str_of(ty: &Ty, val: &str) -> String {
             Err(_) => val.to_string(),
         },
         Ty::Struct(n) if native_ty(n).is_none() => format!("krt_show_S_{n}({val})"),
+        // The two runtime types that are values have the runtime's printer, and it is named for
+        // the runtime so a crate's own `struct Color` keeps `krt_show_S_Color` (`12 § 8.113`).
+        Ty::Struct(n) => match n.as_str() {
+            "Color" => format!("krt_show_nv_Color({val})"),
+            "Rect" => format!("krt_show_nv_Rect({val})"),
+            _ => val.to_string(),
+        },
         _ => val.to_string(),
     }
 }
@@ -4394,6 +4412,19 @@ fn show_add(t: &Ty, v: &str) -> R<String> {
         Ty::Struct(n) if native_ty(n).is_none() => {
             format!("krt_buf_str(&b, krt_show_S_{n}({v}));")
         }
+        // A field that is a runtime *value* — a `Color` in a struct the crate declares — renders
+        // with the runtime's printer, so a theme struct prints as `karat run` prints it
+        // (`12 § 8.113`). A field that is a handle is the one shape still refused.
+        Ty::Struct(n) => match n.as_str() {
+            "Color" => format!("krt_buf_str(&b, krt_show_nv_Color({v}));"),
+            "Rect" => format!("krt_buf_str(&b, krt_show_nv_Rect({v}));"),
+            _ => {
+                return err(&format!(
+                    "`{{}}` on a struct field of type `{n}`: a handle has no rendering in the \
+                     `c` backend (docs/12 § 8.8)"
+                ))
+            }
+        },
         _ => {
             return err(&format!(
                 "`{{}}` on a struct field of type `{}`: the `c` backend renders words, doubles, \
@@ -6247,6 +6278,14 @@ static void krt_buf_add(krt_buf* b, const char* s, size_t len) {
     b->p[b->n] = 0;
 }
 
+/* A literal's length, counted once by the compiler. The printers below used to pass a number beside
+   a literal — `krt_buf_add(&b, "Rect { x: ", 10)` — and `11` for a ten-byte string reads one byte
+   past it, which printed `Rect { x:           ]` before v1.32's gate saw it (`12 § 8.113`). A
+   length that has to be counted by a person is a length that will be counted wrong. */
+static void krt_buf_lit(krt_buf* b, const char* s) {
+    krt_buf_add(b, s, strlen(s));
+}
+
 static void krt_buf_str(krt_buf* b, krt_str s) {
     if (s) krt_buf_add(b, s, strlen(s));
 }
@@ -6321,6 +6360,45 @@ static krt_str krt_show_bytes(krt_bytes x) {
     krt_buf_add(&b, t, strlen(t));
     return krt_buf_take(&b);
 }
+
+/* A `Color` and a `Rect` are values before they are pixels (`12 § 8.113`). These two typedefs
+   used to live inside the window runtime, which is only compiled into a crate that says
+   `use ui` — so a crate that computed a colour and never opened a window emitted C naming
+   `krt_color`, and `cc` answered `unknown type name 'krt_color'`, which is the backend's own
+   words about the backend's own bug (`12 § 4`). `Color::WHITE.r` reproduces that in four lines.
+   The window runtime uses these types and now finds them already defined. */
+typedef struct { int64_t r, g, b; } krt_color;
+typedef struct { int64_t x, y, w, h; } krt_rect;
+
+/* `{}` on one of them is the runtime's rendering, not a crate's: `karat run` prints
+   `Color { r: 1, g: 2, b: 3 }`, and a struct a crate declares gets its rendering from the crate
+   (`12 § 8.50`) while these get theirs from here, because the value is the runtime's
+   `krt_color` and the crate never wrote a field list (`12 § 8.64`, `12 § 8.113`). */
+static krt_str krt_show_nv_Color(krt_color v) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_lit(&b, "Color { r: ");
+    krt_buf_i64(&b, v.r, -1, 0);
+    krt_buf_lit(&b, ", g: ");
+    krt_buf_i64(&b, v.g, -1, 0);
+    krt_buf_lit(&b, ", b: ");
+    krt_buf_i64(&b, v.b, -1, 0);
+    krt_buf_lit(&b, " }");
+    return krt_buf_take(&b);
+}
+
+static krt_str krt_show_nv_Rect(krt_rect v) {
+    krt_buf b; krt_buf_init(&b);
+    krt_buf_lit(&b, "Rect { x: ");
+    krt_buf_i64(&b, v.x, -1, 0);
+    krt_buf_lit(&b, ", y: ");
+    krt_buf_i64(&b, v.y, -1, 0);
+    krt_buf_lit(&b, ", w: ");
+    krt_buf_i64(&b, v.w, -1, 0);
+    krt_buf_lit(&b, ", h: ");
+    krt_buf_i64(&b, v.h, -1, 0);
+    krt_buf_lit(&b, " }");
+    return krt_buf_take(&b);
+}
 "#;
 
 /// The window host, as C. Only a crate that draws pulls it in: `karat build` writes
@@ -6337,9 +6415,6 @@ const UI_RUNTIME: &str = r#"
 #if defined(_WIN32)
 #include <windows.h>
 #include <direct.h>
-
-typedef struct { int64_t r, g, b; } krt_color;
-typedef struct { int64_t x, y, w, h; } krt_rect;
 
 typedef struct krt_surf {
     HDC dc;
