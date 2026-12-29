@@ -139,6 +139,14 @@ treatment at the end of the call, so the two ways of setting a status agree.
 `str`: `len to_string to_upper to_lower trim repeat contains starts_with split parse`.
 `array`: `len push pop clear get join`. `int`/`float`: `to_string to_fixed abs floor`.
 
+Of those array methods, `pop` and `clear` are the two that make a vector *shorter*, and since v1.30
+they are lowered by the `c` backend as well as by this engine (`12 § 8.110`), with one rule that is
+part of the language and not of either runtime: **`pop` on an empty vector is `a[i]` with `i = -1`**,
+so it answers `error[E-0700]: index -1 is out of bounds for length 0` and status 70 rather than a
+unit, a zero or an empty string. `clear` answers `()` and keeps the capacity, so `clear` then `push`
+does not allocate a second buffer. `karat native` refuses both by name (its subset has no method on
+a growable array yet), and so does `karatc`, whose sentence is ``a method karatc does not lower``.
+
 `ui`: `Canvas::{width height frame fps fill clear fill_rect vgrad round_rect circle ring line
 text_at}`, plus `App::new`, `App::on_draw`, `Color::rgb`, `Rect::new`, `Exit::{Close, Next}`.
 

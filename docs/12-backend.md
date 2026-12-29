@@ -161,7 +161,6 @@ backend fails loudly instead of emitting something that compiles and means somet
 | `App::size`, and a tuple anywhere else | a tuple has no layout here: it would need a struct per arity and `.0`/`.1` in the field rule (§ 8.8) |
 | `asm!(…)` and unknown macros | there is no lowering, and guessing one is how a compiler lies |
 | an expression whose type cannot be inferred | the emitted C must be types-first; guessing silently changes results |
-| `.pop`/`.clear` and the other mutating array methods | `push` *is* lowered (§ 8.21): it grows the buffer and withdraws the length proofs after it. `pop` and `clear` shrink, and a shrink changes the same premise in the other direction with no caller to re-check against (§ 8.7) |
 | `?`, `try`, `resume` | effect handlers are `02 § 5`; not lowered |
 | a recursive `gpu_run` kernel | OpenCL has no recursion, and a device program that recurses does not build (§ 9) |
 | a chunk function that touches the runtime — `println!`, any other macro, a method such as `to_string`, `parse`, `len`, `now_ms`, allocation | the device has no stdio, clock or heap. The device keeps `abs`/`min`/`max` and the operators, and nothing else (§ 9). A method or macro that slipped through would emit a call the device compiler rejects, and a rejected device program is a *silent* CPU fallback — so it is refused at the call site instead |
@@ -797,12 +796,14 @@ established, and the analysis trusts `req`.
 
 **Why the length cannot move.** A bounds proof is only as good as the premise that `len` did not
 change between the proof and the access. In this backend the premise is structural rather than
-proven: `n` is written once at construction, the buffer's *address* never changes, and the
-operations that would move the length (`.push`, `.pop`, `.clear`) are refused by name (§ 4). The
-interpreter does have them, so a program that grows an array is legal under `karat run` and
-refused by `karat build` — a refusal with a line, which is the documented difference between the
-two engines, not a silent divergence. Note the asymmetry and why it is the right one: writing
-`a[i]` is allowed because it cannot change `n`; growing is refused because it can.
+proven: `n` is written once at construction, and the three operations that would move it — `.push`,
+`.pop`, `.clear` — are lowered *as statements that revoke the proof* rather than as expressions
+inside one (`§ 8.21`, `§ 8.110`). After any of them the length fact on that array is gone and the
+next `a[i]` is a checked read again, which is why `examples/physics` reports `index: 0 proved, 29
+kept, 1 assumed` where `examples/index`, which never grows or shrinks, reports `5 proved`. Note the
+asymmetry and why it is the right one: writing `a[i]` does not touch `n` and is free of the
+reread; moving `n` costs exactly one revocation, and that is the price of `push`/`pop`/`clear` being
+available at all.
 
 What that rule is *not*: a borrow checker. A real one would let the proof survive a mutable
 borrow, because it could say "this slice is exclusively yours until the loop ends"; with no
@@ -827,7 +828,6 @@ What is left, all refused **by name with a file and a line**, none of them silen
 | `karat run` accepts | `karat build` says | what it would take |
 |---|---|---|
 | a closure anywhere but the one `on_draw` argument | `this closure has no lowering: on_draw is the one place the c backend takes a closure` | a capture list for every closure, an environment struct per closure type, and an indirect-call ABI — § 8.23 does the `on_draw` half with file-scope slots, which is enough because there is exactly one callback and it lives as long as the process |
-| `.pop`/`.clear` | `` `pop` is not a method the `c` backend implements`` | a shrink rather than a growth: `push` proves the model by withdrawing the length proofs it invalidates (§ 8.21), and there is no equivalent move for a length that shrinks under a proof already made |
 | `App::size` (a tuple) | `` `App::size` answers a tuple, which the c backend has no layout for `` | a struct for every tuple arity and `.0`/`.1` in the field rule — the front end already needs a tuple *expression* before the backend can be asked |
 | `{}` on a runtime value (`Color`, `Rect`) | `` `{}` on a `Color`: a runtime type has no rendering in the `c` backend yet; `karat run` prints `Color { … }` `` | a `krt_show_N_Color` per runtime type, emitted the way `krt_show_S_…` is for a struct a crate declares (`§ 8.50`) — the value is the runtime's `krt_color`, so the rendering has to be the runtime's too (`§ 8.64`) |
 | `asm!`, effect handlers, the OS and socket half of `vendor/core` and `vendor/net` | one line each (`§ 4`) | an assembler, a runtime for effects, and syscall bodies — none of them is a compiler question |
@@ -836,7 +836,9 @@ What is left, all refused **by name with a file and a line**, none of them silen
 
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
 any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
-written, allocated with `zeros`, grown with `push`, in a field, in a parameter, in a return type,
+written, allocated with `zeros`, grown with `push`, **shrunk with `pop` and `clear` since v1.30**
+(`§ 8.110`, including the decision that an empty `pop` is the index obligation), in a field, in a
+parameter, in a return type,
 `&T`/`&mut T` parameters with the borrow the emitter adds at each call site (§ 8.20), `str.split`
 (§ 8.22), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
 `continue`, `return`, recursion, methods on structs, `req`/`ens`/`invariant`, and every builtin in
@@ -2454,8 +2456,8 @@ by `.field`, recorded as the struct-array row (`12 § 8.42` next).
 
 `examples/physics` writes `out.push(bodies[i].p)` — an array of struct addresses that grows while
 the loop runs. There was no `push` at all: `.push` fell through `rt_method_kind` and came back as
-`check 63`, "that is not a struct". `.push`/`.pop`/`.clear` have been refused *by name* on the C
-side since `12 § 8.7`, and `13`'s alias stance says a growing array must be legal in both engines
+`check 63`, "that is not a struct". `.pop`/`.clear` were refused *by name* on the C side
+then (`12 § 8.7`; lowered in v1.30, `12 § 8.110`), and the alias stance says a growing array must be legal in both engines
 or in neither; `karat run` and the C backend already both accept `push`, so the direct backend was
 the one out of step.
 
@@ -4080,13 +4082,15 @@ numbers pushed and read, cleared, two more pushed into the *same* buffer and rea
 six lines of output, identical from stages 0, 1 and 2 and checked against the expectation written
 from the spec before the image existed (`bootstrap/karatn.ps1`, `12 § 8.11`).
 
-**What is not here is `pop`.** The evaluator answers `unit` for a `pop` on an empty array
-(`interp.rs`), and an image has no unit kind: the honest lowerings are "0", "an empty string",
-and "a trap", and each of the three is a different language. A `pop` that answers 0 would make
-`let x = a.pop(); println!("{}", x)` print `0` where `karat run` prints nothing, which is the
-one thing this repository does not do; so the method stays refused by name (`check 64`) and the
-decision — which of the three an empty `pop` is — is rung A of `00 § Path to applications and an
-OS`.
+**What was not here then was `pop`, and the reason was a decision, not a lowering.** The evaluator
+answered `unit` for a `pop` on an empty array, and an image has no unit kind: the honest lowerings
+are "0", "an empty string", and "a trap", and each of the three is a different language. A `pop` that
+answers 0 would make `let x = a.pop(); println!("{}", x)` print `0` where `karat run` printed
+nothing, which is the one thing this repository does not do; so the method stayed refused by name
+(`check 64`) until v1.30 decided it. The decision is the third one, and it is not a new rule: a
+`pop` is the read at `n - 1`, so an empty one is the index obligation `12 § 8.7` already defines, and
+both engines now answer `error[E-0700]: index -1 is out of bounds for length 0` with status 70
+(`12 § 8.110`).
 
 ### 8.70 `--bare` — an image that asks the loader for nothing
 
@@ -7199,6 +7203,134 @@ Before this delivery, the table was a kernel's object a crate could describe; af
 a block the crate writes, every field of it is read back, the selectors in it are the ones the
 machine is already using, and what is left on the wrong side of the wall is not the table — it is the
 one instruction that would make it live.
+
+### 8.110 A vector that shrinks: `pop`, `clear`, and a decision about the empty one
+
+`push` was one direction. A vector could grow, and the growth was paid for by withdrawing the length
+fact it invalidated (`§ 8.21`): the analysis had proved `a[i]` safe against a length, `push` changes
+that length, so the fact goes and the next read is kept as a check. This delivery closes the other
+direction, and the interesting part is not the two functions — it is the question `07 R114-02`
+recorded as open: **what does `pop` answer on an empty vector?**
+
+Three answers were possible and all three were defensible: `0`, on the argument that a `pop` is
+total; an empty string or a zero of the element type, on the argument that a container returns
+"nothing" of its own type; or a **trap**, on the argument that `pop` is not a query at all. The third
+one is what shipped, because it is the only one that is already written down: `pop` on a vector of
+length `n` is the read at `n - 1`, i.e. `a[i]` with `i = -1`, and `a[i]` is the obligation `§ 8.7`
+defines. A trap therefore costs no new code, no new diagnostic and no new status — it is the
+existing sentence with the two numbers that actually apply:
+
+```
+error[E-0700]: index -1 is out of bounds for length 0
+```
+
+status 70, in both engines. The alternative was worse than it looks: `byte_at` is the one read the
+language makes *total* (`01 § 19`, and it is total because a scanner must not check before reading),
+so a total `pop` would have put a total read beside a checked read in the same language and made
+"which reads are questions" a matter of the method's name. `pop` is a read, so it is checked.
+
+The two methods, in the runtime:
+
+```c
+static const void* krt_arr_pop(krt_arr* a, int64_t esz);   /* n -= 1, answer the last element */
+static void krt_arr_clear(krt_arr* a);                    /* n = 0, capacity untouched */
+```
+
+`krt_arr_pop` answers a pointer into the buffer, not a copy: the element is still there after the
+length drops, so the dereference is a read of live memory, and the emitter casts it to the element
+type and copies it out. `krt_arr_clear` writes one word. Capacity stays, which is what makes
+`clear` then `push` one allocation and not two — `examples/vec` prints the digit that shows it.
+
+In the emitter (`cgen.rs`, `fn method`) both are intercepted **before any method dispatch**, because
+both need the receiver's *place* rather than its value — the same reason `push` is handled as a
+statement (`§ 8.21`) — and both revoke the length fact for a plain-path receiver (`arrlen.remove`,
+`env` to `TOP`): a length that went *down* is a length no earlier proof covers either. `ty_of`
+answers the element type for `pop` and `()` for `clear`, which is the one array method whose type
+cannot be named without the receiver's.
+
+Measured, on the crate a reader can open (`examples/vec`, 76 lines including its 24-line header):
+
+| engine | what it does |
+|---|---|
+| `karat check` | exit 0, 1 crate / 1 file, 0 error, 0 warning |
+| `karat run` | 11 lines, exit 0 — the digits are in the crate's header comment |
+| `karat build` | exit 0, a 267,785 B `vec.exe` (77,525 B of C) from 261 KB, `index: 0 proved, 1 kept, 1 assumed` |
+| its binary | the same 11 lines, byte for byte, exit 0 |
+| `karat native` | exit 3: ``direct backend: the method `pop` is not in the direct subset yet (docs/12 § 8.8)`` |
+| `karatc` | exit 65, 12 errors, first line ``line 34: a method karatc does not lower (at `}`)``, 3,496 B of half-built C |
+
+The `--empty` path is the trap, in both engines: `karat run examples/vec -- --empty` and the binary
+run with `--empty` each print `len 0`, then `error[E-0700]: index -1 is out of bounds for length 0`,
+and each exits 70. One difference is worth writing down rather than smoothing over: the evaluator
+writes a formatted line whole, while the image writes the literal before the slot, so the image has
+already put `top ` on stdout when the trap fires. It is the same fact `§ 8.93` records about
+`println!` in a bare image — output is a sequence of writes, not lines — and the gate asserts the
+sentence and the status, not the partial line.
+
+`tests/proofs.ps1` holds both halves: `vec-clear` (shrink, then grow, both engines agreeing) and
+`pop-empty` (through the same `New-Index-Case` helper the index traps use, so E-0700, status 70 and a
+`krt_arr_pop` in the emitted code are asserted together). The audit is now **22 crates, 133
+comparisons, 0 failures**; `bootstrap/subset.ps1` lists `examples/vec` among the refused, **25** crates
+now; and the emitted runtime moved `bootstrap/karatc/krt_runtime.h` from 92,011 to 92,892 B, which
+`bootstrap/selfhost.ps1` checks byte for byte before it checks anything else.
+
+**What this buys and what it does not.** A program can now push, pop and empty the same vector in
+both reference engines, with one rule for "what does it answer when there is nothing to answer with".
+What rung A of `00 § Path` still lists is `insert` and `remove` — a removal from the middle, which is
+a *copy* and a second width to get right — and `karat native`, whose subset has no method on a
+growable array at all (`§ 8.8`).
+
+### 8.111 One statement, two orders: where an argument's side effects run
+
+The crate above found a second defect, and it is the more serious of the two, because nothing about
+it crashes. `println!("{} {}", v.len(), v.pop())` is one statement with two halves, one reading the
+length and one changing it. The interpreter evaluates left to right, as written: `len 4`, then
+`pop 16`. The image printed
+
+```
+len 3 top 16
+```
+
+— the length the vector had *after* the pop. Both numbers are numbers a program could produce, so no
+crash, no assertion, no difference in status: two answers to one program, and the side that was
+wrong was the compiled one.
+
+The mechanism is the emitter's own convenience. Anything with side effects in expression position —
+a call, a `rand`, a `pop` — is emitted as a *statement* pushed onto `pre`, and `pre` is flushed
+**above the enclosing statement**, because the C expression being built cannot contain a statement.
+So the mutation ran before the whole `printf` line, including before the argument that read what it
+was about to change. C's argument evaluation order is unspecified, but that is not the problem here:
+by the time the C was evaluated, the mutation had already happened.
+
+Three fixes, one per shape the defect took, all of them in `cgen.rs`:
+
+- **Format slots** (`macro_call_slots`): a slot's own statements are spliced into the print list
+  *at the slot's position* — so the text before it is written before it — and the slot's value is
+  read into a temp at that point. This is what makes `println!("{} {}", v.len(), v.pop())` two
+  ordered reads rather than one expression.
+- **Call and method arguments** (`args_ordered`): the index into `pre` is recorded before each
+  argument; after all of them are rendered, the arguments are walked backwards and any argument that
+  a *later* one rendered statements under is captured into `T arg_N = <value>;` inserted at the
+  point where its own statements ended. Backwards, so the insert positions stay valid; skipped for a
+  value that is already an address (`&(x)`, `&tmp`) or a dereference, because copying a pointer into
+  a temp of the pointee's type is a C error, not a fix.
+- **Binary operators** (`binary`): if the right operand emitted statements, the left operand's value
+  is captured into `T lhs_N = <left>;` inserted at the mark taken before the right operand was
+  rendered — after the left's own statements, before the right's.
+
+`&&` and `||` are deliberately left alone, and the reason is measured rather than assumed: both
+engines evaluate the right operand eagerly (a probe whose right operand prints, guarded by a false
+left one, prints from `karat run` and from the image alike), so there is no short-circuit to
+preserve and the plain `(l && r)` the emitter writes is the semantics both engines have.
+
+The gates that would have caught it, and now do: `vec-order-slot`, `vec-order-args`
+(`mix(v.len(), v.pop())`) and `vec-order-binop` (`v.len() * 10 + v.pop()`) in `tests/proofs.ps1`,
+each built twice (`-ftrapv` included) and compared against the interpreter — and `examples/vec`'s
+own first four lines, which is the same statement in a file a reader can open. The cost is one temp
+per argument whose read a later argument's statements would otherwise overtake; the emitted C for
+`examples/vec` shows seven `slot_N` temps and the eight `pop_N` temps the method itself needs, in a
+program that prints eleven lines.
+
 ### 10.1 The four requirements that are met today
 
 These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the

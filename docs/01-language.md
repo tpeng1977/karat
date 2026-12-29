@@ -472,6 +472,7 @@ mechanical form of D2: if a construct is in the left column, the right column mu
 | `unsafe(reason: "…") { }`, `unsafe(reason: "…") fn` | § 5 |
 | `klog!`, `vec!`, `assert!` | § 13 |
 | `match`, `for x in [..]`, `while`, `loop`, `?`, `if let` | § 1, § 3, § 13 |
+| `a[i]`, `a[i] = v`, `a.push(x)`, `a.pop()`, `a.clear()`, `a.len()` | § 2, `11 § 4`, `12 § 8.7`, `12 § 8.110` |
 | integer arithmetic and `as` | § 11 |
 | `#[repr(C)]`, `#[repr(bitfields)]` | § 11 |
 | `mode = "proved"`, `backend = …`, `profile = …`, `[[axiom]]` | § 8, `04 § 2` |

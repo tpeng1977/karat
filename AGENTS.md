@@ -3162,3 +3162,33 @@ own C at **573,042 B**; `bootstrap/ladder.ps1` **7/7** — stage 1 **573,042 B**
 **24 refused by name**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **525 ok / 0 fail**
 (§19 adds twenty-eight rows: the crate's bytes and transcript, the status twice, the three ModRM
 bytes, the two builds agreeing, and six engines' refusals). `docs/` is 13 files, **13,469 lines**.
+## Baseline, re-measured 2026-12-29, after a vector learned to shrink
+
+`.pop` and `.clear` are lowered by the `c` backend (v1.30), and the empty `pop` is a decided
+question rather than a deferred one: it is the read at `n - 1`, so it answers
+`error[E-0700]: index -1 is out of bounds for length 0` with status 70 in both engines, which is
+the obligation `12 § 8.7` already has (`12 § 8.110`). The crate written to prove it found a worse
+defect in its own first line — `println!("{} {}", v.len(), v.pop())` printed `len 4` from the
+evaluator and `len 3` from the image, because every pre-statement was flushed above the whole
+statement — and that is fixed in three shapes: format slots, call/method arguments and binary
+operands each capture the value where it was read (`12 § 8.111`). `&&`/`||` stay `(l && r)`:
+a probe shows both engines are eager about the right operand, so there is no short-circuit to
+preserve.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **46 crates / 48 files** (0 error,
+4 warning — the four `W-0501` in `karatn`'s own source); `diff` **107 files / 193,451 tokens / 0**;
+`shape` **107 files / 1,354 items / 0** (one declaration form skipped); `census` **107 files / 878
+functions / 18,463 statements / 0**; `tests/run.ps1` 6/6; `tests/agree.ps1` **45 checks / 0
+failures** (11 crates within `karatc`'s subset, 30 refused with a named error); `tests/native.ps1`
+**26/26** over 328,704 B of image; `tests/proofs.ps1 -Fuzz 30` **22 crates / 133 comparisons / 0
+failures** (`vec-order-slot`, `vec-order-args`, `vec-order-binop`, `vec-clear` and `pop-empty` are
+the five new ones); `tests/bench.ps1` four kernels inside their ceilings; `bootstrap/selfhost.ps1`
+the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4, with `bootstrap/karatc/krt_runtime.h`
+at **92,892 B** — it drifted by 19 lines when `krt_arr_pop` and `krt_arr_clear` joined the runtime,
+and the gate's first check caught it before it reached the fixpoint; `bootstrap/karatn.ps1`
+**191/191**, with `karatn` at **889,856 B** from the direct backend and **882,916 B** through `c`,
+and `karatn`'s own C at **573,042 B**; `bootstrap/ladder.ps1` **7/7** — stage 1 **573,042 B** of C,
+stage 2 **567,318 B**, stage 3 and the fixpoint **1,143,296 B**, `karatc` as machine code
+**341,504 B**; `bootstrap/subset.ps1` **11/11** compiled and identical to `karat run`, **9/9** by
+the `c` backend (`vec` is the ninth), **25 refused by name**; `bootstrap/gui.ps1` **21/21**;
+`bootstrap/no-os.ps1` **525 ok / 0 fail**. `docs/` is 13 files, **13,643 lines**.

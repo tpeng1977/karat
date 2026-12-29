@@ -1,3 +1,63 @@
+## v1.30 — a vector that shrinks: `pop`, `clear`, and one statement's arguments run in the order written
+
+`v1.29` closed on the one instruction that would make a crate-built table live. This delivery leaves
+the ring boundary alone and closes a gap that was on the application side of it: a collection could
+grow and could be emptied, but nothing could take an element *off* the end — `.pop` was refused by
+name (`12 § 8.8`), with a note saying the reason was not code but a missing decision.
+
+**The decision.** `pop` on a vector of length `n` is the read at `n - 1`, so an empty one is `a[i]`
+with `i = -1`: the obligation `12 § 8.7` already defines. It therefore answers the sentence that
+obligation already has — `error[E-0700]: index -1 is out of bounds for length 0`, status 70 — in
+both engines, rather than `()`, `0` or an empty string. A total `pop` would have put a total read
+beside `byte_at`, the one read this language makes total on purpose (`01 § 19`).
+
+**Two runtime functions and two interception points.** `krt_arr_pop(krt_arr*, esz)` answers a
+pointer into the buffer and decrements the length; `krt_arr_clear(krt_arr*)` writes the length word
+and keeps the capacity. `cgen.rs`'s `fn method` catches both before any dispatch, because both need
+the receiver's *place*, and both revoke the length fact a later `v[i]` would rest on — the same move
+`push` makes in the other direction (`12 § 8.21`). `ty_of` answers the element type for `pop`.
+
+**The crate found a second defect, in its own first line.** `println!("{} {}", v.len(), v.pop())`
+printed `len 4` from `karat run` and `len 3` from the image. The emitter hoists anything with side
+effects onto `pre`, and `pre` is flushed above the whole statement — so the mutation ran before the
+argument that read what it was changing. Nothing crashed; one engine was one step ahead of the
+other, which is the failure mode that prints a plausible number. Three fixes: format slots splice
+their statements at their slot position and read their value there; call and method arguments record
+where each argument started in `pre` and, walking backwards, capture any argument a later one
+emitted statements under; binary operators insert the left operand's capture at the mark taken
+before the right operand was rendered. `&&`/`||` are left as `(l && r)` because a probe showed both
+engines are eager about the right operand — the gap the first draft was going to name does not
+exist.
+
+```
+len 4 top 16
+len 3 top 15
+len 2 top 8
+len 1 top 4
+empty? len 0
+after clear len 0
+after clear+push len 1 v0 3
+3 gamma beta
+left 1
+key 9 len 1
+len 0
+```
+
+`examples/vec` is 76 lines and prints those eleven lines byte for byte from `karat run` and from a
+**267,785 B** `vec.exe` (**77,525 B** of C) — including the `[str]` stack and the `[Item]` stack,
+which prove the element type comes from the elements and that a struct element is copied out of the
+buffer. `--empty` ends both engines at the E-0700 sentence and status 70, and the image has already
+written `top `, because it writes the literal before the slot (`12 § 8.110`). The crate is the
+ninth row of `bootstrap/subset.ps1`'s built table — the binary's stdout compared line for line with
+the evaluator's — and the twenty-fifth of its refused table, because `karatc` does not lower the two
+methods.
+
+`tests/proofs.ps1` gains four cases: `vec-clear`, `vec-order-slot`, `vec-order-args`,
+`vec-order-binop` (all `agree`, all rebuilt with `-ftrapv`), and `pop-empty` through the same
+`New-Index-Case` helper the index traps use. The audit is **22 crates / 133 comparisons / 0
+failures**; `bootstrap/selfhost.ps1` caught the runtime header drifting by 19 lines (92,011 →
+**92,892 B**) before it caught anything else, and the fixpoint is unchanged at **159,399 B**, FNV-1a
+`D53FB452B7EE1D43`.
 ## v1.29 — `lgdt` loads a table a crate builds: ten descriptors, and a privilege decided first
 
 `v1.28` closed on the part of a ring change that belongs to ring 0: "an `iretq` whose `CS` names

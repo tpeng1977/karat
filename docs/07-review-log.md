@@ -2904,7 +2904,7 @@ had measured and a gate that had been silently unable to finish.
   empty `pop`; an image has no unit kind. Lowering it as 0, as an empty string, or as a trap are
   three different languages, and the repository's rule is to state the decision before taking it.
   Refused by name (`check 64`), named in `12 § 8.69`, and listed as rung A of the new roadmap.
-  `kept`, with a decision required.
+  `kept`, with a decision required — **and decided in v1.30**: a `pop` is the read at `n - 1`, so an empty one answers `error[E-0700]: index -1 is out of bounds for length 0` and status 70 in both engines, and `12 § 8.110` is the section. `fixed`.
 - **R114-03 — "any application and an OS" was an ambition, not a document.** It is now
   `00 § Path to applications and an OS`: six rungs, each with today's measured state and the exit
   criterion that would move it, ordered by what buys application capability first and saying
@@ -4712,4 +4712,63 @@ last four rows.
   `karatn` and `ladder` re-measured because the compiler's own source moved; `00 § Canonical
   numbers` says **37** example crates, **11 of 37** compiled by `karatc`, **26** refused, and 45
   crates (47 files). Twelve numbers, one crate of 132 lines and ten lines in a compiler.
+  `fixed`.
+## Pass 155 — v1.30, a vector that shrinks, and one statement with two orders (2026-12-29)
+
+- **R155-01 — the question `R114-02` left open is now answered, and the answer cost no new code.**
+  "What does `pop` answer on an empty vector?" had three defensible answers (`0`, a zero of the
+  element type, a trap) and the repository's rule is to state the decision before taking it. The
+  decision is the trap, because `pop` on a vector of length `n` *is* `a[i]` with `i = n - 1`, so an
+  empty one is `i = -1` — the obligation `12 § 8.7` already defines, with the sentence and the status
+  already written down. A total `pop` would have put a total read beside `byte_at`, the one read this
+  language deliberately makes total (`01 § 19`), and made "which reads are questions" a property of a
+  method's name. `12 § 8.110`. `fixed`.
+- **R155-02 — the crate that closed `pop` found a defect of a worse kind, in its own first line.**
+  `println!("{} {}", v.len(), v.pop())` printed `len 4` from the evaluator and `len 3` from the
+  image: the emitter hoists anything with side effects onto `pre`, and `pre` is flushed above the
+  *whole statement*, so the mutation ran before the argument that read what it was changing. No
+  crash, no assertion, no status difference — two answers to one program, and the compiled side was
+  the wrong one. Three fixes, one per shape: format slots splice their statements at their own
+  position and read their value there; call and method arguments record the `pre` index before each
+  one and, walking backwards, capture any argument that a later one emitted statements under; binary
+  operators insert the left capture at the mark taken before the right operand. `12 § 8.111`. `fixed`.
+- **R155-03 — `krt_runtime.h` drifted by 19 lines, and the gate said so before it said anything
+  else.** `bootstrap/selfhost.ps1`'s first check compares the checked-in header against
+  `karat build --emit-runtime`, and the first run of this delivery failed exactly there — *not* at
+  the fixpoint, which was still byte-identical at 159,399 B. Regenerating the header (92,011 →
+  92,892 B) turned the gate green with no other change. This is the gate working as designed: a
+  runtime function added to `cgen.rs` is a claim about a file in the repository, not only about code.
+  `fixed`.
+- **R155-04 — `00 § Canonical numbers` was carrying four numbers one version stale, and nothing had
+  noticed.** Rows 64 and 65 still said 888,832 B / 1,142,784 B / 882,404 B / 572,675 B, all measured
+  before v1.29 added `lgdt` to `karatn`'s source; the current measurements are 889,856 / 1,143,296 /
+  882,916 / 573,042. The lesson is about the cadence, not the arithmetic: a version that changes a
+  compiler's *source* invalidates the sizes derived from it even when that version's own text is
+  about something else, so those rows have to be re-read at every delivery, not only at the one that
+  moved them. `fixed`.
+- **R155-05 — a claim was withdrawn after one probe, not after an argument.** The first draft of
+  `12 § 8.111` was going to name `&&`/`||` as a remaining gap: the right operand's statements are
+  hoisted, so it would run unconditionally. The probe — a right operand that prints, guarded by a
+  false left one — printed `called` from `karat run` *and* from the image, in that order, in both
+  engines. Both engines are eager, so there is no short-circuit to preserve and the plain
+  `(l && r)` the emitter writes is the semantics this language has. The paragraph now says that,
+  with the measurement beside it. A gap that does not exist is a worse document than a gap that
+  does. `fixed`.
+- **R155-06 — the trap's transcript differs by ten bytes before the sentence, and the difference is
+  named rather than smoothed.** On `--empty` both engines print `len 0` and both end at
+  `error[E-0700]: index -1 is out of bounds for length 0` with status 70 — and the image has already
+  written `top ` when it gets there, because it writes the literal before the slot, while the
+  evaluator writes a formatted line whole. `12 § 8.110` says so, and the gate asserts the sentence
+  and the status rather than the partial line, which is the same fact `12 § 8.93` records about
+  `println!` in a bare image. `fixed`.
+- **R155-07 — one crate and one script move twelve numbers, again.** `check` **46 crates / 48 files,
+  0 error, 4 warning**; `diff` **107 files / 193,451 tokens / 0**; `shape` **107 files / 1,354 items /
+  0** (one declaration form skipped); `census` **107 files / 878 functions / 18,463 statements / 0**;
+  `native` **26/26 over 328,704 B**; `proofs -Fuzz 30` **22 crates / 133 comparisons / 0** (was 21 and
+  123); `gui` **21/21**; `subset` **11/11 + 9/9 + 25 refused** (was 8/8 and 24 — `vec` is the ninth
+  *built* row, so the feature is compared byte for byte against the evaluator, and the twenty-fifth
+  refused); `agree` **45 checks / 0 failures, 11 within `karatc`'s subset, 30 refused** (was 44 and
+  29); `selfhost` fixpoint **159,399 B / FNV `D53FB452B7EE1D43`**, 4/4; `ladder` **7/7**; `karatn`
+  **191/191**; `no-os` **525 ok / 0 fail**; `docs` is **13,643 lines**. `00 § Canonical numbers` says
+  **38** example crates, **11 of 38** compiled by `karatc`, **27** refused, 46 crates (48 files).
   `fixed`.
