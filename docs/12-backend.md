@@ -85,7 +85,7 @@ a value, `match` as a value, casts (`as u8` truncates like the interpreter), una
 `println! print! eprintln! format! vec! assert! assert_eq! panic!`.
 
 Methods the backend knows: `str` → `len to_string to_upper to_lower trim repeat contains
-starts_with ends_with parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
+starts_with ends_with find replace parse join`; `i64` → `to_string abs`; `f64` → `to_string to_fixed abs
 floor`; `bool` → `to_string`; arrays → `join len`. Builtins: `len abs min max sqrt sin cos tan
 atan2 floor ceil round pow now_ms sleep_ms read_file write_file byte_at substr args arg cores
 par_run gpu_run gpu_device zeros bytes set_byte write_bytes read_bytes exit thread_start thread_join`.
@@ -839,7 +839,8 @@ any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a
 written, allocated with `zeros`, grown with `push`, **shrunk with `pop` and `clear` since v1.30**
 (`§ 8.110`, including the decision that an empty `pop` is the index obligation), **edited in the
 middle with `insert` and `remove` since v1.31** (`§ 8.112`), **a `Color` and a `Rect` as values —
-computed without a window, held in a struct, printed — since v1.32** (`§ 8.113`), in a field, in a
+computed without a window, held in a struct, printed — since v1.32** (`§ 8.113`), **`str.ends_with`,
+`find` and `replace` since v1.33** (`§ 8.115`), in a field, in a'
 parameter, in a return type,
 `&T`/`&mut T` parameters with the borrow the emitter adds at each call site (§ 8.20), `str.split`
 (§ 8.22), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
@@ -7484,6 +7485,45 @@ after you know where the statements go".
 general lesson is one the review log has recorded twice already (`R155-02`, `R156-05`) and states
 once more here: a change that reorders statements owes a case in which the reordering is observable,
 and "no crate does that" is a fact about the crates, not about the language.
+### 8.115 Three questions a text program asks, and a table that was a claim
+
+The three a program asks when it reads a path, a config line or a log: does this end with that
+(`ends_with`), where is this (`find`), and what does it look like with that replaced (`replace`).
+The evaluator answered none of them — `error: runtime: strings have no method` — and the `c` backend
+refused `ends_with` **after** its type table had already answered `bool` for it:
+
+```
+error[E-0001]: `c` backend: `ends_with` is not a method the `c` backend implements
+```
+
+That is the same species as `§ 8.113`'s typedef one level over: a table that *types* a name the
+backend then refuses is a claim dressed as a fact, and `karat check` accepted a program that neither
+engine would run. What was missing was not a table row but the method, in both engines, in one
+version.
+
+| call | the evaluator | the emitted C |
+|---|---|---|
+| `s.ends_with(x)` | `s.ends_with(needle)` | `(strlen(S) >= strlen(X) && strcmp(S + strlen(S) - strlen(X), X) == 0)` — one comparison, inlined; a suffix of length zero is a suffix |
+| `s.find(x)` | `s.find(needle)`, `Some(i) => i`, `None => -1` | `krt_str_find(S, X)` — `strstr`, and `(int64_t)(hit - s)` or `-1` |
+| `s.replace(x, y)` | `s.replace(from, to)` | `krt_str_replace(S, X, Y)` — `strstr` in a loop, every non-overlapping occurrence, left to right |
+
+**The three answers are total, and the empty needle has one rule.** `find` answers an offset or
+`-1`, the shape `byte_at` already answers for an index out of range, so a program tests the number
+it has instead of a variant it does not. `len` is bytes (`§ 2`), so the offset `strstr` finds is the
+offset a program's `substr` can use. For the empty needle `replace` follows `str::replace` — `to`
+before the first byte, between every pair, and after the last, so `"abc".replace("", "-")` is
+`-a-b-c-` — because the language's `str` is a byte string and Rust's rule for it is the one a
+reader arrives with; `ends_with("")` is `true` and `find("")` is `0` by the same reasoning, which
+the gate case pins rather than leaving to a definition.
+
+**Measured.** `tests/proofs.ps1` holds one case, `str-find-replace`, that asks every shape at once —
+a suffix that matches and one that does not, the empty suffix, a needle at 2, a needle that is not
+there, the empty needle, every occurrence replaced, none replaced, and a path with its directory
+removed — and `-ftrapv` and the evaluator print the same ten lines, byte for byte. The header
+`bootstrap/selfhost.ps1` reads first moved 97,093 → 98,410 B and 2,502 → 2,541 lines. `karat check`
+accepts the case with `0 error(s)`, which is the half that was wrong before: the table has to agree
+with the engines, or it is a third opinion about a language with two.
+
 ### 10.1 The four requirements that are met today
 
 These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the

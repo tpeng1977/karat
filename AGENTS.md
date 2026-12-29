@@ -3256,3 +3256,33 @@ within `karatc`'s subset, 30 refused); `bootstrap/selfhost.ps1` the C fixpoint a
 **13,910 lines**; `tools/karat` **17,567 lines** in 11 files (`cgen.rs` 6,987). The two documents
 that had to move with it were `00 § Canonical numbers` (the `tools/karat` size, the 149, the
 documents' line count) and the tables of `12 § 8.8` and `12 § 8.64`.
+
+## Baseline, re-measured 2026-12-29, after `str` learned to answer three questions
+
+The three methods a text program asks of a path or a log line — does this end with that, where is
+this, and what is this with that replaced — existed in neither engine. What existed was a row in
+`cgen::expr_ty` that answered `bool` for `ends_with`, so `karat build` printed `` `ends_with` is not
+a method the `c` backend implements `` and the evaluator printed `error: runtime: strings have no
+method`, while `karat check` (which types a method call without resolving its name) reported
+`0 error(s)`. Three methods landed in both engines in one version: `ends_with` inlined to one
+`strlen`/`strcmp` comparison, `krt_str_find` answering a byte offset or `-1` the way `byte_at`
+answers a number out of range, and `krt_str_replace` looping `strstr` left to right with the empty
+needle following `str::replace` (`12 § 8.115`). The runtime is one translation unit, so the new
+functions had to be written after `krt_buf_take` — above `krt_buf` was `unknown type name`, above
+`krt_buf_take` was `implicit declaration of function`.
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **46 crates / 48 files, 0 error /
+4 warning**; `diff` **107 files / 193,653 tokens / 0**, `shape` **107 / 1,355 / 0**, `census`
+**107 / 879 functions / 18,480 statements / 0**, `tests/run.ps1` **6/6** — all four unchanged,
+because this version adds no Karat source. `tests/proofs.ps1 -Fuzz 30` **22 crates / 151
+comparisons / 0 failures** (149 → +2 for `str-find-replace`, which prints ten lines and compares
+them against `-ftrapv` and the evaluator); `krt_runtime.h` **98,410 B / 2,541 lines** (97,093 /
+2,502), which `selfhost.ps1` checks first; `tests/native.ps1` **26/26 over 328,704 B**;
+`tests/agree.ps1` **45 checks / 0 failures** (11 within `karatc`'s subset, 30 refused);
+`bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4;
+`bootstrap/ladder.ps1` **7/7**; `bootstrap/karatn.ps1` **191/191**; `bootstrap/subset.ps1` **11/11 +
+9/9 + 25 refused**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **525 ok / 0 fail**;
+`tests/bench.ps1` inside its ceilings. `docs` is **13,980 lines**; `tools/karat` **17,647 lines** in
+11 files (`cgen.rs` 7,045). The two documents that had to move with it were `00 § Canonical
+numbers` (the `tools/karat` size, the 151, the documents' line count) and the method string and
+semantics of `11 § 4`, with `01 § 14` gaining the coverage row.

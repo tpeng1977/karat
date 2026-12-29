@@ -136,7 +136,11 @@ value through unchanged (the platform keeps eight bits). It is what a driver ans
 numbers are asserted by `bootstrap/karatn.ps1`. A program whose `main` returns `i64` gets the same
 treatment at the end of the call, so the two ways of setting a status agree.
 
-`str`: `len to_string to_upper to_lower trim repeat contains starts_with split parse`.
+`str`: `len to_string to_upper to_lower trim repeat contains starts_with ends_with find replace
+split parse`. The last three arrived in v1.33 and answer a program's three text questions: `ends_with`
+is a suffix test, `find` is the byte offset of the first occurrence or `-1`, and `replace` follows
+`str::replace` — every non-overlapping occurrence, and for an empty needle `to` before the first
+byte, between every pair and after the last (`12 § 8.115`).
 `array`: `len push pop clear get join insert remove`. `int`/`float`: `to_string to_fixed abs floor`.
 
 Of those array methods, `pop` and `clear` are the two that make a vector *shorter*, and since v1.30

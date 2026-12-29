@@ -4904,3 +4904,36 @@ last four rows.
   owes a case whose output differs if the path is wrong, and every call that takes a length beside
   a literal owes a helper that computes it. The 11-for-10 showed what happens when the two rules
   are stated in prose and not applied to the code being written in the same commit. `fixed`.
+## Pass 158 — v1.33, three questions a text program asks, and a table that answered first (2026-12-29)
+
+- **R158-01 — the table was right, the method did not exist, and `check` agreed with the table.**
+  `cgen::expr_ty` had mapped `ends_with` to `Ty::Bool` since the `str` methods were written, and the
+  lowering had no arm for it, so `karat build` printed `` `ends_with` is not a method the `c`
+  backend implements ``; the evaluator had no arm at all (`error: runtime: strings have no
+  method`); and `scan.rs` types calls without resolving method names, so `karat check` reported
+  `0 error(s)` for a program neither engine would run. This is `§ 8.113`'s species one level over:
+  a table is an answer, so a name in it is a claim that the feature exists. `fixed` — `ends_with`,
+  `find` and `replace` land in the evaluator and the `c` backend in one version (`§ 8.115`).
+- **R158-02 — `find` answers a number, because the language already answers numbers.** Two shapes
+  were available, `Option<i64>` and `-1`. `byte_at` out of range and a failed `parse` both answer a
+  number, so `find` answers a byte offset or `-1`, and `strstr`'s pointer difference *is* that
+  offset because `len` counts bytes (`§ 2`) — the offset a `substr` can use without conversion.
+  `fixed`.
+- **R158-03 — the empty needle is a rule, not an absence.** `replace` follows `str::replace`, so
+  `"abc".replace("", "-")` is `-a-b-c-`; `ends_with("")` is `true` and `find("")` is `0` by the same
+  reading. The three are pinned in the gate case rather than left to a paragraph, which is why the
+  case prints ten lines and not six. `fixed`.
+- **R158-04 — the runtime is one translation unit, so a definition has a position.**
+  `krt_str_replace` calls `krt_buf` and `krt_buf_take`. Placed before the buffer section, `cc` said
+  `unknown type name 'krt_buf'`; moved below `krt_buf` and above `krt_buf_take`, it said
+  `implicit declaration of function 'krt_buf_take'`. It now sits after `krt_buf_take`, where a
+  reader of the header would put it; the header is emitted in one order and that order is the
+  dependency graph. Two of those moves also cut the function at its first `}` and produced
+  `expected identifier or '(' before 'while'` — a function is not a brace, and the tail has to be
+  matched as text. `fixed`.
+- **R158-05 — what this version did not do, said where a reader will look for it.** `karat check`
+  still types a method call without checking that any engine implements it, and `karatn` and
+  `karatc` still refuse the three by name (`subset.ps1` refuses `vec` at line 39 on `.pop()`, the
+  surface `§ 8.8` lists). Both are named in `12 § 8.8`'s "Everything else" paragraph and in the
+  subset's refusal list, so the gap is a stated boundary rather than a surprise in a build log.
+  `open`.

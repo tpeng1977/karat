@@ -474,6 +474,7 @@ mechanical form of D2: if a construct is in the left column, the right column mu
 | `match`, `for x in [..]`, `while`, `loop`, `?`, `if let` | § 1, § 3, § 13 |
 | `a[i]`, `a[i] = v`, `a.push(x)`, `a.pop()`, `a.clear()`, `a.insert(i, x)`, `a.remove(i)`, `a.len()` | § 2, `11 § 4`, `12 § 8.7`, `12 § 8.110`, `12 § 8.112` |
 | `{}` on a `Color` or a `Rect` (a runtime value) | `11 § 4`, `12 § 8.113` |
+| `s.ends_with(x)`, `s.find(x)`, `s.replace(x, y)` | `11 § 4`, `12 § 8.115` |
 | integer arithmetic and `as` | § 11 |
 | `#[repr(C)]`, `#[repr(bitfields)]` | § 11 |
 | `mode = "proved"`, `backend = …`, `profile = …`, `[[axiom]]` | § 8, `04 § 2` |

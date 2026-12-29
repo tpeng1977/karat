@@ -1,3 +1,46 @@
+## v1.33 — three questions a text program asks, and a table that was a claim
+
+A program that reads a path, a config line or a log asks three things of a string: does this end
+with that (`ends_with`), where is this (`find`), and what does it look like with that replaced
+(`replace`). The evaluator answered none of them — `error: runtime: strings have no method` — and
+the `c` backend refused `ends_with` with a sentence that contradicted its own type table:
+
+    error[E-0001]: `c` backend: `ends_with` is not a method the `c` backend implements
+
+`cgen::expr_ty` had answered `Ty::Bool` for that name since the `str` methods were first written,
+because answering a type is a line and lowering a call is an arm. `karat check` was no help:
+`scan.rs` types a method call without resolving the name, so it reported `0 error(s)` for a program
+that neither engine would run. A table that types a feature the backend refuses is a claim dressed
+as a fact, and it is the third opinion that `§ 8.115` is named for.
+
+The fix is not a table row but the method, in both engines, in one version. `ends_with` inlines to
+one comparison — `(strlen(S) >= strlen(X) && strcmp(S + strlen(S) - strlen(X), X) == 0)` — because
+a suffix of length zero is a suffix. `find` is `krt_str_find`, `strstr` plus
+`(int64_t)(hit - s)`, answering `-1` where `byte_at` answers a number out of range: a program tests
+the number it has instead of a variant it does not, and `len` counts bytes, so the offset is the one
+`substr` takes. `replace` is `krt_str_replace`, `strstr` in a loop, every non-overlapping occurrence,
+left to right, with the empty needle following `str::replace` — `"abc".replace("", "-")` is
+`-a-b-c-`.
+
+One gate case, `str-find-replace`, asks every shape at once: a suffix that matches and one that does
+not, the empty suffix, a needle at 2, a needle that is not there, the empty needle, every occurrence
+replaced, none replaced, and a path with its directory removed. `tests/proofs.ps1` moves **149 →
+151 comparisons / 0 failures over 22 crates**, each compared against `-ftrapv` and the evaluator;
+the ten lines are byte-identical between the two engines. The header `bootstrap/selfhost.ps1` reads
+first moves **97,093 → 98,410 B / 2,502 → 2,541 lines**.
+
+The new functions also had to be written where a C reader would put them: the runtime is one
+translation unit, so `krt_str_replace` above `krt_buf` is `unknown type name`, and above
+`krt_buf_take` is `implicit declaration of function`. `§ 8.115` states the rule — the header's order
+*is* the dependency graph — beside the three lowering rows.
+
+`check` is **46 crates / 48 files, 0 error / 4 warning**; `diff` **107 / 193,653**; `shape` **107 /
+1,355**; `census` **107 / 879 functions / 18,480 statements** — all unchanged, because this version
+adds no Karat source, only two engines, three runtime functions and one case. `native` **26/26 over
+328,704 B**, `selfhost` fixpoint **159,399 B / FNV `D53FB452B7EE1D43`**, `ladder` **7/7**, `karatn`
+**191/191**, `subset` **11/11 + 9/9 + 25 refused**, `gui` **21/21**, `agree` **45 checks / 0
+failures**, `bench` inside its ceilings, `no-os` **525 ok / 0 fail**, `docs` **13,980 lines** over 13
+files, `tools/karat` **17,647 lines** in 11 files (`cgen.rs` 7,045).
 ## v1.32 — a `Color` is a value before it is a pixel, and a builder that declares last
 
 `v1.32` answers the last row of the application side of `12 § 8.8` that was still refused — `{}`
