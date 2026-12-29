@@ -4631,3 +4631,85 @@ last four rows.
   replacing by text. This is R152-07's species exactly, in a script where the previous delivery
   already paid for it, which makes the short anchor a habit and not an accident: in
   `no-os.ps1`, `gate: {0:N0}` is not a unique string. `fixed`.
+## Pass 154 — v1.29, `lgdt` loads a table a crate builds
+
+- **R154-01 — the third register of one family is a nibble, and the code path was already there.**
+  `0F 01` is one opcode byte and one ModRM byte whose `reg` field picks the register: `/1` is `sidt`
+  (`08`), `/2` is `lgdt` (`10`), `/3` is `lidt` (`18`). The emitter writes `tb 15; tb 1` once and
+  then one `tb` per name — `lidt`'s `else` became three independent `if`s, and the shared block is
+  what makes a new member of the family a number rather than a path. `machine_name` reads ten names
+  now (`hlt`, `cli`, `sti`, `outb`, `inb`, `rdtsc`, `lidt`, `sidt`, `iretq`, `lgdt`), the
+  two-operand guard grew `&& !is_lgdt`, and `fail_machine` refuses it with an operating system
+  present: ``karatn: `lgdt` is a machine instruction, and this image has an operating system (12 §
+  8.95)``, exit 65, no image written. `12 § 8.109`. `fixed`.
+- **R154-02 — the first draft's table was not the table its own comment described, and the
+  selectors are what say so.** Draft one wrote five descriptors — null, ring-0 code, ring-0 data, a
+  ring-3 code, a ring-3 data — and put the TSS descriptor at `sa + 40`, while its header said
+  "`CS` = `0x33` is index 6 of somebody's table, `SS` = `0x2B` index 5". Both statements can be true
+  at once only because the table was a demonstration: descriptor 4 selects `0x23`, not `0x2B`, and
+  a comment that reads "index 5 as a selector is `0x2B`, so the descriptor at index 4 carries
+  `0xF2`" is a sentence about a table the crate did not write. The layout was rewritten to the one
+  the machine is actually using: ten descriptors, ring-3 code at 6 and ring-3 data at 5 (a selector
+  is an index times eight, and `8.108` read `0x33`/`0x2B` out of a real frame), ring-0 pair at 1 and
+  2, zero at 0, 3 and 4, and the sixteen-byte TSS descriptor at 8 and 9. The transcript changed by
+  six lines and the claim changed with it: the descriptors a kernel keeps are now written at the
+  indices the live `CS` and `SS` already name, which is a fact a reader can check by shifting, not a
+  demonstration. `fixed`.
+- **R154-03 — sixteen bytes because the base is sixty-four bits, and the halves are summed
+  apart.** A 64-bit TSS descriptor is limit `15:0`, base `15:0`, base `23:16`, type, limit `19:16`
+  with flags, base `31:24`, then a second word: base `63:32` and four reserved bytes. Eight of the
+  sixteen are an address the crate computed, so all sixteen are `__store8` — `0x89` at byte 5 (137:
+  present, type 9, available), `0x67` (103) split across bytes 0 and 1, and the base split into four
+  byte-pairs. Reading it back is not a sum: `t0` takes bytes 2, 3, 4 and 7 (the low 32 bits) and
+  `t1` takes bytes 8–11 (the high 32), and `tback = t0 + t1 * 4294967296` — a high word that landed
+  in the low half would then be added as a *low* word and the comparison would print `false`. The
+  same discipline for the GDTR operand's eight-byte base (`g0`, `g1`, `gback`). Two `true`s in the
+  transcript are therefore two addresses verified byte by byte. `fixed`.
+- **R154-04 — two limits in the crate were wrong before the first run, and both were arithmetic
+  about `len`.** Draft one printed `limit 47` — `(bytes - 16) - 1` over a fifty-six-byte table whose
+  sixteen-byte tail was subtracted twice, once by the descriptor count and once by the limit — where
+  the table is *eighty* bytes now and the limit is `79 = bytes - 1`; and the GDTR operand carried
+  the same `47` in its two limit bytes. The rule is one line: a limit is the table's length minus
+  one, and the length comes from `len(g) * 8`, not from a literal a reader has to trust. Changing it
+  changed three lines of the crate and one line of `expected`, which is the size of an error that a
+  length-derived limit makes impossible to repeat. `fixed`.
+- **R154-05 — the crate and the probe answer the same status, and `8.108`'s probe did not.**
+  `examples/no-os-gdt` ends at **0xC0000096** after `lgdt now` — `#GP`, the privilege — and its
+  one-instruction probe, `fn main() -> i64 { lgdt(0); 0 }` at **7,168 B**, ends at the *same*
+  `0xC0000096` with nothing on either stream. Address zero is not mapped, and the status is not
+  `0xC0000005`: the operand is never read. `8.108`'s `iretq` probe answered `0xC0000005` because
+  that instruction *is* permitted at ring 3 and faulted on the frame it found. The pair is the
+  delivery's cleanest fact — `iretq`'s faults are about memory, `lgdt`'s are about permission, and
+  an author who sees the wrong one of the two has the wrong model of which side of the wall the
+  instruction is on. `fixed`.
+- **R154-06 — four engines refuse at a name four words before `lgdt`, and one counts to 86.**
+  `karat check` exits 0 (`1 crate(s), 1 file(s): 0 error(s), 0 warning(s)`); `karat build` exits 3
+  with ``error[E-0001]: `c` backend: cannot infer the type of `__bptr()` ``; `karat native --no-os`
+  exits 3 with ``direct backend: `zeros` needs an operating system, and `--no-os` builds an image
+  with none (12 § 8.88)`` — a *different* first refusal than `8.108`'s crate, which stopped at
+  `print`, because this crate asks `zeros` for a block before it prints anything; `karat run` exits
+  1 with ``unknown function `__bptr` ``; hosted `karatn` exits 65 naming `lgdt`; and `karatc` exits
+  65 with **86 errors**, the first being ``line 54: cannot type this `let' (at `;')`` and the last a
+  call to `lgdt` at line 86, having written **8,080 B** of half-built C to stdout. The order is the
+  interesting part: the instruction an author added is the *last* name refused, because every
+  refusal before it is about the crate around it. `fixed`.
+- **R154-07 — the new section's first run died in fifty seconds and left no evidence.** The insertion
+  built its cleanup line by string concatenation inside a double-quoted PowerShell literal, so the
+  four `$gd…` variables expanded to nothing and the script contained `Remove-Item , , ,` — three
+  parse errors, no temp directory, no rows, a process gone before the first poll. Nothing in the
+  transcript said "parse": the gate's own `Row` had not run yet, which is why a script that writes
+  its failures to a log needs a second opinion — `[Parser]::ParseFile` — before it is believed. It
+  was found that way, fixed in one line, and the next run produced **525 rows, 0 failures**. This is
+  R152-07's and R153-08's species again (a quoted string eating a variable, an anchor matching
+  twice) and the reason the log's first entry in every delivery is "parse it before you run it".
+  `fixed`.
+- **R154-08 — one crate and one script move twelve numbers.** `check` **45 crates / 47 files, 0
+  error, 4 warning**; `diff` **106 files / 193,120 tokens / 0**; `shape` **106 files / 1,351 items /
+  0** (one declaration form skipped); `census` **106 files / 876 functions / 18,433 statements / 0**;
+  `native` **26/26 over 328,704 B**; `proofs -Fuzz 30` **21 crates / 123 comparisons / 0**; `gui`
+  **21/21**; `subset` **11/11 + 8/8 + 24 refused** (was 23); `agree` **44 checks / 0 failures, 11
+  within `karatc`'s subset, 29 refused** (was 43 and 28); `no-os` **525 ok / 0 fail** (was 497);
+  `karatn` and `ladder` re-measured because the compiler's own source moved; `00 § Canonical
+  numbers` says **37** example crates, **11 of 37** compiled by `karatc`, **26** refused, and 45
+  crates (47 files). Twelve numbers, one crate of 132 lines and ten lines in a compiler.
+  `fixed`.

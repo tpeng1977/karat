@@ -116,8 +116,19 @@ writes the five words at `h0 - 976` and prints both word indices before the swit
 lands in a second compiled function on an RSP the crate chose, returns to a third, and ends at
 0xC0000096 — while the one-instruction probe is 7,168 B and ends at 0xC0000005, because the
 instruction executes at ring 3 and faults on the frame it found (`§ 8.108`).
+Since v1.29 the register that would make that table live is lowered too: `lgdt` is `0F 01 10` —
+`/2` in the same `0F 01` family as `lidt`'s `/3` and `sidt`'s `/1`, and one code path with a nibble
+at the end — and a crate writes the table a kernel keeps: ten descriptors laid out where this
+process's own selectors already point (`0x33` is descriptor 6, `0x2B` descriptor 5), ring-0 code and
+data at 1 and 2, and a sixteen-byte 64-bit available TSS at 8 and 9 whose base is an address the
+crate computed and reassembled from the bytes it wrote. `examples/no-os-gdt` prints every descriptor
+back, takes `limit 79` from `len(g)` rather than from a literal, and ends at **0xC0000096**; the
+one-instruction probe — `lgdt(0)`, 7,168 B — ends at the *same* 0xC0000096, because address zero is
+never read, and that is the finding v1.28's `iretq` probe could not produce: at ring 3 a privilege
+fault is decided before the operand (`§ 8.109`).
 What the milestone still wants is what the list names: a bootloader, paging, the installation of
-an interrupt table at ring 0, a timer, and a ring-0 `iretq` with a TSS stack behind it (`§ 8.108`).
+an interrupt table and of a descriptor table at ring 0, `ltr` with a ring-0 TSS stack behind it, a
+timer, and a ring-0 `iretq` (`§ 8.108`, `§ 8.109`).
 
 ## 3. Network services
 

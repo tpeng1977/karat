@@ -7075,6 +7075,130 @@ boundary by one instruction: before it, `iretq` was the instruction the compiler
 the crate could not feed; after it, the frame is a crate's array, the stack is a crate's block,
 and the only thing left on the wrong side of the wall is the privilege level itself.
 
+### 8.109 `lgdt` on a table the crate lays out: ten descriptors, and a privilege decided before the operand
+
+`8.108` closed with the first thing a ring change still needs: "a **return to ring 0** — an `iretq`
+whose `CS` names ring 0 needs a TSS with a ring-0 stack behind it, which is the kernel's object and
+not a crate's". A TSS is reached through the global descriptor table, and the global descriptor
+table is loaded by one instruction: this delivery is that instruction, `lgdt`, and a crate that
+builds the table it would load — ten descriptors, a ring-3 code and data segment written at exactly
+the indices this process is running on, and a sixteen-byte TSS descriptor whose base is an address
+the crate computed.
+
+**What it does.** `lgdt` reads one operand, the address of a ten-byte descriptor — a two-byte limit
+and an eight-byte linear base — and would point `GDTR` at it. The household is `0F 01`: one opcode
+byte, one ModRM byte, and the ModRM's `reg` field decides which register the instruction names.
+
+| instruction | ModRM `/n` | emitted bytes | `objdump -d -M intel` | where |
+|---|---|---|---|---|
+| `sidt(ptr)` | `/1` | `0F 01 08` | `sidt [rax]` | `machine_name`, bare images only (`8.106`) |
+| `lgdt(ptr)` | `/2` | `0F 01 10` | `lgdt [rax]` | `machine_name`, bare images only |
+| `lidt(ptr)` | `/3` | `0F 01 18` | `lidt [rax]` | `machine_name`, bare images only (`8.107`) |
+
+Three instructions, three nibbles of one byte: `08`, `10` and `18` differ only in the `reg` field of
+the ModRM byte. The lowering says so: `tb 15; tb 1` writes `0F 01` once, and then one `tb` per name
+writes the ModRM (`24` = `0x18` for `lidt`, `16` = `0x10` for `lgdt`, `8` for `sidt`) — the family
+is one code path with a number at the end, which is what a family is. `machine_name` reads ten
+names now (the eight of `8.95` and `8.106`, `iretq` of `8.108`, and this one), and `fail_machine`
+refuses each with an operating system present: ```karatn: `lgdt` is a machine instruction, and this
+image has an operating system (12 § 8.95)```, exit 65, no image written.
+
+**The table is data.** That is the whole finding, and it has a shape. `CS` at ring 3 is `0x33` and
+`SS` is `0x2B` — `8.108` read both out of a real `iretq` frame rather than assuming them — and a
+selector is an index times eight, so `0x33` names descriptor 6 and `0x2B` descriptor 5. A table a
+kernel would keep therefore has its ring-3 code segment at 6 and its ring-3 data segment at 5, its
+ring-0 pair at 1 and 2, and the TSS at the two slots a sixteen-byte descriptor needs. The crate
+writes that layout into one block:
+
+```
+gdt words 10
+gdt bytes 80
+limit 79
+code 255 255 0 0 0 154 175 0
+data 255 255 0 0 0 146 207 0
+udata 255 255 0 0 0 242 207 0
+ucode 255 255 0 0 0 250 175 0
+tss limit 103
+tss type 137
+tss base ok true
+gdtr limit 79
+gdtr base ok true
+lgdt now
+```
+
+`154` is `0x9A` and `175` is `0xAF` — present, ring 0, code, readable, granularity and long mode —
+so `0x00AF9A000000FFFF` at index 1 is a 64-bit code segment with a 4 kB-granular limit and base 0.
+`146`/`207` is `0x92`/`0xCF` at index 2: the data segment. `250` at index 6's byte 5 is `0xFA`:
+the same code segment with `DPL = 3`, which is what makes descriptor 6 selectable as `0x33` — the
+one this process is already running on. `242` at 5 is `0xF2`, the ring-3 data segment that `0x2B`
+names. `137` at the TSS descriptor's byte 5 is `0x89`: present, type 9, a 64-bit available TSS.
+
+`limit 79` is `len(g) * 8 - 1` over eighty bytes and not a literal: a limit is one less than the
+table, and a table that grew a descriptor would move it. `tss limit 103` is one less than the
+104-byte structure the descriptor points at. `tss base ok true` and `gdtr base ok true` are the two
+addresses — the TSS the crate allocated and the table it just built — reassembled from the bytes
+they were written as, halves summed apart, and compared with what `__bptr` answered. Eight bytes of
+the TSS descriptor and eight of the GDTR operand are not constants but addresses, `__store8` writes
+them one byte at a time, and a byte that landed in the wrong half would make one of those `true`s a
+`false`. That is `8.107`'s habit — check the bytes before naming the instruction — applied to the
+one descriptor in the table a process can name but cannot use.
+
+**The measurement.** `examples/no-os-gdt` builds to **17,920 B**, `PE32+`, import directory
+`(0, 0)`, the string `kernel32` nowhere in it. It prints **238 B** of stdout equal to its
+`expected`, writes nothing to stderr, and ends with status **0xC0000096** — `#GP`, the privilege.
+`lgdt returned` is absent from the transcript, and its absence is the claim: the instruction did not
+fall through. `objdump -d -M intel` finds exactly one `0F 01 10` and reads it back as one
+`lgdt [rax]`, and no `0F 01 18` and no `0F 01 08`: one register is loaded in this image and it is the
+global one. Both compilers in this tree — the one built through `c` and the one built natively —
+write the same 17,920 bytes, byte for byte.
+
+**The probe, and the finding `8.108` could not make.** `fn main() -> i64 { lgdt(0); 0 }`, `--bare`,
+is **7,168 B**, import directory `(0, 0)`, and it ends with status **0xC0000096**, nothing on either
+stream. Address zero is not mapped, and the status is not `0xC0000005`: the instruction *never read
+the operand*. `8.108`'s probe, the same shape with `iretq`, answered `0xC0000005` — the instruction
+executed and faulted on the frame it found. Two probes, two statuses, and the difference is the wall:
+`iretq` is an instruction a ring-3 process may execute, so its faults are about its operand; `lgdt`
+is not, so its fault is decided before the operand exists. `8.106` learned the same distinction
+from `sidt` in the other direction — an instruction that *is* permitted, read from a process, and
+answered with real bytes.
+
+**Refusals, six engines.** `lgdt` is a name a bare image carries and a hosted program does not, and
+each engine says so in its own words:
+
+| command | exit | first line |
+|---|---|---|
+| `karat check examples/no-os-gdt` | 0 | `checked 1 crate(s), 1 file(s): 0 error(s), 0 warning(s)` |
+| `karat build examples/no-os-gdt` | 3 | ``error[E-0001]: `c` backend: cannot infer the type of `__bptr()` `` |
+| `karat native examples/no-os-gdt --no-os` | 3 | ``error[E-0001]: direct backend: `zeros` needs an operating system, and `--no-os` builds an image with none (docs/12 § 8.88)`` |
+| `karat run examples/no-os-gdt` | 1 | ``error: runtime: unknown function `__bptr` `` |
+| `karatn src out.exe` (no `--bare`) | 65 | ``karatn: `lgdt` is a machine instruction, and this image has an operating system (12 § 8.95)`` |
+| `karatc src` | 65 | ``line 54: cannot type this `let' (at `;')``, 86 errors in all, the last of them a call to `lgdt`, `8,080 B` of half-built C on stdout |
+
+The first four rows are the same boundary `8.107` and `8.108` measured, one name further along:
+the crate needs `zeros` to own a block, `__bptr` to name it, `__store8` to fill it and `lgdt` to
+try to load it, and each engine refuses at the first of those it cannot represent. `karat native
+--no-os` stops at `zeros` here, where `8.108`'s crate stopped at `print`: a crate's first word is
+where its engine stops, and the word is in the refusal. `karatc` counts every name it cannot type
+(86 errors, exit 65), and `lgdt` is the last of them — the instruction is refused after the crate
+around it, which is the right order for a reader debugging downward.
+
+`bootstrap/no-os.ps1` §19 holds it all: the crate's bytes, its transcript, the status, the three
+ModRM bytes that must be present and the two that must be absent, the two builds agreeing, the
+probe, and the six refusals in the engines' own sentences — **525 rows, 0 failures** (497 before
+this delivery). `bootstrap/subset.ps1` lists `examples/no-os-gdt` among the refused: **24** crates
+now, one more than `8.108` left it.
+
+**What this buys and what it does not.** A ring-3 image can now build, byte for byte, the table a
+kernel keeps — the one whose descriptors the live `CS` and `SS` already name — and it can say why it
+cannot use it. What is still missing, in the order it is needed: a **table installed** (`lgdt` at
+ring 0, which is the permission this delivery measured the absence of); a **TSS loaded**, which is
+`ltr` with selector `0x10` and a ring switch behind it — the descriptor is data, its `RSP0` field is
+a kernel stack, and neither exists in a crate; a **timer** to make an interrupt arrive (`8.105`
+lists the ports); and an **interrupt table installed** (`8.106`, `8.107`, all ending at `0xC0000096`).
+Before this delivery, the table was a kernel's object a crate could describe; after it, the table is
+a block the crate writes, every field of it is read back, the selectors in it are the ones the
+machine is already using, and what is left on the wrong side of the wall is not the table — it is the
+one instruction that would make it live.
 ### 10.1 The four requirements that are met today
 
 These are implemented in `tools/karat/src/native.rs` and measured. Each is stated as the

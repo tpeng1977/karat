@@ -1,3 +1,73 @@
+## v1.29 — `lgdt` loads a table a crate builds: ten descriptors, and a privilege decided first
+
+`v1.28` closed on the part of a ring change that belongs to ring 0: "an `iretq` whose `CS` names
+ring 0 needs a TSS with a ring-0 stack behind it". A TSS is reached through the global descriptor
+table, and the table is loaded by one instruction. This delivery lowers that instruction — `lgdt`,
+`0F 01 /2` — and builds, inside a ring-3 process, the table a kernel keeps: the ring-3 code and
+data segments written at the indices the live `CS` and `SS` already name, and a sixteen-byte 64-bit
+available TSS descriptor whose base is an address the crate computed.
+
+**One nibble in a family that was already lowered.** `0F 01` is one opcode byte, one ModRM byte,
+and the ModRM's `reg` field picks the register: `/1` is `sidt` (`0F 01 08`), `/2` is `lgdt`
+(`0F 01 10`), `/3` is `lidt` (`0F 01 18`). The emitter writes the two opcode bytes once and one ModRM
+byte per name, which is what the family is; `machine_name` reads ten names now, and `fail_machine`
+refuses each with an operating system present, exit 65, no image written.
+
+**The table is data, and its layout is the machine's own selectors.** `CS` at ring 3 is `0x33` and
+`SS` is `0x2B` (`12 § 8.108` read both out of a real frame), and a selector is an index times eight,
+so the table carries the ring-3 code segment at descriptor 6 and the ring-3 data at 5, ring-0 code
+and data at 1 and 2, zero at 0, 3 and 4, and at 8 and 9 the two halves of one TSS descriptor. `limit
+79` is `len(g) * 8 - 1`, the TSS limit is `bytes - 9`, and the two bases — the table's and the TSS's
+— are written one `__store8` at a time and reassembled from the bytes afterwards, halves summed
+apart, so a high word that landed low would print `false`.
+
+```
+gdt words 10
+gdt bytes 80
+limit 79
+code 255 255 0 0 0 154 175 0
+data 255 255 0 0 0 146 207 0
+udata 255 255 0 0 0 242 207 0
+ucode 255 255 0 0 0 250 175 0
+tss limit 103
+tss type 137
+tss base ok true
+gdtr limit 79
+gdtr base ok true
+lgdt now
+```
+
+`examples/no-os-gdt` is **17,920 B**, `PE32+`, import directory `(0, 0)`, no `kernel32` in the bytes,
+**238 B** of stdout equal to `expected`, nothing on stderr, status **0xC0000096**; `lgdt returned`
+never prints. `objdump` finds one `0F 01 10` and no `0F 01 18` and no `0F 01 08`. Both compilers in
+this tree write the same 17,920 bytes.
+
+**The probe is the delivery's sharpest fact.** `fn main() -> i64 { lgdt(0); 0 }`, `--bare`, is
+**7,168 B** and ends at **0xC0000096** too — with address zero, which is never read. `12 § 8.108`'s
+`iretq` probe answered `0xC0000005` because that instruction is permitted at ring 3 and faulted on
+the frame it found. Two probes, two statuses: `iretq`'s faults are about memory, `lgdt`'s are about
+permission, decided before the operand exists.
+
+**Refusals, six engines.** `karat check` exits 0; `karat build` exits 3 at
+``cannot infer the type of `__bptr()` ``; `karat native --no-os` exits 3 at `` `zeros` needs an
+operating system `` — the first word is different from v1.28's crate, which stopped at `print`;
+`karat run` exits 1 at `` unknown function `__bptr` ``; hosted `karatn` exits 65 naming `lgdt`;
+`karatc` exits 65 with **86 errors**, the last of them a call to `lgdt`, after writing **8,080 B** of
+half-built C.
+
+**Gates.** `bootstrap/no-os.ps1` §19 is new: **525 rows, 0 failures** (was 497). `bootstrap/subset.ps1`
+lists `examples/no-os-gdt` among the refused — **24** crates. `check` **45 crates / 47 files, 0
+error, 4 warning**; `diff` **106 files / 193,120 tokens / 0**; `shape` **106 files / 1,351 items /
+0**; `census` **106 files / 876 functions / 18,433 statements / 0**; `native` **26/26 over 328,704 B**;
+`proofs -Fuzz 30` **21 crates / 123 comparisons / 0**; `gui` **21/21**; `agree` **44 checks / 0
+failures (11 within karatc's subset, 29 refused)**; `selfhost`, `ladder` and `karatn` re-measured
+because the compiler's own source moved.
+
+**Where the wall still is.** The table is now a crate's data and every byte of it is read back; the
+instruction that makes it live is the permission this delivery measured the absence of. Still
+missing, in order: a descriptor table installed and an interrupt table installed (`lidt`, at ring 0),
+`ltr` with selector `0x10` and a ring-0 `RSP0` behind it, a timer (`12 § 8.105` lists the ports), a
+bootloader, and paging.
 ## v1.28 — `iretq` pops a frame a crate writes, and the stack moves one instruction
 
 `v1.27` closed with three things a kernel still needs, in the order they are needed: a **timer** to

@@ -3127,3 +3127,38 @@ ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7E
 **23 refused by name**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **497 ok / 0 fail**
 (§18 adds twenty-seven rows over the two new images and one hosted refusal). `docs/` is 13 files,
 **13,268 lines**.
+
+## Baseline, re-measured 2026-12-29, after `lgdt` loaded a table a crate builds
+
+`lgdt` is `0F 01 /2` — the third member of the family `sidt` (`/1`) and `lidt` (`/3`) belong to, and
+one code path with a nibble at the end: `tb 15; tb 1`, then `tb 16` (`0x10`) for `lgdt` where `lidt`
+writes `0x18`. `machine_name` reads ten names now, and a hosted image refuses the tenth with
+``karatn: `lgdt` is a machine instruction, and this image has an operating system (12 § 8.95)``,
+exit 65, no image written. `examples/no-os-gdt` is the crate: `zeros(10)` is an eighty-byte table of
+ten descriptors laid out where this process's own selectors already point (`CS` `0x33` is descriptor
+6, `SS` `0x2B` descriptor 5, both read out of a real frame in `12 § 8.108`), ring-0 code and data at
+1 and 2, zero at 0, 3 and 4, and at 8 and 9 a sixteen-byte 64-bit available TSS descriptor whose base
+is `__bptr(t)`'s answer written one `__store8` at a time and reassembled with the halves summed
+apart (`tss base ok true`). `limit 79` is `len(g) * 8 - 1`, the TSS limit 103 is one less than its
+104-byte structure, the image is **17,920 B**, `PE32+`, import directory `(0, 0)`, no `kernel32`, **238
+B** of stdout equal to `expected`, nothing on stderr, status **0xC0000096**; one `0F 01 10` in the
+image and no `0F 01 18`/`0F 01 08`; both compilers write the same 17,920 B. The one-instruction probe
+`fn main() -> i64 { lgdt(0); 0 }` is **7,168 B** and answers the **same 0xC0000096** — address zero is
+never read, which is the finding `12 § 8.108`'s `iretq` probe (`0xC0000005`) could not make: a
+privilege fault is decided before the operand.
+
+`karat check examples vendor bootstrap` **45 crates / 47 files, 0 error, 4 warning** (the four are
+`karatn`'s own `W-0501`/`W-0502`); `diff` **106 files / 193,120 tokens / 0**, `shape` **106 files /
+1,351 items / 0**, `census` **106 files / 876 functions / 18,433 statements / 0**; `tests/run.ps1`
+6/6; `tests/agree.ps1` **44 checks / 0 failures** (11 crates within `karatc`'s subset, 29 refused
+with a named error); `tests/native.ps1` **26/26** over 328,704 B of image; `tests/proofs.ps1 -Fuzz
+30` **21 crates / 123 comparisons / 0 failures**; `tests/bench.ps1` four kernels inside their
+ceilings; `bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4
+(`karatc`'s own source did not move); `bootstrap/karatn.ps1` **191/191**, with `karatn` at
+**889,856 B** from the direct backend (353 functions) and **882,916 B** through `c`, and `karatn`'s
+own C at **573,042 B**; `bootstrap/ladder.ps1` **7/7** — stage 1 **573,042 B** of C, stage 2
+**567,318 B**, stage 3 and the fixpoint **1,143,296 B**, `karatc` as machine code **341,504 B**;
+`bootstrap/subset.ps1` **11/11** compiled and identical to `karat run`, **8/8** by the `c` backend,
+**24 refused by name**; `bootstrap/gui.ps1` **21/21**; `bootstrap/no-os.ps1` **525 ok / 0 fail**
+(§19 adds twenty-eight rows: the crate's bytes and transcript, the status twice, the three ModRM
+bytes, the two builds agreeing, and six engines' refusals). `docs/` is 13 files, **13,469 lines**.
