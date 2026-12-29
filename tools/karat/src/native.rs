@@ -854,7 +854,7 @@ impl<'a> Gen<'a> {
                 }
                 Err(Refused::new(format!("the method `{name}`")))
             }
-            Expr::Closure(_, _) => Err(Refused::new("a closure")),
+            Expr::Closure(_, _, _) => Err(Refused::new("a closure")),
             Expr::Cast(_, _) => Err(Refused::new("an `as` cast")),
             Expr::Range(_, _, _) => Err(Refused::new("a range in value position")),
         }

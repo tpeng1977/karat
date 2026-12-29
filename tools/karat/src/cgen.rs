@@ -30,6 +30,8 @@ pub enum Ty {
     /// vector needs: a parameter that is an address, a field read through it (`v->x`), and a
     /// method whose receiver is not copied on the way in.
     Ref(Box<Ty>),
+    /// A function pointer: an opaque C declarator, because a closure is a name and not a shape.
+    Fn(Box<Ty>, Vec<Ty>),
 }
 
 /// The names `vendor/ui` declares are the *platform's* names, not structs the backend lays out:
@@ -129,6 +131,13 @@ impl Ty {
                 None => format!("struct S_{n}"),
             },
             Ty::Arr(_) => "krt_arr".into(),
+            // A function pointer is a return type and a parameter list, and C spells it as a
+            // declarator: `int64_t (*)(int64_t, int64_t)` (`12 § 8.116`).
+            Ty::Fn(r, ps) => format!(
+                "{}(*)({})",
+                r.c(),
+                ps.iter().map(|t| t.c()).collect::<Vec<_>>().join(", ")
+            ),
             Ty::Ref(t) => match &**t {
                 // A borrow of a handle is the handle: `&mut Canvas` is `krt_canvas*`, not
                 // `krt_canvas**`, because a canvas already *is* an address (`12 § 8.23`).
@@ -140,6 +149,20 @@ impl Ty {
         }
     }
 
+    /// The declaration of one name with this type. A function pointer cannot be written
+    /// `<type> <name>` — C wants `int64_t (*f)(int64_t)` — so the name goes into the declarator.
+    fn decl(&self, name: &str) -> String {
+        match self {
+            Ty::Fn(r, ps) => format!(
+                "{}(*{})({})",
+                r.c(),
+                name,
+                ps.iter().map(|t| t.c()).collect::<Vec<_>>().join(", ")
+            ),
+            _ => format!("{} {}", self.c(), name),
+        }
+    }
+
     fn zero(&self) -> Option<&'static str> {
         match self {
             Ty::I64 => Some("0"),
@@ -147,7 +170,7 @@ impl Ty {
             Ty::Bool => Some("false"),
             Ty::Str => Some("\"\""),
             Ty::Ref(_) => Some("0"),
-            Ty::Unit | Ty::Struct(_) | Ty::Arr(_) | Ty::Bytes => None,
+            Ty::Unit | Ty::Struct(_) | Ty::Arr(_) | Ty::Bytes | Ty::Fn(..) => None,
         }
     }
 }
@@ -513,6 +536,11 @@ pub struct Cg {
     side: String,
     caps: String,
     draw_n: usize,
+    /// The count of general closures this crate writes as C functions (12 § 8.116).
+    clo_n: usize,
+    /// One prototype per closure, emitted before the bodies: a C function is used by a function
+    /// written above it, and side is appended after them all.
+    clo_protos: String,
 }
 
 impl Cg {
@@ -542,6 +570,8 @@ impl Cg {
             side: String::new(),
             caps: String::new(),
             draw_n: 0,
+            clo_n: 0,
+            clo_protos: String::new(),
         }
     }
 }
@@ -566,7 +596,8 @@ pub fn emit(prog: &Program, crate_name: &str, ui: bool) -> R<(String, Stats)> {
     let mark = cg.out.len();
     cg.bodies(prog)?;
     let caps = std::mem::take(&mut cg.caps);
-    cg.out.insert_str(mark, &caps);
+    let protos = std::mem::take(&mut cg.clo_protos);
+    cg.out.insert_str(mark, &format!("{caps}{protos}"));
     let side = std::mem::take(&mut cg.side);
     cg.out.push_str(&side);
     cg.entry(prog)?;
@@ -604,6 +635,20 @@ impl Cg {
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
+    }
+
+    /// The annotation text a closure writes, as a type this backend can name (`12 § 8.116`).
+    /// A closure here is a C function pointer, so its parameter list has to be a list of C
+    /// types; anything richer than a scalar is refused by name rather than half-lowered.
+    fn closure_ty(t: &str) -> Option<Ty> {
+        match t.trim() {
+            "i64" => Some(Ty::I64),
+            "f64" => Some(Ty::F64),
+            "bool" => Some(Ty::Bool),
+            "str" => Some(Ty::Str),
+            "()" => Some(Ty::Unit),
+            _ => None,
+        }
     }
 
     fn declare(&mut self, name: &str, ty: Ty) -> String {
@@ -2064,7 +2109,7 @@ impl Cg {
                     out.push(p[0].clone());
                 }
             }
-            Expr::Closure(ps, _) => bound.extend(ps.iter().cloned()),
+            Expr::Closure(ps, _, _) => bound.extend(ps.iter().map(|(n, _)| n.clone())),
             Expr::Call(c, args) => {
                 Self::free_in_expr(c, bound, out);
                 for a in args {
@@ -2133,12 +2178,13 @@ impl Cg {
     /// `krt_app_on_draw(app, krt_draw_N)`, with the copies that make the captures survive the
     /// frame: `(krt_cap_1_img = img, krt_app_on_draw(..))`.
     fn on_draw(&mut self, app: String, arg: &Expr) -> R<String> {
-        let Expr::Closure(params, body) = arg else {
+        let Expr::Closure(params, _ret, body) = arg else {
             return err(
                 "`on_draw` takes a closure written where it is used: a named function has no \
                  canvas parameter and no captures (`12 § 8.23`)",
             );
         };
+        let names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
         if params.len() != 1 {
             return err("`on_draw` takes a closure with one parameter: the canvas (`12 § 8.23`)");
         }
@@ -2147,7 +2193,7 @@ impl Cg {
         let name = format!("krt_draw_{n}");
         // Reads the body takes from the enclosing frame: resolved here, where that frame's names
         // still mean something, and copied into a slot that outlives it.
-        let mut bound = vec![params[0].clone()];
+        let mut bound = vec![names[0].clone()];
         let mut free = Vec::new();
         Self::free_in_block(body, &mut bound, &mut free);
         let mut copies = Vec::new();
@@ -2171,7 +2217,7 @@ impl Cg {
             slots.push((f.clone(), ty, slot));
         }
         let body = body.clone();
-        let param = params[0].clone();
+        let param = names[0].clone();
         let text = self.deferred(|cg| {
             cg.line("");
             cg.line(&format!("static void {}(krt_canvas* canvas) {{", name));
@@ -2240,17 +2286,26 @@ impl Cg {
 
     fn find_draws_expr(e: &Expr, out: &mut Vec<(usize, Vec<String>, Block)>) {
         match e {
-            Expr::Closure(params, b) => {
-                out.push((e as *const Expr as usize, params.clone(), b.clone()));
-            }
+            // Only a closure written as the argument of `on_draw` becomes a `krt_draw_N`: every
+            // other closure is a plain function pointer and is emitted as one (`12 § 8.116`).
+            Expr::Closure(..) => {}
             Expr::Call(c, args) => {
                 Self::find_draws_expr(c, out);
                 for a in args {
                     Self::find_draws_expr(a, out);
                 }
             }
-            Expr::Method(r, _, args) => {
+            Expr::Method(r, name, args) => {
                 Self::find_draws_expr(r, out);
+                if name == "on_draw" {
+                    if let Some(Expr::Closure(params, _ret, b)) = args.first() {
+                        out.push((
+                            args.first().unwrap() as *const Expr as usize,
+                            params.iter().map(|(n, _)| n.clone()).collect(),
+                            b.clone(),
+                        ));
+                    }
+                }
                 for a in args {
                     Self::find_draws_expr(a, out);
                 }
@@ -2487,7 +2542,7 @@ impl Cg {
                 let v = self.ex(e)?;
                 self.flush_pre();
                 let c = self.declare(name, ty.clone());
-                self.line(&format!("{} {} = {};", ty.c(), c, v));
+                self.line(&format!("{} = {};", ty.decl(&c), v));
                 // A static length survives a `let` only when the initialiser is a literal, or a
                 // binding this walk already knows the length of. `let xs = f()` is unknown, and
                 // an unknown length keeps every access checked (`12 § 8.7`).
@@ -2920,11 +2975,81 @@ impl Cg {
             Expr::Str(s) => c_string(s),
             Expr::Bool(b) => if *b { "true".into() } else { "false".into() },
             Expr::Path(p) => self.path(p)?,
-            Expr::Closure(..) => {
-                return err(
-                    "this closure has no lowering: `on_draw` is the one place the `c` backend \
-                     takes a closure (`12 § 8.23`)",
-                )
+            Expr::Closure(params, ret, body) => {
+                // A closure that captures nothing *is* a function pointer (`12 § 8.116`); one that
+                // captures is refused by the names it reads, because a C function has no frame to
+                // read them out of and `on_draw` is the one position where the backend copies
+                // them into file-scope slots — the host outlives that frame (`12 § 8.23`).
+                let mut bound: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+                let mut free = Vec::new();
+                Self::free_in_block(body, &mut bound, &mut free);
+                for f in &free {
+                    if self.lookup(f).is_some() {
+                        return err(format!(
+                            "a closure that captures `{f}` has no lowering in the `c` backend: \
+                             a closure value there is a function pointer, so it captures nothing \
+                             (`12 § 8.116`)"
+                        ));
+                    }
+                }
+                let mut ptys: Vec<(String, Ty)> = Vec::new();
+                for (pn, pt) in params {
+                    let Some(t) = pt.as_deref().and_then(Self::closure_ty) else {
+                        return err(format!(
+                            "a closure parameter needs a type this backend can name (`i64`, \
+                             `f64`, `bool`, `str`): write `|{pn}: i64|` (`12 § 8.116`)"
+                        ));
+                    };
+                    ptys.push((pn.clone(), t));
+                }
+                let Some(rt) = ret.as_deref().and_then(Self::closure_ty) else {
+                    return err(
+                        "a closure needs a return type in the `c` backend: write \
+                         `|x: i64| -> i64 { .. }` (`12 § 8.116`)",
+                    );
+                };
+
+                self.clo_n += 1;
+                let n = self.clo_n;
+                let fname = format!("krt_clo_{n}");
+                let body = body.clone();
+                let ret_ty = rt.clone();
+                let text = self.deferred(|cg| {
+                    cg.scopes.push(Vec::new());
+                    let mut sig = Vec::new();
+                    for (pn, pt) in &ptys {
+                        let c = cg.declare(pn, pt.clone());
+                        sig.push(pt.decl(&c));
+                    }
+                    cg.ret = ret_ty.clone();
+                    cg.line("");
+                    cg.line(&format!("static {} {}({}) {{", ret_ty.c(), fname, sig.join(", ")));
+                    cg.ind += 1;
+                    // A closure's last expression is its value, the same rule a `fn` body
+                    // follows: write it as a `return` rather than a statement.
+                    let mut b = body.clone();
+                    let tail = match b.stmts.last() {
+                        Some(Stmt::Expr(e, false)) => {
+                            let e = e.clone();
+                            b.stmts.pop();
+                            Some(e)
+                        }
+                        _ => None,
+                    };
+                    cg.block_inner(&b)?;
+                    if let Some(e) = tail {
+                        let v = cg.ex(&e)?;
+                        cg.flush_pre();
+                        cg.line(&format!("return {v};"));
+                    }
+                    cg.ind -= 1;
+                    cg.line("}");
+                    cg.scopes.pop();
+                    Ok(())
+                })?;
+                self.side.push_str(&text);
+                self.clo_protos.push_str(&format!("static {} {}({});\n", ret_ty.c(), fname, ptys.iter().map(|(_, t)| t.c()).collect::<Vec<_>>().join(", ")));
+                fname
             }
             Expr::Call(callee, args) => self.call(callee, args)?,
             Expr::Method(recv, name, args) => self.method(recv, name, args)?,
@@ -3178,6 +3303,17 @@ impl Cg {
             }
             if p.len() == 1 && p[0] == "thread_start" {
                 return self.thread_call(args);
+            }
+            // A call whose callee is a local of function type goes through the pointer: there is
+            // no name for this backend to resolve, because the value is the function
+            // (`12 § 8.116`).
+            if p.len() == 1 && !self.fns.contains_key(&p[0]) {
+                if let Some((Ty::Fn(..), _)) = self.lookup(&p[0]) {
+                    let vals = self.args_ordered(args, None)?;
+                    let c = self.path(p)?;
+                    self.flush_pre();
+                    return Ok(format!("{}({})", c, vals.join(", ")));
+                }
             }
             // `sched_submit` takes a *path* for the same reason `thread_start` does: the language
             // still has no first-class functions (`12 § 8.87`).
@@ -4160,7 +4296,17 @@ impl Cg {
                 }
                 return err(format!("cannot infer the type of `{}`", p.join("::")));
             }
-            Expr::Call(callee, args) => match &**callee {
+            Expr::Call(callee, args) => {
+                // A call through a value: the callee is a local of function type, and the
+                // annotation its closure carries is the only signature there is (`12 § 8.116`).
+                if let Expr::Path(p) = &**callee {
+                    if p.len() == 1 {
+                        if let Some((Ty::Fn(r, _), _)) = self.lookup(&p[0]) {
+                            return Ok(*r);
+                        }
+                    }
+                }
+                match &**callee {
                 Expr::Path(p) if p.len() == 1 => match self.fns.get(&p[0]) {
                     Some(t) => t.clone(),
                     None => match p[0].as_str() {
@@ -4211,6 +4357,7 @@ impl Cg {
                     }
                 }
                 _ => return err("cannot infer the type of this call"),
+                }
             },
             Expr::Method(recv, name, _args) => {
                 let rt = self.ty(recv)?;
@@ -4236,10 +4383,13 @@ impl Cg {
                             ))
                         }
                     },
+                    // A function pointer has no methods: the value *is* the function, so a call
+                    // through it is a call and not a method (`12 § 8.116`).
+                    Ty::Fn(..) => return err(format!("a function pointer has no method `{name}`")),
                     Ty::Str => match name.as_str() {
                         "len" => Ty::I64,
                         "to_string" | "to_upper" | "to_lower" | "trim" | "repeat" => Ty::Str,
-// `ends_with` was named here since this table existed and lowered by
+                        // `ends_with` was named here since this table existed and lowered by
                         // neither engine until v1.33: a table that answers for a method the
                         // backend then refuses is the same species of defect as `§ 8.113`'s
                         // typedef (`12 § 8.115`).
@@ -4357,7 +4507,37 @@ impl Cg {
                     Ty::Unit
                 }
             }
-            Expr::Closure(..) => return err("closures are not implemented by the `c` backend"),
+            Expr::Closure(params, ret, _body) => {
+                let mut pt = Vec::new();
+                for (n, t) in params {
+                    let Some(text) = t.as_deref() else {
+                        return err(format!(
+                            "cannot infer the type of this closure: annotate `{n}`'s type \
+                             (`12 § 8.116`)"
+                        ));
+                    };
+                    let Some(t) = Self::closure_ty(text) else {
+                        return err(format!(
+                            "a closure parameter of type `{text}`: the backend knows `i64`, \
+                             `f64`, `bool`, `str` and `()` (`12 § 8.116`)"
+                        ));
+                    };
+                    pt.push(t);
+                }
+                let Some(text) = ret.as_deref() else {
+                    return err(
+                        "cannot infer the type of this closure: annotate its return type \
+                         (`12 § 8.116`)",
+                    );
+                };
+                let Some(rt) = Self::closure_ty(text) else {
+                    return err(format!(
+                        "a closure returning `{text}`: the backend knows `i64`, `f64`, `bool`, \
+                         `str` and `()` (`12 § 8.116`)"
+                    ));
+                };
+                Ty::Fn(Box::new(rt), pt)
+            }
             Expr::Range(..) => return err("cannot infer the type of this expression"),
         })
     }

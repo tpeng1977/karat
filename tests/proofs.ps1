@@ -901,6 +901,24 @@ New-Case 'str-find-replace' @'
     println!("{} {}", path.ends_with(".txt"), path.replace("/tmp/", ""));
 '@ 'agree'
 
+# A closure written where it is used is a function pointer: one C function, called through a
+# variable, in a loop, four return types — because the arithmetic inside a closure body is the
+# same arithmetic the range analysis decides on, and a check it elided there has to hold too
+# (`12 § 8.116`).
+New-Case 'closure-pointer' @'
+    let twice = |x: i64| -> i64 { x * 2 };
+    let add = |a: i64, b: i64| -> i64 { a + b };
+    let say = |s: str| -> str { s + "!" };
+    let neg = |v: bool| -> bool { !v };
+    println!("{} {}", twice(21), add(20, 22));
+    println!("{} {}", say("ka"), neg(false));
+    let mut total = 0;
+    for i in 0..5 {
+        total = total + twice(i);
+    }
+    println!("{}", total);
+'@ 'agree'
+
 # ---------------------------------------------------------------- report
 Write-Host ""
 Write-Host ("proof audit: {0} crate(s) exercised, {1} comparison(s), {2} failure(s)" -f $accepted, $script:cases, $script:failures.Count)

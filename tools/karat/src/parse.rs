@@ -53,7 +53,10 @@ pub enum Expr {
     Binary(String, Box<Expr>, Box<Expr>),
     StructLit(String, Vec<(String, Expr)>),
     Array(Vec<Expr>),
-    Closure(Vec<String>, Block),
+    /// `|a: i64, b: i64| -> i64 { .. }`: the parameters keep the annotations the source wrote,
+    /// because a closure that becomes a function pointer has to have a parameter list in C and
+    /// the annotation is the only place that list can come from (`12 § 8.116`).
+    Closure(Vec<(String, Option<String>)>, Option<String>, Block),
     Cast(Box<Expr>, String),
     Range(Box<Expr>, Box<Expr>, bool),
     Macro(String, Vec<Expr>),
@@ -1000,24 +1003,24 @@ impl Parser {
             K::P(p) if p == "||" => {
                 self.bump();
                 let body = self.block()?;
-                Ok(Expr::Closure(Vec::new(), body))
+                Ok(Expr::Closure(Vec::new(), None, body))
             }
             K::P(p) if p == "|" => {
                 self.bump();
                 let mut params = Vec::new();
                 while !self.at_p("|") && !self.at_eof() {
                     self.eat_id("mut");
-                    params.push(self.ident()?);
-                    if self.eat_p(":") {
-                        self.skip_type()?;
-                    }
+                    let name = self.ident()?;
+                    let ty = if self.eat_p(":") { Some(self.take_type()?) } else { None };
+                    params.push((name, ty));
                     if !self.eat_p(",") {
                         break;
                     }
                 }
                 self.expect_p("|")?;
+                let ret = if self.eat_p("->") { Some(self.take_type()?) } else { None };
                 let body = self.block()?;
-                Ok(Expr::Closure(params, body))
+                Ok(Expr::Closure(params, ret, body))
             }
             K::Id(w) => {
                 if w == "if" {

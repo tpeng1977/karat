@@ -1642,8 +1642,10 @@ impl Interp {
                     _ => err(format!("undefined name `{joined}`")),
                 }
             }
-            Expr::Closure(params, body) => Ok(Value::Closure(Rc::new(ClosureVal {
-                params: params.clone(),
+            Expr::Closure(params, _ret, body) => Ok(Value::Closure(Rc::new(ClosureVal {
+                // The evaluator calls a closure by binding names, so an annotation is text the
+                // `c` backend needs and this engine does not (`12 § 8.116`).
+                params: params.iter().map(|(n, _)| n.clone()).collect(),
                 body: body.clone(),
                 env: env.clone(),
             }))),
