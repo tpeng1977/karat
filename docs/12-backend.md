@@ -837,7 +837,8 @@ What is left, all refused **by name with a file and a line**, none of them silen
 Everything else in `01`'s executable subset is lowered: `i64`/`f64`/`bool`/`str` values, arrays of
 any element type the backend has a layout for — `i64`, `f64`, `bool`, `str`, a struct — read,
 written, allocated with `zeros`, grown with `push`, **shrunk with `pop` and `clear` since v1.30**
-(`§ 8.110`, including the decision that an empty `pop` is the index obligation), in a field, in a
+(`§ 8.110`, including the decision that an empty `pop` is the index obligation), **edited in the
+middle with `insert` and `remove` since v1.31** (`§ 8.112`), in a field, in a
 parameter, in a return type,
 `&T`/`&mut T` parameters with the borrow the emitter adds at each call site (§ 8.20), `str.split`
 (§ 8.22), structs, field read and write, `if`/`match`/`while`/`loop`/`for`, `break`,
@@ -7248,16 +7249,16 @@ statement (`§ 8.21`) — and both revoke the length fact for a plain-path recei
 answers the element type for `pop` and `()` for `clear`, which is the one array method whose type
 cannot be named without the receiver's.
 
-Measured, on the crate a reader can open (`examples/vec`, 76 lines including its 24-line header):
+Measured, on the crate a reader can open (`examples/vec`, 111 lines including its 29-line header):
 
 | engine | what it does |
 |---|---|
 | `karat check` | exit 0, 1 crate / 1 file, 0 error, 0 warning |
-| `karat run` | 11 lines, exit 0 — the digits are in the crate's header comment |
-| `karat build` | exit 0, a 267,785 B `vec.exe` (77,525 B of C) from 261 KB, `index: 0 proved, 1 kept, 1 assumed` |
-| its binary | the same 11 lines, byte for byte, exit 0 |
+| `karat run` | 16 lines, exit 0 — the digits are in the crate's header comment |
+| `karat build` | exit 0, a 270,989 B `vec.exe` (82,095 B of C), `index: 0 proved, 5 kept, 5 assumed` |
+| its binary | the same 16 lines, byte for byte, exit 0 |
 | `karat native` | exit 3: ``direct backend: the method `pop` is not in the direct subset yet (docs/12 § 8.8)`` |
-| `karatc` | exit 65, 12 errors, first line ``line 34: a method karatc does not lower (at `}`)``, 3,496 B of half-built C |
+| `karatc` | exit 65, 20 errors, first line ``line 39: a method karatc does not lower (at `}`)``, 5,154 B of half-built C |
 
 The `--empty` path is the trap, in both engines: `karat run examples/vec -- --empty` and the binary
 run with `--empty` each print `len 0`, then `error[E-0700]: index -1 is out of bounds for length 0`,
@@ -7276,9 +7277,9 @@ now; and the emitted runtime moved `bootstrap/karatc/krt_runtime.h` from 92,011 
 
 **What this buys and what it does not.** A program can now push, pop and empty the same vector in
 both reference engines, with one rule for "what does it answer when there is nothing to answer with".
-What rung A of `00 § Path` still lists is `insert` and `remove` — a removal from the middle, which is
-a *copy* and a second width to get right — and `karat native`, whose subset has no method on a
-growable array at all (`§ 8.8`).
+The middle of the vector — `insert` and `remove`, which `00 § Path`'s rung A named as the remaining
+work — is `12 § 8.112`, one version later; what rung A still cannot say is done is `karat native`,
+whose subset has no method on a growable array at all (`§ 8.8`).
 
 ### 8.111 One statement, two orders: where an argument's side effects run
 
@@ -7328,8 +7329,73 @@ The gates that would have caught it, and now do: `vec-order-slot`, `vec-order-ar
 each built twice (`-ftrapv` included) and compared against the interpreter — and `examples/vec`'s
 own first four lines, which is the same statement in a file a reader can open. The cost is one temp
 per argument whose read a later argument's statements would otherwise overtake; the emitted C for
-`examples/vec` shows seven `slot_N` temps and the eight `pop_N` temps the method itself needs, in a
-program that prints eleven lines.
+`examples/vec` carries that cost in the form of `slot_N` temps beside the `pop_N` ones the method
+itself declares, in a program that prints sixteen lines.
+
+### 8.112 A vector that edits in the middle: `insert`, `remove`, and the copy before the shift
+
+`push` writes at `n`, `pop` reads at `n - 1`, `clear` writes the length word — all three touch an
+end of the buffer, which is why none of them has to move anything. The middle is different, and the
+difference is the whole of this section: an element that goes in or comes out at index `i` moves
+every element from `i` on by one slot, and a *move* of elements the compiler does not know the width
+of is a runtime question, not an emitter question.
+
+Two methods, one per direction, and both are statements in the language because both change the
+length (`11 § 4`):
+
+```
+a.insert(i, x);      // 0 <= i <= n; i == n is an append
+let g = a.remove(i); // 0 <= i < n; answers the element that was at i
+```
+
+The bounds are one index obligation with two different upper ends, so they are checked the same way
+`a[i]` is: `i < 0`, or `i > n` for an insert and `i >= n` for a remove, is the sentence `§ 8.7`
+already writes, with the numbers that actually apply and status 70 — no new code, no new diagnostic:
+
+```
+error[E-0700]: index 3 is out of bounds for length 3
+```
+
+That sentence is what `examples/vec -- --bad` prints from both engines for `b.insert(99, 5)`, and it
+is the same sentence `examples/index` prints for its one kept check, because it is the same
+obligation. An insert at `len` is not an error and does not get a second path: it goes through the
+same `memmove` with zero elements to move.
+
+The two runtime functions:
+
+```c
+static void krt_arr_insert(krt_arr* a, int64_t i, const void* src, int64_t esz);
+static void krt_arr_remove(krt_arr* a, int64_t i, void* out, int64_t esz);
+```
+
+`insert` grows the buffer when it is full — through the same `krt_arr_grow` that `push` uses, which
+is why the growth rule has one home rather than two (`§ 8.21`) — then moves the tail up with
+`memmove` and writes the element into the hole. `remove` copies the element *into the caller's slot
+first*, then moves the tail down, then drops the length. That order is not a style choice: after the
+shift, slot `i` holds its neighbour, so a read taken afterwards answers the wrong element, and the
+`out` pointer is what lets the answer be a copy of whatever width the element is — a struct comes
+out intact. `pop` can answer a pointer into the buffer because the element it answers never moves;
+`remove` cannot.
+
+In the emitter (`cgen.rs`, `fn method`) both are intercepted before any dispatch, beside `push` and
+`pop`, for the reason those two are (`§ 8.110`): both need the receiver's *place*, and both revoke
+the length fact a later `a[i]` would rest on. `insert` renders its two arguments through
+`args_ordered`, so the index and the value run in the order they are written even when one of them
+has side effects (`§ 8.111`); `remove` declares a slot of the element type, calls the runtime with
+`&slot`, and answers `slot`.
+
+`examples/vec` grows the middle as its last paragraph: an insert at `1` and one at `len`, a remove
+from the front, the same on a `[str]` array through `join`, and the two lines that print what came
+out. `tests/proofs.ps1` holds the four shapes — `vec-middle`, `vec-middle-struct` (a struct in and a
+struct out, so the width is exercised), and `insert-past-end` / `remove-past-end` through the same
+index-case helper `a[i]`'s traps use, which asserts the sentence, the status **and** that the emitted
+C calls `krt_arr_insert` / `krt_arr_remove`.
+
+**What this makes true, and what it does not.** Rung A of `00 § Path` asked for a collection that can
+grow, shrink and be edited in the middle in both reference engines; this closes its last item. The
+direct backend still has no method on a growable array (`§ 8.8`), so `karat native` refuses the crate
+at `pop` before it reaches `insert`, and `karatc` refuses it at its first method, which is the named
+degradation both are documented with rather than a silent difference.
 
 ### 10.1 The four requirements that are met today
 

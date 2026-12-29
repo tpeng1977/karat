@@ -1,3 +1,51 @@
+## v1.31 — a vector edited in the middle: `insert` and `remove`, and the table that grew with them
+
+`v1.30` gave the vector a way to shed its last element. This delivery gives it a way to change
+shape anywhere: `v.insert(i, x)` and `v.remove(i)`. Rung A in `00 § M` had called this the last
+`c`-backend gap of the collections row, and the label was wrong in a way worth recording: neither
+method existed in the *language*. The evaluator's `Value::Arr` answered eight names and these two
+were not among them, so there was nothing for a backend to lower — one version adds the method to
+both engines at once, which is why `karat run` and the image agree from the first run (`12 § 8.112`).
+
+**The bounds are the obligation that already exists, with a second upper end.** `insert` takes any
+`0 <= i <= n` — `i == n` is an append and needs no new rule, so the emitter's `memmove` moves zero
+bytes and nothing special happens — and `remove` takes `0 <= i < n`. Both answer out of range with
+`error[E-0700]: index N is out of bounds for length M` and status 70, in the evaluator and in the
+image, rather than with a new code: one obligation answering in two voices is how a language
+starts to sound like two.
+
+**Why `remove` copies before it moves.** `pop` can answer a pointer into the buffer because nothing
+moves afterwards. `remove` shifts the tail down over the slot it is about to answer with, so
+`krt_arr_remove(krt_arr*, i, out, esz)` writes `i * esz` bytes into a slot the caller owns, *then*
+`memmove`s, then decrements. That is also why it works for every element width instead of only for
+words — a struct comes out of the middle with all of its fields (`vec-middle-struct`).
+
+**One growth rule, not two.** The doubling that `push` has carried since `12 § 8.21` moved into
+`krt_arr_grow(krt_arr*, esz)` (`cap = c > 0 ? c * 2 : 4`), and both `push` and `insert` call it.
+A refactor that says it changed nothing owes a measurement: the four kernels in `tests/bench.ps1`
+are inside the same ceilings and this crate's table is byte-identical from both engines.
+
+**The arguments keep their order, inside a call too.** `v.insert(v.len() - 1, v.pop())` is one
+statement whose first argument reads the length its second argument changes — the shape `v1.30`
+fixed one level up. `insert` routes its two arguments through the same `args_ordered` walk, and
+`vec-middle-order` is the gate case: a value-first engine would print `1 3 2` where both now print
+`1 2 3`.
+
+**A crate that grows invalidates the numbers that describe it.** `12 § 8.110` had measured `vec`
+at 11 lines of output, 267,785 B of exe and 77,525 B of C; it is now 111 lines of source (29 of
+header) printing 16 lines, 270,989 B and 82,095 B, with `index: 0 proved, 5 kept, 5 assumed`, and
+`karatc` refuses it in 20 errors at line 39 having written 5,154 B of C, where it used to be 12
+errors at line 34 and 3,496 B. Every one of those was re-measured rather than adjusted. The header
+`bootstrap/selfhost.ps1` checks first moved 92,892 → 94,980 B (2,458 lines), which is the gate doing
+its job before it does any other job.
+
+**Gates.** All fifteen green: `check` 46 crates / 48 files, 0 error / 4 warning; `diff` 107 files /
+193,653 tokens / 0; `shape` 107 files / 1,355 items / 0; `census` 107 files / 879 functions /
+18,480 statements / 0; `tests/run` 6/6; `native` 26/26 over 328,704 B; `agree` 45 checks / 0;
+`proofs -Fuzz 30` 22 crates / 141 comparisons / 0; `bench` four kernels inside their ceilings;
+`selfhost` fixpoint 159,399 B / `D53FB452B7EE1D43` and 4/4; `ladder` 7/7; `karatn` 191/191;
+`subset` 11/11 + 9/9 + 25 refused (`vec` identical at 17 lines, still refused at line 39); `gui`
+21/21; `no-os` 525 ok / 0 fail. `docs/` is 13,768 lines over 13 files.
 ## v1.30 — a vector that shrinks: `pop`, `clear`, and one statement's arguments run in the order written
 
 `v1.29` closed on the one instruction that would make a crate-built table live. This delivery leaves

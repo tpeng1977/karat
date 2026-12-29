@@ -3192,3 +3192,30 @@ stage 2 **567,318 B**, stage 3 and the fixpoint **1,143,296 B**, `karatc` as mac
 **341,504 B**; `bootstrap/subset.ps1` **11/11** compiled and identical to `karat run`, **9/9** by
 the `c` backend (`vec` is the ninth), **25 refused by name**; `bootstrap/gui.ps1` **21/21**;
 `bootstrap/no-os.ps1` **525 ok / 0 fail**. `docs/` is 13 files, **13,643 lines**.
+## Baseline, re-measured 2026-12-29, after a vector learned to be edited in the middle
+
+`insert` and `remove` are in both engines now, and they were a language gap rather than a backend
+one: neither name existed in the evaluator, so `12 § 8.8`'s `karat native` row and `karatc`'s refusal
+were refusals of a method that nothing could lower yet. `krt_arr_grow` kept one doubling rule for
+`push` and `insert`; `krt_arr_remove` copies into a caller slot *before* the shift, because a pointer
+would be pointing at the neighbour by the time it was read. `insert` takes `0 <= i <= n` (so `i == n`
+is an append) and `remove` takes `0 <= i < n`; both answer `error[E-0700]: index N is out of bounds
+for length M` and status 70, the sentence the bounds obligation already had (`12 § 8.112`).
+
+`check examples vendor bootstrap --deny-warnings` exits 0 over **20 crates / 22 files**;
+`diff` **107 files / 193,653 tokens / 0**; `shape` **107 files / 1,355 items / 0**; `census`
+**107 files / 879 functions / 18,480 statements / 0**; `tests/run.ps1` 6/6; `tests/native.ps1`
+**26/26** over 328,704 B; `tests/proofs.ps1 -Fuzz 30` **22 crates / 141 comparisons / 0**;
+`tests/bench.ps1` four kernels inside their ceilings; `tests/agree.ps1` **45 checks / 0 failures**;
+`bootstrap/selfhost.ps1` the C fixpoint at **159,399 B** (`D53FB452B7EE1D43`) and 4/4, with
+`krt_runtime.h` at **94,980 B / 2,458 lines**; `bootstrap/ladder.ps1` **7/7**; `bootstrap/karatn.ps1`
+**191/191**; `bootstrap/subset.ps1` **11/11 + 9/9 + 25 refused**; `bootstrap/gui.ps1` **21/21**;
+`bootstrap/no-os.ps1` **525 ok / 0 fail**. `examples/vec` is 111 lines including its 29-line header,
+prints 16 lines, and its binary is 270,989 B from 82,095 B of C with `index: 0 proved, 5 kept,
+5 assumed`; `karatc` refuses it in 20 errors at line 39 after writing 5,154 B.
+
+`tests/proofs.ps1` grew four cases (`vec-middle`, `vec-middle-struct`, `insert-past-end`,
+`remove-past-end`) and then a fifth (`vec-middle-order`, the argument-order shape one level inside a
+call). Two documents were the only place a stale number could hide: `12 § 8.110`'s table of this
+crate and `00 § Canonical numbers`'s `tools/karat` size, which had been 17,239 / 6,708 since before
+`native.rs` grew and is now 17,492 / 6,912.

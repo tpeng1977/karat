@@ -4772,3 +4772,69 @@ last four rows.
   **191/191**; `no-os` **525 ok / 0 fail**; `docs` is **13,643 lines**. `00 § Canonical numbers` says
   **38** example crates, **11 of 38** compiled by `karatc`, **27** refused, 46 crates (48 files).
   `fixed`.
+## Pass 156 — v1.31, a vector edited in the middle, and the table that grew with it (2026-12-29)
+
+- **R156-01 — `insert`/`remove` are not a gap in the `c` backend; they were missing from the
+  language.** Rung A's last row said "the sequence cannot be edited in place", and the reading that
+  made it a *backend* item was wrong: `Value::Arr` in the evaluator answered eight names and neither
+  of these two was among them, so there was nothing to lower. One version extends both engines,
+  and the semantics are stated before they are tested: `0 <= i <= n` for `insert` (so `i == n` is
+  an append and needs no second rule), `0 <= i < n` for `remove`, and the out-of-range answer is the
+  `E-0700` sentence and status 70 already in use — a new code for "this index is out of bounds"
+  would have made the same obligation answer in two voices. `12 § 8.112`. `fixed`.
+- **R156-02 — `remove` cannot return a pointer, and the reason is not width.** `pop` answers a
+  pointer into the buffer because nothing moves afterwards; `remove` shifts the tail down over the
+  slot it is about to answer with, so a returned pointer is a pointer to the neighbour by the time
+  the caller reads it. The copy therefore has to happen *before* the shift, into a slot the caller
+  owns: `krt_arr_remove(arr, i, out, esz)` writes `i*esz` bytes out, then `memmove`s, then
+  decrements. That is also what makes it work for any element width rather than only for words —
+  `vec-middle-struct` pops a struct out of the middle and gets all of its fields back. `fixed`.
+- **R156-03 — the growth rule now has one home, and `push` was made to share it rather than keep
+  its own copy.** `krt_arr_grow` (`cap = c > 0 ? c*2 : 4`) was lifted out of `krt_arr_push`; `push`
+  calls it, `insert` calls it. Nothing about `push` was supposed to move, and the way that was
+  checked was not "the diff is small": `tests/bench.ps1`'s four kernels are inside the same ceilings
+  (`calls` 17 ms / `karat native` 23 ms, `matmul` 16/22 ms), and the sixteen-line table this crate
+  prints is byte-identical from both engines. A refactor that claims to be a refactor owes a
+  measurement that would have failed if it were not. `fixed`.
+- **R156-04 — the crate's own numbers moved, so the section that describes it had to be re-measured,
+  not edited.** `12 § 8.110` quoted `vec` at 11 output lines, 267,785 B of exe, 77,525 B of C, `index:
+  0 proved, 1 kept, 1 assumed`, and `karatc` refusing it in 12 errors at line 34 with 3,496 B of
+  half-written C. The crate is now 111 lines including its 29-line header and prints 16 lines;
+  everything derived from it was re-measured rather than adjusted: 270,989 B, 82,095 B, `0 proved,
+  5 kept, 5 assumed`, and **20 errors at line 39 with 5,154 B** of C. This is R155-04's lesson
+  arriving from the other direction: there the compiler's source moved under a table, here the
+  *example's* source did, and in both cases the number in the document is a measurement of a file
+  rather than a property of a feature. `fixed`.
+- **R156-05 — the argument-order defect reaches inside a call, so the fix had to as well.** `insert`
+  has two arguments and the first one can read the length the second one changes: the probe
+  `v.insert(v.len() - 1, v.pop())` printed `len 3 v0 1 v1 2 v2 3` from a correct engine and, from a
+  value-first one, the same length with `1 3 2` — two answers, no crash. Both engines now print the
+  first, because `insert` routes its arguments through the same `args_ordered` walk the ordinary
+  calls use (`12 § 8.111`), and `vec-middle-order` is the gate case that would notice if it stopped.
+  The general statement is worth keeping: an order rule is a property of the expression grammar, so
+  every construct added later inherits an obligation to be walked the same way. `fixed`.
+- **R156-06 — the vector's method table is now eight names, so `11 § 4` splits into three
+  paragraphs.** One sentence that said "`pop` and `clear` shrink it" could not also say "`insert`
+  and `remove` edit the middle" without a reader counting to four and finding two verbs. The table
+  lists `len push pop clear get join insert remove`, and each change has its own paragraph naming
+  what it does to the length and what it answers. `fixed`.
+- **R156-07 — one crate and one script move seven numbers, and every one was re-measured.** `check`
+  **46 crates / 48 files, 0 error, 4 warning**; `diff` **107 files / 193,653 tokens / 0**
+  (193,451 → +202); `shape` **107 files / 1,355 items / 0** (1,354 → +1, the crate still one
+  `fn`-per-item); `census` **107 files / 879 functions / 18,480 statements / 0** (878 / 18,463 →
+  +1 / +17 for the one new function and its seventeen statements); `proofs -Fuzz 30` **22 crates /
+  141 comparisons / 0** (139 → +2); `native` **26/26 over 328,704 B**; `selfhost` fixpoint
+  **159,399 B / FNV `D53FB452B7EE1D43`** and `krt_runtime.h` **94,980 B / 2,458 lines** (92,892 →
+  +2,088, which the gate checks first); `karatn` **191/191** with 889,856 / 882,916 / 573,042 /
+  1,143,296 B unchanged; `ladder` **7/7**; `subset` **11/11 + 9/9 + 25 refused**, with `vec` now
+  `same stdout, 17 lines` and still refused at line 39; `gui` **21/21**; `no-os` **525 ok / 0 fail**;
+  `docs` is **13,768 lines** over 13 files. `00 § Canonical numbers` says **38** example crates,
+  **11 of 38** compiled by `karatc`, **27** refused, 46 crates (48 files). `fixed`.- **R156-08 — four comments in the emitted runtime cited the wrong section, and the header had been
+  shipping them.** `krt_arr_push`'s comment on the doubling, the paragraph that says where the
+  element type of an empty vector is learned, and `krt_str_split`'s note on the two cases all named
+  `12 § 8.17` — which is *String methods and the one place `+` is not addition*. The arrays are
+  `§ 8.21` and `split` is `§ 8.22`. A reader following a comment in `bootstrap/karatc/krt_runtime.h`
+  lands in a section about string concatenation, and nothing in the gates would have noticed, because
+  a section number is not a token the census counts. Found while writing this section, fixed in the
+  same version, header regenerated: 94,980 B in 2,458 lines before and after, with the digits
+  corrected. `fixed`.
